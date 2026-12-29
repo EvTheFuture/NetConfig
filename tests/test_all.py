@@ -314,6 +314,24 @@ class Case(unittest.TestCase):
             questions = [one for one in self.asked if "password for the user" in one]
             self.assertEqual(questions, ["sw1: password for the user admin"] * 2 if AESGCM else questions)
 
+    def test_wrong_login_is_counted(self):
+        self.password = "wrong"
+        self.old.refusal = b'{"error_code": 7416, "result": {"attempt": 2, "wait_time": 0}}'
+
+        # It is asked for each time, never sent again by itself
+        for _ in range(2):
+            self.asked = []
+
+            with self.assertRaisesRegex(LoginError, "tried as admin, 3 tries left"):
+                self.work.refresh("sw1")
+
+            self.assertIn("sw1: password for the user admin", self.asked[-1])
+
+        self.old.refusal = b'{"error_code": 7416, "result": {"attempt": 5, "wait_time": 60}}'
+
+        with self.assertRaisesRegex(LoginUnclear, "wait 60 seconds"):
+            self.work.refresh("sw1")
+
     def test_every_switch_has_its_own_password(self):
         self.new.password = "Other-12345"
         words = {"sw1": "Secret-12345", "sw2": "Other-12345"}

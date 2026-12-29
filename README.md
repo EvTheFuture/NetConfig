@@ -82,6 +82,7 @@ go on without: then a password is kept in memory only.
   change the master password, `--clear-master`.
 - Every switch has its own login: a password is asked for with the name of the
   switch and never tried on another one.
+- An ES switch locks after 5 wrong logins; how many are left is shown.
 - A login that a switch does not take is tried once, as switches lock out. The
   next time it is asked for, and the new one is saved when it works.
 - Without `py3-cryptography` everything else works, but no login is saved.

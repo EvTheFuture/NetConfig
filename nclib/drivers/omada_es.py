@@ -22,6 +22,9 @@ PAGE_SIZE = 8
 # How the switch writes the membership of a port
 MARKS = {UNTAGGED: "0", TAGGED: "1", None: "2"}
 
+# So many wrong logins, then the switch takes none for a while
+LOGIN_TRIES = 5
+
 LOGIN_ERRORS = {
     7401: "the user name or the password is wrong",
     7402: "the user is not allowed to log in",
@@ -143,6 +146,9 @@ class OmadaEs:
         if refused and not code:
             raise refused
 
+        if code == 7416:
+            raise self.failed_login(answer.get("result") or {})
+
         if code in (7401, 7402):
             raise LoginError(LOGIN_ERRORS[code])
 
@@ -150,6 +156,20 @@ class OmadaEs:
             raise SwitchError(LOGIN_ERRORS.get(code, f"{path}: error code {code}"))
 
         return answer.get("result") or {}
+
+    def failed_login(self, result):
+        """Return the error for a login that the switch counted as wrong."""
+        try:
+            tries, wait = int(result.get("attempt") or 0), int(result.get("wait_time") or 0)
+        except (AttributeError, TypeError, ValueError):
+            tries, wait = 0, 0
+
+        # While it is locked the right password is not taken either
+        if tries >= LOGIN_TRIES:
+            return LoginUnclear(f"locked after too many wrong logins, wait {wait} seconds before the next try")
+
+        left = f", {LOGIN_TRIES - tries} tries left before it locks" if tries else ""
+        return LoginError(f"wrong user or password, tried as {self.user}{left} (l changes it)")
 
     def secret(self, password):
         """Return the password in the form this firmware expects."""
