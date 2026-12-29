@@ -16,6 +16,7 @@ from nclib import view  # noqa: E402
 from nclib.config import Config, GroupVlan, move_old_files  # noqa: E402
 from nclib.logins import AESGCM, Logins, WrongMaster  # noqa: E402
 from nclib.model import Cancelled, ConfigError, LoginError, LoginUnclear, SwitchError  # noqa: E402
+from nclib.ui import edit_line  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
 EXTRA = list(range(20, 32)) + list(range(50, 60))
@@ -350,6 +351,24 @@ class Case(unittest.TestCase):
     def test_nothing_saved_without_a_master(self):
         self.work.refresh("sw1")
         self.assertFalse(os.path.exists(self.config.path("logins.enc")))
+
+    def test_edit_line(self):
+        for value, place, keys, wanted in (
+            ("cable", 5, ["left", "left", "X"], ("cabXle", 4)),
+            ("cable", 5, ["home", "delete", "right", "back"], ("ble", 0)),
+            ("cable", 0, ["left", "back", "end", "right", "delete", "s"], ("cables", 6)),
+            ("cable", 3, ["\x0b"], ("cab", 3)),
+            ("cable", 3, ["\x15"], ("", 0)),
+            ("cable", 3, ["up", "\t", "resize"], ("cable", 3)),
+            # A letter with a mark over it: passed and deleted as one
+            ("ae\u0301b", 4, ["left", "left"], ("ae\u0301b", 1)),
+            ("ae\u0301b", 1, ["delete"], ("ab", 1)),
+        ):
+            with self.subTest(value=value, keys=keys):
+                for key in keys:
+                    value, place = edit_line(value, place, key)
+
+                self.assertEqual((value, place), wanted)
 
     def test_files_keep_comments(self):
         self.config.put_vlans("home", [GroupVlan(130, "lan", "Clients")])

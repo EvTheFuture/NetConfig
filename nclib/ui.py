@@ -4,6 +4,7 @@ import curses
 import os
 import shlex
 import subprocess
+import unicodedata
 
 from . import view
 from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, parse_vid, write_private
@@ -27,12 +28,61 @@ l       logins: change or clear the password of the switch, and the
 e       edit the files: switches, VLANs, ports
 q       quit
 
+In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
+                clears, Ctrl-K cuts to the end
 In the ports:   Space mark, Enter what the marked ports (or the row's) are
                 for, d the description of the row's
 In the VLANs:   a add, Enter the name and the description
 
 Nothing goes to a switch before you said yes to its list of changes. Each
 one is checked afterwards, and only then saved on the switch."""
+
+
+def text_width(text):
+    """Return the columns a text takes: marks over a letter take none."""
+    return sum(0 if unicodedata.category(char) in ("Mn", "Me") else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def edit_line(value, place, key):
+    """Return the line and the place of the cursor after a key."""
+    # A letter and the marks over it are passed in one step
+    before, after = place - 1, place + 1
+
+    while before > 0 and text_width(value[before]) == 0:
+        before -= 1
+
+    while after < len(value) and text_width(value[after]) == 0:
+        after += 1
+
+    if key == "left":
+        return value, max(0, before)
+
+    if key == "right":
+        return value, min(len(value), after)
+
+    if key in ("home", "\x01"):
+        return value, 0
+
+    if key in ("end", "\x05"):
+        return value, len(value)
+
+    if key == "back" and place > 0:
+        return value[:place - 1] + value[place:], place - 1
+
+    if key == "delete":
+        return value[:place] + value[after:], place
+
+    # Ctrl-U clears the line, Ctrl-K what is after the cursor
+    if key == "\x15":
+        return "", 0
+
+    if key == "\x0b":
+        return value[:place], place
+
+    if len(key) == 1 and key.isprintable():
+        return value[:place] + key + value[place:], place + 1
+
+    return value, place
 
 
 class Screen:
@@ -120,8 +170,11 @@ class Screen:
         if self.backdrop:
             self.list_page(*self.backdrop)
 
-    def key(self):
-        """Wait for a key and return its name."""
+    def key(self, editing=False):
+        """Wait for a key and return its name.
+
+        Right opens a row like Enter does, but not while a text is edited.
+        """
         while True:
             try:
                 key = self.window.get_wch()
@@ -131,7 +184,8 @@ class Screen:
             names = {
                 curses.KEY_UP: "up", curses.KEY_DOWN: "down", curses.KEY_PPAGE: "pgup", curses.KEY_NPAGE: "pgdn",
                 curses.KEY_HOME: "home", curses.KEY_END: "end", curses.KEY_ENTER: "enter", curses.KEY_BACKSPACE: "back",
-                curses.KEY_LEFT: "left", curses.KEY_RIGHT: "enter", curses.KEY_RESIZE: "resize",
+                curses.KEY_LEFT: "left", curses.KEY_RIGHT: "right" if editing else "enter", curses.KEY_RESIZE: "resize",
+                curses.KEY_DC: "delete",
                 "\n": "enter", "\r": "enter", "\x1b": "esc", "\x7f": "back", "\b": "back",
             }
             return names.get(key, key if isinstance(key, str) else "other")
@@ -196,11 +250,29 @@ class Screen:
 
     def prompt(self, title, question, value="", hidden=False):
         """Ask for one line; return None when it was cancelled."""
+        place = len(value)
+
         while True:
             shown = "*" * len(value) if hidden else value
             room = max(40, min(70, self.window.getmaxyx()[1] - 10))
-            self.box(title, "Enter to go on, Esc to cancel", [(question.ljust(room), view.PLAIN), ("> " + shown[-(room - 4):] + "_", view.PLAIN)])
-            key = self.key()
+
+            # Of a long line the part around the cursor is shown
+            start = max(0, place - (room - 4))
+            row, column = self.box(title, "Enter to go on, Esc to cancel", [(question.ljust(room), view.PLAIN), ("> " + shown[start:start + room - 3], view.PLAIN)])[:2]
+
+            try:
+                self.window.move(row + 2, column + 4 + text_width(shown[start:place]))
+                curses.curs_set(1)
+            except curses.error:
+                # A tiny window, or a terminal that cannot hide the cursor
+                pass
+
+            key = self.key(editing=True)
+
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
 
             if key == "esc":
                 return None
@@ -208,10 +280,7 @@ class Screen:
             if key == "enter":
                 return value
 
-            if key == "back":
-                value = value[:-1]
-            elif len(key) == 1 and key.isprintable():
-                value += key
+            value, place = edit_line(value, place, key)
 
     def say(self, text):
         """Show at once what goes on, in the line under the rows."""
