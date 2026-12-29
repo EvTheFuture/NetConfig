@@ -24,11 +24,21 @@ MARKS = {UNTAGGED: "0", TAGGED: "1", None: "2"}
 
 LOGIN_ERRORS = {
     7401: "the user name or the password is wrong",
+    7402: "the user is not allowed to log in",
     7403: "too many users are logged in",
     7404: "too many users are logged in",
     7405: "the session timed out",
     7414: "the switch is managed by an Omada Controller",
 }
+
+
+class HttpError(SwitchError):
+    """An answer with an HTTP error, and what the switch said in it."""
+
+    def __init__(self, path, code, raw):
+        super().__init__(f"{path}: HTTP {code}")
+        self.code = code
+        self.raw = raw
 
 
 def rsa_encrypt(text, modulus_hex, exponent_hex):
@@ -100,25 +110,40 @@ class OmadaEs:
             with self.opener.open(request, timeout=TIMEOUT_S) as reply:
                 return reply.read()
         except urllib.error.HTTPError as error:
-            raise SwitchError(f"{path}: HTTP {error.code}") from error
+            try:
+                raw = error.read()
+            except OSError:
+                raw = b""
+
+            raise HttpError(path, error.code, raw) from error
         except OSError as error:
             raise SwitchError(f"no answer: {getattr(error, 'reason', error)}") from error
 
     def call(self, path, body=None):
         """Send one request and return the result of its JSON answer."""
-        raw = self.fetch(path, body)
+        refused = None
+
+        try:
+            raw = self.fetch(path, body)
+        except HttpError as error:
+            # The reason can be in it, the web page looks there too
+            refused = error
+            raw = error.raw
 
         try:
             answer = json.loads(raw)
         except ValueError as error:
-            raise SwitchError(f"{path}: the answer is not JSON") from error
+            raise refused or SwitchError(f"{path}: the answer is not JSON") from error
 
         if not isinstance(answer, dict):
-            raise SwitchError(f"{path}: unexpected answer")
+            raise refused or SwitchError(f"{path}: unexpected answer")
 
         code = answer.get("error_code")
 
-        if code == 7401:
+        if refused and not code:
+            raise refused
+
+        if code in (7401, 7402):
             raise LoginError(LOGIN_ERRORS[code])
 
         if code:
@@ -147,7 +172,18 @@ class OmadaEs:
 
     def login(self, password):
         """Log in once. There is no retry, because the switch locks out."""
-        answer = self.call("/login/status", {"login_user": self.user, "login_pwd": self.secret(password)})
+        body = {"login_user": self.user, "login_pwd": self.secret(password)}
+
+        try:
+            answer = self.call("/login/status", body)
+        except HttpError as error:
+            # Every known firmware has this path, so it is the login that is
+            # not taken
+            if error.code in (401, 403, 404):
+                raise LoginError(f"login refused (HTTP {error.code}): is {self.user!r} the right user, and the password? l changes them") from error
+
+            raise
+
         self.token = answer.get("token", "")
 
         if not self.token:

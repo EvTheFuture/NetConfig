@@ -194,7 +194,7 @@ class Case(unittest.TestCase):
         self.master = "correct horse"
         self.work.refresh("sw1")
         self.work.refresh("sw2")
-        self.assertEqual(len([one for one in self.asked if one.startswith("Password for")]), 1)
+        self.assertEqual(len([one for one in self.asked if "password for the user" in one]), 2)
         path = self.config.path("logins.enc")
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
@@ -265,6 +265,34 @@ class Case(unittest.TestCase):
         one.put("sw1", "admin", "a")
         two.put("sw2", "admin", "b")
         self.assertEqual(sorted(two.entries), ["sw1", "sw2"])
+
+    def test_refused_with_an_http_error(self):
+        self.password = "wrong"
+        self.old.refusal_code = 404
+
+        # With the reason in the answer, and with none
+        for refusal in (b'{"error_code": 7401}', b"Error 404: Not Found"):
+            self.old.refusal = refusal
+            self.asked = []
+            self.assertRaises(LoginError, self.work.refresh, "sw1")
+            self.assertRaises(LoginError, self.work.refresh, "sw1")
+            questions = [one for one in self.asked if "password for the user" in one]
+            self.assertEqual(questions, ["sw1: password for the user admin"] * 2 if AESGCM else questions)
+
+    def test_every_switch_has_its_own_password(self):
+        self.new.password = "Other-12345"
+        words = {"sw1": "Secret-12345", "sw2": "Other-12345"}
+        self.work.ask = lambda question: words.get(question.split(":")[0], "")
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.assertEqual((self.old.logins, self.new.logins), (1, 1))
+
+    def test_other_user(self):
+        self.old.user = "somebody"
+        self.assertRaises(LoginError, self.work.refresh, "sw1")
+        self.work.new_login("sw1", "somebody")
+        self.work.refresh("sw1")
+        self.assertEqual(self.config.switches["sw1"].stack, "st1")
 
     def test_nothing_saved_without_a_master(self):
         self.work.refresh("sw1")

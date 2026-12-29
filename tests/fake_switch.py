@@ -20,6 +20,9 @@ class FakeSwitch:
         self.pvids.update(pvids or {})
         self.links = {9: "10Gbps"}
         self.management = 20
+        self.user = "admin"
+        self.refusal = b'{"error_code": 7401}'
+        self.refusal_code = 200
         self.saved = 0
         self.logins = 0
         self.writes = []
@@ -56,7 +59,7 @@ class FakeSwitch:
             handler.send_error(404 if raw is None else 500)
             return
 
-        handler.send_response(200)
+        handler.send_response(self.refusal_code if raw == self.refusal else 200)
         handler.send_header("Content-Length", str(len(raw)))
         handler.end_headers()
         handler.wfile.write(raw)
@@ -70,8 +73,8 @@ class FakeSwitch:
             self.logins += 1
             good = hashlib.md5(self.password.encode()).hexdigest().upper()
 
-            if body["login_pwd"] != good:
-                return b'{"error_code": 7401}'
+            if body["login_user"] != self.user or body["login_pwd"] != good:
+                return self.refusal
 
             return b'{"error_code": 0, "result": {"token": "tok"}}'
 

@@ -20,7 +20,8 @@ class Work:
         self.ask = ask
         self.logins = Logins(config.path(FILE))
 
-        # Without saved logins the passwords are kept in memory, by user
+        # What was typed, by switch and user: a password is never tried on
+        # another switch than the one it was typed for
         self.without_saved = not self.logins.usable
         self.passwords = {}
 
@@ -54,23 +55,25 @@ class Work:
 
         self.unlock()
         saved = None if name in self.refused else self.logins.get(name, user)
+        login = (name, user)
 
-        if saved is None and user not in self.passwords:
+        if saved is None and login not in self.passwords:
             hint = "" if self.logins.usable else " (install py3-cryptography to save it)"
-            self.passwords[user] = self.ask(f"Password for {user} on {name}{hint}")
+            typed = self.ask(f"{name}: password for the user {user}{hint}")
 
-            if not self.passwords[user]:
-                del self.passwords[user]
+            if not typed:
                 raise Cancelled()
 
-        password = self.passwords[user] if saved is None else saved
+            self.passwords[login] = typed
+
+        password = self.passwords[login] if saved is None else saved
 
         try:
             driver.login(password)
         except LoginError:
             # Asked again the next time, instead of a lock out by retries
             if saved is None:
-                del self.passwords[user]
+                del self.passwords[login]
             else:
                 self.refused.add(name)
 
@@ -85,6 +88,13 @@ class Work:
                 raise SwitchError(str(error)) from error
 
         return driver
+
+    def new_login(self, name, user):
+        """Use another user on a switch, and ask for the password again."""
+        switch = self.config.switches[name]
+        self.config.put_switch(name, switch.address, dict(switch.options, user=user))
+        self.passwords.pop((name, user), None)
+        self.refused.add(name)
 
     def unlock(self):
         """Ask for the master password, once, when it is needed.

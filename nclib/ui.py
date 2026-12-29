@@ -7,7 +7,7 @@ import subprocess
 
 from . import view
 from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, parse_vid, write_private
-from .model import Cancelled, ConfigError, LoginError, SwitchError
+from .model import Cancelled, ConfigError, SwitchError
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -22,6 +22,7 @@ g       the VLAN groups of the switch or the stack
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files
 a       add a switch
+l       the user and the password of the switch
 e       edit the files: switches, VLANs, ports
 q       quit
 
@@ -280,9 +281,7 @@ class Overview(Screen):
             except SwitchError as error:
                 self.note = f"{name}: {error}"
 
-                # A password that was typed is for the next switch too, a
-                # saved one is for its own switch only
-                if isinstance(error, Cancelled) or (isinstance(error, LoginError) and name not in self.work.refused):
+                if isinstance(error, Cancelled):
                     break
 
         return good
@@ -345,6 +344,14 @@ class Overview(Screen):
 
         if stack is not None:
             self.work.config.put_switch(name, address, {"stack": stack, "user": user})
+
+    def login(self, name):
+        """Ask for the login of a switch, and try it."""
+        user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", self.work.config.switches[name].options.get("user") or "admin")
+
+        if user and len(user.split()) == 1:
+            self.work.new_login(name, user.strip())
+            self.refresh_all([name])
 
     def import_one(self, name):
         """Take the VLANs and ports of a switch into the files."""
@@ -494,6 +501,8 @@ class Overview(Screen):
             self.import_one(row[1])
         elif key == "a":
             self.add_switch()
+        elif key == "l" and row and row[0] == "switch":
+            self.login(row[1])
         elif key == "e":
             self.edit()
         elif key == "?":
@@ -519,7 +528,7 @@ class Overview(Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u apply, t table, g groups, I import, a add, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u apply, t table, g groups, I import, a add, l login, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

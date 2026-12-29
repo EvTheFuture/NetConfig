@@ -21,6 +21,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | add a switch: name, address, user, and its stack and number (`st1/1`) |
+| `l` | the user and the password of a switch, when they are not right |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
 | `g` | the VLAN groups of a stack or switch |
 | Enter | the ports of a switch or stack (Space marks several), or the VLANs of a group |
@@ -76,6 +77,8 @@ go on without: then a password is kept in memory only.
   forgotten, delete the file and type the logins again.
 - `netconfig --master` changes the master password, `netconfig --forget NAME`
   removes the login of a switch.
+- Every switch has its own login: a password is asked for with the name of the
+  switch and never tried on another one.
 - A login that a switch does not take is tried once, as switches lock out. The
   next time it is asked for, and the new one is saved when it works.
 - Without `py3-cryptography` everything else works, but no login is saved.
