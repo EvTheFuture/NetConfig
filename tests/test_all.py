@@ -14,7 +14,8 @@ from fake_switch import FakeSwitch  # noqa: E402
 
 from nclib import view  # noqa: E402
 from nclib.config import Config, GroupVlan, move_old_files  # noqa: E402
-from nclib.model import ConfigError, LoginError, SwitchError  # noqa: E402
+from nclib.logins import AESGCM, Logins, WrongMaster  # noqa: E402
+from nclib.model import Cancelled, ConfigError, LoginError, SwitchError  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
 EXTRA = list(range(20, 32)) + list(range(50, 60))
@@ -51,8 +52,20 @@ class Case(unittest.TestCase):
         self.config.put_switch("sw1", self.old.address, {"stack": "st1/1"})
         self.config.put_switch("sw2", self.new.address, {"stack": "st1/2"})
         self.password = "Secret-12345"
-        self.work = Work(self.config, lambda user: self.password)
+        self.master = ""
+        self.asked = []
+        self.work = Work(self.config, self.answer)
         self.said = []
+
+    def answer(self, question):
+        """Answer a question for a password."""
+        self.asked.append(question)
+        return self.master if "aster password" in question else self.password
+
+    def again(self):
+        """Start the program again."""
+        self.asked = []
+        self.work = Work(self.config, self.answer)
 
     def texts(self, name):
         """Return the steps of a switch after asking it."""
@@ -175,6 +188,87 @@ class Case(unittest.TestCase):
             self.work.refresh("sw1")
 
         self.assertEqual(self.old.logins, 1)
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_logins_are_remembered(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.assertEqual(len([one for one in self.asked if one.startswith("Password for")]), 1)
+        path = self.config.path("logins.enc")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+        with open(path, "rb") as handle:
+            data = handle.read()
+
+        for secret in (self.password, self.master, "admin", "sw1"):
+            self.assertNotIn(secret.encode(), data)
+
+        self.again()
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.assertEqual(len(self.asked), 1)
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_changed_password_is_asked_and_saved(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.again()
+        self.old.password = self.password = "Another-12345"
+        self.old.logins = 0
+        self.assertRaises(LoginError, self.work.refresh, "sw1")
+        self.assertEqual(self.old.logins, 1)
+        self.work.refresh("sw1")
+        self.again()
+        self.work.refresh("sw1")
+        self.assertEqual(len(self.asked), 1)
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_wrong_master(self):
+        path = self.config.path("logins.enc")
+        logins = Logins(path)
+        logins.create("correct horse")
+        logins.put("sw1", "admin", self.password)
+        self.assertRaises(WrongMaster, Logins(path).open, "wrong horse")
+        answers = iter(["wrong horse", ""])
+        work = Work(self.config, lambda question: next(answers))
+        self.assertRaises(Cancelled, work.open_logins)
+
+        with open(path, encoding="ascii") as handle:
+            text = handle.read()
+
+        # One changed character of the salt is noticed too
+        place = text.index('"salt": "') + 9
+        self.write("logins.enc", text[:place] + ("A" if text[place] != "A" else "B") + text[place + 1:])
+        self.assertRaises(WrongMaster, Logins(path).open, "correct horse")
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_new_master_and_forget(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.master = "battery staple"
+        self.work.change_master()
+        path = self.config.path("logins.enc")
+        self.assertRaises(WrongMaster, Logins(path).open, "correct horse")
+        self.assertEqual(self.work.logins.forget(["sw1", "nobody"]), ["sw1"])
+        logins = Logins(path)
+        logins.open("battery staple")
+        self.assertEqual(list(logins.entries), ["sw2"])
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_two_at_once_keep_both(self):
+        path = self.config.path("logins.enc")
+        one, two = Logins(path), Logins(path)
+        one.create("correct horse")
+        two.open("correct horse")
+        one.put("sw1", "admin", "a")
+        two.put("sw2", "admin", "b")
+        self.assertEqual(sorted(two.entries), ["sw1", "sw2"])
+
+    def test_nothing_saved_without_a_master(self):
+        self.work.refresh("sw1")
+        self.assertFalse(os.path.exists(self.config.path("logins.enc")))
 
     def test_files_keep_comments(self):
         self.config.put_vlans("home", [GroupVlan(130, "lan", "Clients")])

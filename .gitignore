@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+# Settings and logins never belong in the repository
+*.conf
+*.enc
+*.enc.new

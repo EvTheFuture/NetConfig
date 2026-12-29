@@ -18,9 +18,9 @@ NAME is a switch or a stack; without one a command is for all of them.
 """
 
 
-def ask_password(user):
+def ask(question):
     """Ask for a password on the terminal."""
-    return getpass.getpass(f"Password for {user} on the switches: ")
+    return getpass.getpass(f"{question}: ")
 
 
 def paint(text, colour):
@@ -141,6 +141,8 @@ def main():
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then do it")
     what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files")
+    what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
+    what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     parser.add_argument("--group", help="the VLAN group for --import")
     options = parser.parse_args()
 
@@ -148,7 +150,20 @@ def main():
         for path in move_old_files():
             print(f"netconfig: the files of switchctl are in {path} now", file=sys.stderr)
 
-        work = Work(Config(), ask_password)
+        work = Work(Config(), ask)
+
+        if options.master:
+            work.change_master()
+            print("The saved logins have the new master password.")
+            return 0
+
+        if options.forget:
+            if not options.name:
+                raise ConfigError("--forget takes the names of switches")
+
+            work.open_logins()
+            print(f"Forgotten: {', '.join(work.logins.forget(options.name)) or 'none, no login was saved for them'}")
+            return 0
 
         if options.status or options.refresh or options.table or options.plan or options.apply or options.do_import:
             if not work.config.switches:

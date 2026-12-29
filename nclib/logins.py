@@ -1,0 +1,141 @@
+"""The logins of the switches, in one file encrypted with a master password.
+
+The key is made from the master password with scrypt and is never written
+down. AES-256-GCM encrypts the file and notices when it was changed.
+"""
+
+import base64
+import hashlib
+import json
+import os
+
+from .config import write_private
+from .model import ConfigError
+
+try:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    # The rest of the program works without it, only nothing is remembered
+    AESGCM = None
+
+FILE = "logins.enc"
+MIN_MASTER = 8
+
+# What the key is made with belongs to the version of the file: another
+# setting needs another version
+VERSION = 1
+SCRYPT = {"n": 2 ** 16, "r": 8, "p": 2, "maxmem": 2 ** 27, "dklen": 32}
+
+
+class WrongMaster(ConfigError):
+    """The master password does not open the file."""
+
+
+def make_key(master, salt):
+    """Make the key from the master password."""
+    return hashlib.scrypt(master.encode("utf-8"), salt=salt, **SCRYPT)
+
+
+class Logins:
+    """The file with the logins. It is closed until open or create."""
+
+    def __init__(self, path):
+        self.path = path
+        self.key = None
+        self.salt = None
+        self.entries = {}
+
+    @property
+    def usable(self):
+        """Tell whether the package that encrypts is installed."""
+        return AESGCM is not None
+
+    @property
+    def exists(self):
+        """Tell whether there is a file."""
+        return os.path.exists(self.path)
+
+    @property
+    def is_open(self):
+        """Tell whether the master password was given."""
+        return self.key is not None
+
+    @staticmethod
+    def bound(salt):
+        """Return what is not secret but may not be changed either."""
+        return f"netconfig logins {VERSION} ".encode("ascii") + salt
+
+    def load(self):
+        """Return the salt, the nonce and the encrypted part of the file."""
+        try:
+            with open(self.path, encoding="ascii") as handle:
+                data = json.load(handle)
+
+            if data["version"] != VERSION:
+                raise ConfigError(f"{self.path} is from another version of netconfig")
+
+            return tuple(base64.b64decode(data[name], validate=True) for name in ("salt", "nonce", "data"))
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            raise ConfigError(f"{self.path} cannot be read: {error}") from error
+
+    def decrypt(self, key, salt, nonce, data):
+        """Return the logins in the encrypted part."""
+        try:
+            return json.loads(AESGCM(key).decrypt(nonce, data, self.bound(salt)))
+        except (InvalidTag, ValueError) as error:
+            raise WrongMaster("wrong master password, or the file with the logins is damaged") from error
+
+    def open(self, master):
+        """Read the file with the master password."""
+        salt, nonce, data = self.load()
+        key = make_key(master, salt)
+        self.entries = self.decrypt(key, salt, nonce, data)
+        self.key, self.salt = key, salt
+
+    def create(self, master):
+        """Use a new master password from now on, for what is known too."""
+        self.salt = os.urandom(16)
+        self.key = make_key(master, self.salt)
+        self.write()
+
+    def write(self):
+        """Encrypt and write the file."""
+        # A nonce may never be used twice with the same key
+        nonce = os.urandom(12)
+        data = AESGCM(self.key).encrypt(nonce, json.dumps(self.entries).encode("utf-8"), self.bound(self.salt))
+        parts = {"salt": self.salt, "nonce": nonce, "data": data}
+        text = json.dumps({"version": VERSION, **{name: base64.b64encode(part).decode("ascii") for name, part in parts.items()}})
+
+        try:
+            write_private(self.path, text + "\n")
+        except OSError as error:
+            raise ConfigError(f"the logins could not be saved: {error}") from error
+
+    def reread(self):
+        """Take in what another netconfig saved in the meantime."""
+        if self.exists:
+            salt, nonce, data = self.load()
+            self.entries = self.decrypt(self.key, salt, nonce, data)
+
+    def get(self, name, user):
+        """Return the saved password of a user on a switch, or None."""
+        entry = self.entries.get(name)
+        return entry["password"] if entry and entry["user"] == user else None
+
+    def put(self, name, user, password):
+        """Save the login of a switch."""
+        if self.get(name, user) != password:
+            self.reread()
+            self.entries[name] = {"user": user, "password": password}
+            self.write()
+
+    def forget(self, names):
+        """Remove the logins of switches; return those that had one."""
+        self.reread()
+        found = [name for name in names if self.entries.pop(name, None)]
+
+        if found:
+            self.write()
+
+        return found

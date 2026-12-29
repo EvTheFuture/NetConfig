@@ -14,6 +14,13 @@ class LoginError(SwitchError):
     """The user name or the password is wrong."""
 
 
+class Cancelled(SwitchError):
+    """No password was given."""
+
+    def __init__(self):
+        super().__init__("cancelled")
+
+
 class ConfigError(Exception):
     """A configuration file has a line that does not hold."""
 

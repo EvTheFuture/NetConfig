@@ -6,17 +6,26 @@ import time
 
 from .config import GroupVlan, state_dir, write_private
 from .drivers import driver_of
-from .model import TAGGED, UNTAGGED, ConfigError, LoginError, State, SwitchError
+from .logins import FILE, MIN_MASTER, Logins, WrongMaster
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, State, SwitchError
 from .plan import make_plan
 
 
 class Work:
     """The switches of a configuration and what they last said."""
 
-    def __init__(self, config, ask_password):
+    def __init__(self, config, ask):
+        """ASK shows a question and returns a password, empty for none."""
         self.config = config
-        self.ask_password = ask_password
+        self.ask = ask
+        self.logins = Logins(config.path(FILE))
+
+        # Without saved logins the passwords are kept in memory, by user
+        self.without_saved = not self.logins.usable
         self.passwords = {}
+
+        # The switches that did not take their saved password
+        self.refused = set()
         self.states = {}
         self.asked = {}
         self.failed = {}
@@ -43,17 +52,111 @@ class Work:
         driver = driver_of(switch)(switch)
         user = switch.options.get("user") or "admin"
 
-        if user not in self.passwords:
-            self.passwords[user] = self.ask_password(user)
+        self.unlock()
+        saved = None if name in self.refused else self.logins.get(name, user)
+
+        if saved is None and user not in self.passwords:
+            hint = "" if self.logins.usable else " (install py3-cryptography to save it)"
+            self.passwords[user] = self.ask(f"Password for {user} on {name}{hint}")
+
+            if not self.passwords[user]:
+                del self.passwords[user]
+                raise Cancelled()
+
+        password = self.passwords[user] if saved is None else saved
 
         try:
-            driver.login(self.passwords[user])
+            driver.login(password)
         except LoginError:
             # Asked again the next time, instead of a lock out by retries
-            del self.passwords[user]
+            if saved is None:
+                del self.passwords[user]
+            else:
+                self.refused.add(name)
+
             raise
 
+        if self.logins.is_open:
+            try:
+                self.logins.put(name, user, password)
+                self.refused.discard(name)
+            except ConfigError as error:
+                self.leave(driver)
+                raise SwitchError(str(error)) from error
+
         return driver
+
+    def unlock(self):
+        """Ask for the master password, once, when it is needed.
+
+        Without one the program goes on, but nothing is remembered.
+        """
+        if self.logins.is_open or self.without_saved:
+            return
+
+        if not self.logins.exists:
+            master = self.new_master("Choose a master password to save the logins (empty: do not save)")
+
+            if master:
+                self.logins.create(master)
+            else:
+                self.without_saved = True
+
+            return
+
+        question = "Master password (empty: go on without the saved logins)"
+
+        while not self.logins.is_open:
+            master = self.ask(question)
+
+            if not master:
+                self.without_saved = True
+                return
+
+            try:
+                self.logins.open(master)
+            except WrongMaster:
+                question = "Wrong. Master password (empty: go on without the saved logins)"
+
+    def new_master(self, question):
+        """Ask for a new master password twice; return None for none."""
+        first = question
+
+        while True:
+            master = self.ask(first)
+
+            if not master:
+                return None
+
+            if len(master) < MIN_MASTER:
+                first = f"Too short, {MIN_MASTER} characters at least. Master password (empty: stop)"
+            elif self.ask("The same master password again") == master:
+                return master
+            else:
+                first = "Not the same. Master password (empty: stop)"
+
+    def open_logins(self):
+        """Open the saved logins, for a command that is about them."""
+        if not self.logins.usable:
+            raise ConfigError("saved logins need a package: apk add py3-cryptography")
+
+        if not self.logins.exists:
+            raise ConfigError("no logins are saved")
+
+        self.unlock()
+
+        if not self.logins.is_open:
+            raise Cancelled()
+
+    def change_master(self):
+        """Encrypt the saved logins with a new master password."""
+        self.open_logins()
+        master = self.new_master("The new master password (empty: keep the old one)")
+
+        if not master:
+            raise Cancelled()
+
+        self.logins.create(master)
 
     def keep(self, name, state):
         """Remember what a switch said, on the disk too."""

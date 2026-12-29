@@ -7,7 +7,7 @@ import subprocess
 
 from . import view
 from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, parse_vid, write_private
-from .model import ConfigError, SwitchError
+from .model import Cancelled, ConfigError, LoginError, SwitchError
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -53,7 +53,7 @@ class Screen:
                 curses.init_pair(number, colour, -1)
                 self.colours[name] = curses.color_pair(number)
 
-        work.ask_password = lambda user: self.prompt("Password", f"Password for {user} on the switches", hidden=True, must=True)
+        work.ask = lambda question: self.prompt("Password", question, hidden=True)
 
     def put(self, row, column, text, style=0):
         """Write text, cut at the right edge."""
@@ -192,7 +192,7 @@ class Screen:
             elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm):
                 return False
 
-    def prompt(self, title, question, value="", hidden=False, must=False):
+    def prompt(self, title, question, value="", hidden=False):
         """Ask for one line; return None when it was cancelled."""
         while True:
             shown = "*" * len(value) if hidden else value
@@ -201,12 +201,9 @@ class Screen:
             key = self.key()
 
             if key == "esc":
-                if must:
-                    raise SwitchError("cancelled")
-
                 return None
 
-            if key == "enter" and (value or not must):
+            if key == "enter":
                 return value
 
             if key == "back":
@@ -283,8 +280,9 @@ class Overview(Screen):
             except SwitchError as error:
                 self.note = f"{name}: {error}"
 
-                # The same wrong password is not tried on the next switch
-                if self.work.passwords == {}:
+                # A password that was typed is for the next switch too, a
+                # saved one is for its own switch only
+                if isinstance(error, Cancelled) or (isinstance(error, LoginError) and name not in self.work.refused):
                     break
 
         return good

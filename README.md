@@ -12,7 +12,7 @@ are plugins; there is one so far, for TP-Link Omada ES switches
 ## Quick start
 
 ```sh
-doas apk add git python3
+doas apk add git python3 py3-cryptography
 git clone https://github.com/EvTheFuture/NetConfig.git
 cd NetConfig
 ./netconfig
@@ -64,6 +64,22 @@ The members of a stack share their groups.
 | `access=VID` | only this VLAN, untagged |
 | `-`, or no line | the port is left as it is |
 
+## Saved logins
+
+The first time a switch is asked you choose a master password. Logins that
+worked are saved in `logins.enc`, next to the files above, and the master
+password is asked for once each time netconfig needs them. Leave it empty to
+go on without: then a password is kept in memory only.
+
+- The file is encrypted with AES-256-GCM, the key is made from the master
+  password with scrypt. The master password is not saved anywhere: when it is
+  forgotten, delete the file and type the logins again.
+- `netconfig --master` changes the master password, `netconfig --forget NAME`
+  removes the login of a switch.
+- A login that a switch does not take is tried once, as switches lock out. The
+  next time it is asked for, and the new one is saved when it works.
+- Without `py3-cryptography` everything else works, but no login is saved.
+
 ## What happens in a change
 
 1. The switch is asked again. When it is not as it was in the list you said
@@ -80,8 +96,8 @@ A VLAN on a switch that is in none of its groups is named and left alone:
 nothing is ever deleted. A change that would leave no port with a link in the
 management VLAN is refused.
 
-The backups have the passwords and keys of the switch in them. The password
-you type is kept in memory only, and tried once: the switches lock out.
+The backups have the passwords and keys of the switch in them and are not
+encrypted. Only your user can read them.
 
 ## Not yet
 
