@@ -1,0 +1,241 @@
+"""What is done at the switches: ask, import, apply."""
+
+import json
+import os
+import time
+
+from .config import GroupVlan, state_dir, write_private
+from .drivers import driver_of
+from .model import TAGGED, UNTAGGED, ConfigError, LoginError, State, SwitchError
+from .plan import make_plan
+
+
+class Work:
+    """The switches of a configuration and what they last said."""
+
+    def __init__(self, config, ask_password):
+        self.config = config
+        self.ask_password = ask_password
+        self.passwords = {}
+        self.states = {}
+        self.asked = {}
+        self.failed = {}
+        self.load_cache()
+
+    def cache_path(self, name):
+        """Return the file with what a switch last said."""
+        return os.path.join(state_dir(), "cache", name + ".json")
+
+    def load_cache(self):
+        """Read what the switches said the last time."""
+        for name in self.config.switches:
+            try:
+                with open(self.cache_path(name), encoding="utf-8") as handle:
+                    self.states[name] = State.from_json(json.load(handle))
+
+                self.asked[name] = os.path.getmtime(self.cache_path(name))
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+
+    def connect(self, name):
+        """Log in to a switch and return its driver."""
+        switch = self.config.switches[name]
+        driver = driver_of(switch)(switch)
+        user = switch.options.get("user") or "admin"
+
+        if user not in self.passwords:
+            self.passwords[user] = self.ask_password(user)
+
+        try:
+            driver.login(self.passwords[user])
+        except LoginError:
+            # Asked again the next time, instead of a lock out by retries
+            del self.passwords[user]
+            raise
+
+        return driver
+
+    def keep(self, name, state):
+        """Remember what a switch said, on the disk too."""
+        self.states[name] = state
+        self.asked[name] = time.time()
+        self.failed.pop(name, None)
+        write_private(self.cache_path(name), json.dumps(state.to_json(), indent=1))
+
+    def refresh(self, name):
+        """Ask one switch how it is configured."""
+        driver = None
+
+        try:
+            driver = self.connect(name)
+            state = driver.read()
+            self.keep(name, state)
+            return state
+        except SwitchError as error:
+            self.failed[name] = str(error)
+            raise
+        finally:
+            self.leave(driver)
+
+    @staticmethod
+    def leave(driver):
+        """Log out. A switch that is gone ends the session by itself."""
+        if driver:
+            try:
+                driver.logout()
+            except SwitchError:
+                pass
+
+    def plan(self, name, state=None):
+        """Return the plan of a switch from what it last said."""
+        switch = self.config.switches[name]
+        driver = driver_of(switch)
+        plan = make_plan(switch, self.config, state or self.states[name], driver.MAX_VLANS)
+
+        for vid, vlan in self.config.vlans_of(switch).items():
+            wrong = driver.check_name(vlan.name)
+
+            if wrong:
+                plan.errors.append(f"VLAN {vid}: {wrong}")
+
+        return plan
+
+    def apply(self, name, expected, say):
+        """Make the changes the user agreed to, check them, then save.
+
+        EXPECTED is the texts of the steps that were shown. When the switch
+        is not as it was then, nothing is changed.
+        """
+        driver = None
+
+        try:
+            driver = self.connect(name)
+            state = driver.read()
+            plan = self.plan(name, state)
+
+            if plan.errors:
+                raise SwitchError(plan.errors[0])
+
+            if [step.text for step in plan.steps] != expected:
+                self.keep(name, state)
+                raise SwitchError("the switch or the files changed since the changes were shown: nothing was done, look at them again")
+
+            if not plan.steps:
+                say(f"{name}: nothing to change")
+                return
+
+            self.backup(name, driver, state, say)
+            started = False
+
+            try:
+                for step in plan.steps:
+                    say(f"{name}: {step.text}")
+                    driver.apply(step)
+
+                    # When the first one is not taken the others are not
+                    # tried
+                    if not started:
+                        started = True
+                        left = self.plan(name, driver.read()).steps
+
+                        if step.text in [other.text for other in left]:
+                            raise SwitchError(f"the switch did not take: {step.text}")
+
+                state = driver.read()
+                left = self.plan(name, state).steps
+
+                if left:
+                    raise SwitchError(f"the switch did not take: {left[0].text}")
+            except SwitchError as error:
+                raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the switch") from error
+
+            self.keep(name, state)
+            driver.save()
+            say(f"{name}: checked and saved")
+        except SwitchError as error:
+            self.failed[name] = str(error)
+            raise
+        finally:
+            self.leave(driver)
+
+    def backup(self, name, driver, state, say):
+        """Keep how the switch is now, before anything is changed."""
+        base = os.path.join(state_dir(), "backup", f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
+        write_private(base + ".json", json.dumps(state.to_json(), indent=1))
+
+        try:
+            write_private(base + ".cfg", driver.backup())
+            say(f"{name}: backup in {base}.cfg")
+        except SwitchError as error:
+            raise SwitchError(f"no backup, so nothing was changed: {error}") from error
+
+    def import_switch(self, name, group):
+        """Take the VLANs of a switch into a group, and its ports.
+
+        Returns the ports that are used in a way the files cannot say.
+        """
+        state = self.refresh(name)
+        switch = self.config.switches[name]
+        known = self.config.groups.get(group, {})
+        vlans = []
+
+        for vid, vlan in sorted(state.vlans.items()):
+            if vid == 1:
+                continue
+
+            if vid in known and known[vid].name != vlan.name:
+                raise ConfigError(f"VLAN {vid} is {known[vid].name or '-'} in the group {group} and {vlan.name or '-'} on {name}: make them the same first")
+
+            if vid not in known:
+                vlans.append(GroupVlan(vid, vlan.name, ""))
+
+        self.config.put_vlans(group, vlans)
+
+        if group not in switch.groups:
+            options = dict(switch.options, groups=",".join(switch.groups + [group]))
+            self.config.put_switch(name, switch.address, options)
+
+        wanted = set(self.config.vlans_of(self.config.switches[name]))
+        odd = []
+
+        for port in state.ports:
+            if (name, port) in self.config.ports:
+                continue
+
+            use = port_use(state, port, wanted)
+
+            if use:
+                self.config.put_port(name, port, use, "")
+            elif use is None:
+                odd.append(port)
+
+        return odd
+
+
+def port_use(state, port, wanted):
+    """Return the USE of ports.conf that fits a port of a switch.
+
+    An empty text is a port as it came from the factory, None one that no
+    USE describes.
+    """
+    marks = {vid: vlan.ports[port] for vid, vlan in state.vlans.items() if port in vlan.ports}
+    untagged = [vid for vid, mark in marks.items() if mark == UNTAGGED]
+    tagged = {vid for vid, mark in marks.items() if mark == TAGGED}
+    pvid = state.pvids.get(port)
+
+    if port in state.lag_ports:
+        return None
+
+    if not untagged and tagged and tagged == wanted - {1}:
+        return "trunk=none"
+
+    if untagged != [pvid]:
+        return None
+
+    if not tagged:
+        return f"access={pvid}" if pvid != 1 else ""
+
+    if tagged == wanted - {pvid, 1}:
+        return "trunk" if pvid == 1 else f"trunk={pvid}"
+
+    return None

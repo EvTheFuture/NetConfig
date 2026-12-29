@@ -1,3 +1,102 @@
 # NetConfig
 
-Tool to centrally manage network nodes.
+VLANs of many switches, configured once. VLANs are defined in groups; every
+switch of a group gets the VLANs of it. What each port does, and the
+descriptions of ports and VLANs, are kept here. Switches connected together
+can be shown as one: a virtual stack.
+
+It talks to each switch itself, no controller is needed. Kinds of switches
+are plugins; there is one so far, for TP-Link Omada ES switches
+(`type=omada-es`), written for the ES210X-M2 with firmware 1.0.1 and 1.0.4.
+
+## Quick start
+
+```sh
+doas apk add git python3
+git clone https://github.com/EvTheFuture/NetConfig.git
+cd NetConfig
+./netconfig
+```
+
+| Key | |
+|---|---|
+| `a` | add a switch: name, address, user, and its stack and number (`st1/1`) |
+| `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
+| `g` | the VLAN groups of a stack or switch |
+| Enter | the ports of a switch or stack (Space marks several), or the VLANs of a group |
+| `r`, `R` | ask the switch how it is configured; every switch |
+| `t` | which port is in which VLAN |
+| `p` | what would change; changes nothing |
+| `u` | the same, then does it on a yes |
+| `e` | edit the files |
+| `?` | every key |
+
+Without the full screen: `netconfig --plan`, `--apply`, `--table`,
+`--refresh`, `--status`, `--import NAME --group GROUP`, each for the switches
+or stacks named, or for all.
+
+## The files
+
+In `~/.config/netconfig/`, made to be edited by hand:
+
+```
+# switches.conf
+sw1          10.0.0.1           stack=st1/1 groups=home user=admin
+sw2          10.0.0.2           stack=st1/2
+
+# vlans.conf
+[home]
+30      clients     Computers and phones
+40      iot         Things that should not reach the others
+
+# ports.conf
+sw1/9         trunk=none   Cable to sw2
+sw1/1         access=30    Desk
+```
+
+The members of a stack share their groups.
+
+| USE of a port | |
+|---|---|
+| `trunk` | every VLAN of the groups tagged, VLAN 1 untagged |
+| `trunk=VID` | the same, with VID untagged instead of VLAN 1 |
+| `trunk=none` | every VLAN tagged, none untagged |
+| `access=VID` | only this VLAN, untagged |
+| `-`, or no line | the port is left as it is |
+
+## What happens in a change
+
+1. The switch is asked again. When it is not as it was in the list you said
+   yes to, nothing is done.
+2. Its settings and its own backup file go to
+   `~/.local/state/netconfig/backup/`. No backup, no change.
+3. The changes, one at a time; the first one is looked at before the others.
+   A port joins its new VLANs before it leaves the old ones.
+4. The switch is asked once more, and only when all is as it should be the
+   settings are saved on it. With several switches, the first that fails
+   stops the rest.
+
+A VLAN on a switch that is in none of its groups is named and left alone:
+nothing is ever deleted. A change that would leave no port with a link in the
+management VLAN is refused.
+
+The backups have the passwords and keys of the switch in them. The password
+you type is kept in memory only, and tried once: the switches lock out.
+
+## Not yet
+
+- LAGs: ports in one are left alone.
+- The address and the management VLAN of a new switch, in one go.
+- Port speed and state, and a restore of a backup from here.
+- Tried on real switches: reading. Changing has run against a stand-in only.
+
+## Another kind of switch
+
+One file in `nclib/drivers/`, or in `~/.config/netconfig/drivers/`. What it
+has to have is in `nclib/drivers/__init__.py`.
+
+## Tests
+
+```sh
+python3 tests/test_all.py
+```

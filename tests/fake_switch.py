@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""A stand-in for an ES210X-M2 with firmware 1.0.1, as far as it is known."""
+
+import hashlib
+import http.server
+import json
+import threading
+
+PORTS = 10
+
+
+class FakeSwitch:
+    """The settings of a switch and a web server that changes them."""
+
+    def __init__(self, hostname, vlans, pvids=None, password="Secret-12345"):
+        self.hostname = hostname
+        self.password = password
+        self.vlans = vlans
+        self.pvids = {port: 1 for port in range(1, PORTS + 1)}
+        self.pvids.update(pvids or {})
+        self.links = {9: "10Gbps"}
+        self.management = 20
+        self.saved = 0
+        self.logins = 0
+        self.writes = []
+        self.ignore_writes = False
+        self.lose_after = None
+        self.no_backup = False
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            """Hand every request to the switch."""
+
+            def log_message(self, *args):
+                """Stay quiet."""
+
+            def do_GET(self):
+                """Answer a question."""
+                owner.answer(self, None)
+
+            def do_POST(self):
+                """Answer a question or make a change."""
+                size = int(self.headers["Content-Length"])
+                owner.answer(self, json.loads(self.rfile.read(size)))
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def answer(self, handler, body):
+        """Send what the switch says to one request."""
+        lost = self.lose_after is not None and len(self.writes) >= self.lose_after
+        raw = b"" if lost else self.reply(handler.path, body, handler.headers.get("Authorization"))
+
+        if raw is None or lost:
+            handler.send_error(404 if raw is None else 500)
+            return
+
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    def reply(self, path, body, token):
+        """Return the raw answer, None for a path the switch does not have."""
+        if path == "/get_rsa_key":
+            return None
+
+        if path == "/login/status":
+            self.logins += 1
+            good = hashlib.md5(self.password.encode()).hexdigest().upper()
+
+            if body["login_pwd"] != good:
+                return b'{"error_code": 7401}'
+
+            return b'{"error_code": 0, "result": {"token": "tok"}}'
+
+        if token != "tok":
+            return b'{"error_code": 7405}'
+
+        if path == "/system_tools/get_backup_file":
+            return b'{"error_code":1}' if self.no_backup else b"BACKUP"
+
+        result = self.read(path) if body is None else self.write(path, body)
+        return None if result is None else json.dumps({"error_code": 0, "result": result}).encode()
+
+    def read(self, path):
+        """Return the result of a GET."""
+        ports = range(1, PORTS + 1)
+        return {
+            "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332"},
+            "/switching/port_settings_status": {"lag_list": [], "port_list": [{"port_id": port, "port_speed_actual": self.links.get(port, "Link Down")} for port in ports]},
+            "/qvlan/port_config_status": {"lag_list": [], "port_list": [{"port_id": port, "pvid": str(self.pvids[port]), "ingress_checking": "1"} for port in ports]},
+            "/lag/lag_configuration_status": {"lag_list": [{"lag_id": 1, "lag_group": []}]},
+            "/port_list/port_and_lag_list_status": {"lag_list": [], "port_list": [{"port_id": port} for port in ports]},
+            "/qvlan/vlan_switch_status": {"qvlan_enable": "1"},
+            "/qvlan/management_vlan_status": {"management_vlan_id": str(self.management)},
+            "/qvlan/vlan_config_status": {"vlan_list": [{"vid": str(vid)} for vid in sorted(self.vlans)]},
+        }.get(path)
+
+    def write(self, path, body):
+        """Return the result of a POST."""
+        if path == "/qvlan/vlan_config_page_status":
+            index, size = body["page"]["idx"], body["page"]["psize"]
+            entries = []
+
+            for vid in sorted(self.vlans)[index * size:(index + 1) * size]:
+                name, marks = self.vlans[vid]
+                masks = {mark: sum(1 << port - 1 for port in range(1, PORTS + 1) if marks.get(port) == mark) for mark in ("U", "T", None)}
+                entries.append({"vid": str(vid), "name": name, "untag": masks["U"], "tag": masks["T"], "non": masks[None]})
+
+            return {"vlan_list": entries, "port_num": PORTS, "page": {"idx": index, "psize": size, "total": len(self.vlans)}}
+
+        if path == "/show_up/save_status":
+            self.saved += 1
+            return {}
+
+        if path == "/show_up/logout_status":
+            return {}
+
+        self.writes.append((path, body))
+
+        if self.ignore_writes:
+            return {}
+
+        if path == "/qvlan/vlan_config_status":
+            params = body["params"]
+            vid = int(params["vlan_id"])
+            assert body["action"] == ("edit" if vid in self.vlans else "add")
+            assert [port["port_id"] for port in params["port_list"]] == list(range(1, PORTS + 1))
+            marks = {port["port_id"]: {"0": "U", "1": "T"}.get(port["port_status"]) for port in params["port_list"]}
+            self.vlans[vid] = (params["vlan_name"], {port: mark for port, mark in marks.items() if mark})
+            return {}
+
+        if path == "/qvlan/port_config_status":
+            for port in body["port_list"]:
+                self.pvids[port] = int(body["pvid"])
+
+            return {}
+
+        return None

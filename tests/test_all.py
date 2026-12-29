@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Tests against stand-ins for switches: python3 tests/test_all.py"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+# The path has to be set before these can be found
+from fake_switch import FakeSwitch  # noqa: E402
+
+from nclib import view  # noqa: E402
+from nclib.config import Config, GroupVlan, move_old_files  # noqa: E402
+from nclib.model import ConfigError, LoginError, SwitchError  # noqa: E402
+from nclib.work import Work  # noqa: E402
+
+EXTRA = list(range(20, 32)) + list(range(50, 60))
+
+
+def configured():
+    """Return a switch like one that was set up by hand."""
+    vlans = {1: ("VLAN1", {})}
+
+    for vid in EXTRA:
+        vlans[vid] = (f"VLAN{vid}", {port: "T" for port in (1, 2, 3, 4, 7, 8, 9, 10)})
+
+    vlans[20][1].update({5: "U", 6: "U"})
+    return FakeSwitch("sw1", vlans, {5: 20, 6: 20})
+
+
+def fresh():
+    """Return a switch that has its management VLAN only."""
+    return FakeSwitch("sw2", {1: ("VLAN1", {port: "U" for port in range(1, 11)}), 20: ("VLAN20", {9: "T", 10: "T"})})
+
+
+class Case(unittest.TestCase):
+    """Two switches of one stack and an empty directory for the files."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        os.environ["NETCONFIG_DIR"] = os.path.join(self.dir.name, "conf")
+        os.environ["NETCONFIG_STATE"] = os.path.join(self.dir.name, "state")
+        self.old, self.new = configured(), fresh()
+        self.addCleanup(self.old.server.server_close)
+        self.addCleanup(self.new.server.server_close)
+        self.config = Config()
+        self.config.put_switch("sw1", self.old.address, {"stack": "st1/1"})
+        self.config.put_switch("sw2", self.new.address, {"stack": "st1/2"})
+        self.password = "Secret-12345"
+        self.work = Work(self.config, lambda user: self.password)
+        self.said = []
+
+    def texts(self, name):
+        """Return the steps of a switch after asking it."""
+        self.work.refresh(name)
+        return [step.text for step in self.work.plan(name).steps]
+
+    def apply(self, name):
+        """Make the changes of a switch."""
+        self.work.apply(name, self.texts(name), self.said.append)
+
+    def write(self, name, text):
+        """Write one of the files."""
+        with open(self.config.path(name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_import_changes_nothing(self):
+        odd = self.work.import_switch("sw1", "home")
+        self.assertEqual(odd, [])
+        self.assertEqual(sorted(self.config.groups["home"]), EXTRA)
+        uses = {port: line.text for (name, port), line in self.config.ports.items() if name == "sw1"}
+        self.assertEqual(uses, {1: "trunk=none", 2: "trunk=none", 3: "trunk=none", 4: "trunk=none", 5: "access=20", 6: "access=20", 7: "trunk=none", 8: "trunk=none", 9: "trunk=none", 10: "trunk=none"})
+        self.assertEqual(self.texts("sw1"), [])
+        self.assertEqual(self.old.writes, [])
+
+    def test_group_reaches_the_other_switch(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "trunk", "Cable to sw1")
+        self.config.put_port("sw2", 2, "access=22", "Printer")
+        self.apply("sw2")
+        self.assertEqual(sorted(self.new.vlans), [1] + EXTRA)
+        self.assertEqual(self.new.vlans[50], ("VLAN50", {9: "T"}))
+        self.assertEqual(self.new.vlans[22][1], {2: "U", 9: "T"})
+        self.assertEqual(self.new.vlans[1][1], {port: "U" for port in range(1, 11) if port != 2})
+        self.assertEqual(self.new.pvids[2], 22)
+        self.assertEqual(self.new.saved, 1)
+        self.assertEqual(self.texts("sw2"), [])
+        self.assertEqual(self.old.writes, [])
+        self.assertIn("sw2: checked and saved", self.said)
+        backups = os.listdir(os.path.join(os.environ["NETCONFIG_STATE"], "backup"))
+        self.assertEqual(len(backups), 2)
+
+    def test_tagged_only_trunk(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "trunk=none", "")
+        self.apply("sw2")
+        self.assertNotIn(9, self.new.vlans[1][1])
+        self.assertEqual({vid for vid, vlan in self.new.vlans.items() if vlan[1].get(9) == "T"}, set(EXTRA))
+        self.assertEqual(self.new.pvids[9], 1)
+
+    def test_joins_before_it_leaves(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 2, "access=22", "")
+        texts = self.texts("sw2")
+        joined = next(index for index, text in enumerate(texts) if text.startswith("VLAN 22"))
+        self.assertLess(joined, texts.index("port 2: PVID 1 to 22"))
+        self.assertEqual(texts[-1], "VLAN 1: port 2 no member")
+
+    def test_not_saved_when_not_taken(self):
+        self.work.import_switch("sw1", "home")
+        self.new.ignore_writes = True
+
+        with self.assertRaisesRegex(SwitchError, "NOTHING WAS SAVED"):
+            self.apply("sw2")
+
+        self.assertEqual(self.new.saved, 0)
+        self.assertEqual(len(self.new.writes), 1)
+
+    def test_not_saved_when_lost(self):
+        self.work.import_switch("sw1", "home")
+        self.new.lose_after = 3
+
+        with self.assertRaisesRegex(SwitchError, "NOTHING WAS SAVED"):
+            self.apply("sw2")
+
+        self.assertEqual(self.new.saved, 0)
+
+    def test_no_backup_no_change(self):
+        self.work.import_switch("sw1", "home")
+        self.new.no_backup = True
+
+        with self.assertRaisesRegex(SwitchError, "nothing was changed"):
+            self.apply("sw2")
+
+        self.assertEqual(self.new.writes, [])
+
+    def test_changed_since_shown(self):
+        self.work.import_switch("sw1", "home")
+        texts = self.texts("sw2")
+        self.new.vlans[21] = ("VLAN21", {})
+
+        with self.assertRaisesRegex(SwitchError, "nothing was done"):
+            self.work.apply("sw2", texts, self.said.append)
+
+        self.assertEqual(self.new.writes, [])
+
+    def test_management_vlan_is_not_cut(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "access=22", "")
+        self.config.put_port("sw2", 10, "access=22", "")
+        self.work.refresh("sw2")
+        self.assertIn("could not be reached", self.work.plan("sw2").errors[0])
+
+    def test_vlan_outside_the_groups_stays(self):
+        self.work.import_switch("sw1", "home")
+        self.new.vlans[300] = ("other", {3: "T"})
+        self.apply("sw2")
+        self.assertEqual(self.new.vlans[300], ("other", {3: "T"}))
+        self.assertIn("VLAN 300 is in no group", self.work.plan("sw2").warnings[0])
+
+    def test_too_many_vlans(self):
+        self.config.put_vlans("big", [GroupVlan(vid, "", "") for vid in range(300, 332)])
+        self.config.put_switch("sw2", self.new.address, {"groups": "big"})
+        self.work.refresh("sw2")
+        self.assertIn("at most", self.work.plan("sw2").errors[0])
+
+    def test_wrong_password_once(self):
+        self.password = "wrong"
+
+        with self.assertRaises(LoginError):
+            self.work.refresh("sw1")
+
+        self.assertEqual(self.old.logins, 1)
+
+    def test_files_keep_comments(self):
+        self.config.put_vlans("home", [GroupVlan(130, "lan", "Clients")])
+        self.write("vlans.conf", "# mine\n[home]\n# clients\n130 lan Clients\n\n[lab]\n140 lab\n")
+        self.config.load()
+        self.config.put_vlans("home", [GroupVlan(130, "lan", "All clients"), GroupVlan(131, "", "Spare")])
+
+        with open(self.config.path("vlans.conf"), encoding="utf-8") as handle:
+            text = handle.read()
+
+        self.assertEqual(text, "# mine\n[home]\n# clients\n130     lan         All clients\n131     -           Spare\n\n[lab]\n140 lab\n")
+
+    def test_wrong_lines(self):
+        for name, text in (
+            ("switches.conf", "one\n"),
+            ("switches.conf", "sw1 10.0.0.1 groups=none\n"),
+            ("switches.conf", "sw1 10.0.0.1 colour=red\n"),
+            ("switches.conf", "sw1 10.0.0.1 stack=a/1\nsw2 10.0.0.2 stack=a/1\n"),
+            ("vlans.conf", "10 lan\n"),
+            ("vlans.conf", "[a]\n4095 lan\n"),
+            ("ports.conf", "sw1/1 both\n"),
+            ("ports.conf", "sw1/1 access\n"),
+            ("ports.conf", "nobody/1 trunk\n"),
+        ):
+            with self.subTest(text=text):
+                with open(self.config.path(name), encoding="utf-8") if os.path.exists(self.config.path(name)) else open(os.devnull, encoding="utf-8") as handle:
+                    before = handle.read()
+
+                self.write(name, text)
+                self.assertRaises(ConfigError, self.config.load)
+                self.write(name, before)
+
+    def test_wrong_change_is_taken_back(self):
+        self.assertRaises(ConfigError, self.config.put_port, "sw1", 1, "both", "")
+        self.assertRaises(ConfigError, self.config.put_switch, "sw1", self.old.address, {"groups": "none"})
+        self.assertEqual(self.config.switches["sw1"].groups, [])
+
+    def test_old_files_are_taken_over(self):
+        for name in ("NETCONFIG_DIR", "NETCONFIG_STATE"):
+            os.environ[name] = os.path.join(self.dir.name, name, "netconfig")
+            os.makedirs(os.path.join(self.dir.name, name, "switchctl"))
+
+        with open(os.path.join(self.dir.name, "NETCONFIG_DIR", "switchctl", "vlans.conf"), "w", encoding="utf-8") as handle:
+            handle.write("[home]\n30 lan\n")
+
+        self.assertEqual(len(move_old_files()), 2)
+        self.assertEqual(list(Config().groups["home"]), [30])
+        self.assertEqual(move_old_files(), [])
+
+    def test_views(self):
+        self.work.import_switch("sw1", "home")
+        self.work.refresh("sw2")
+        _, rows = view.overview(self.work)
+        self.assertEqual([row[0] for row in rows], ["stack", "switch", "switch", "group"])
+        self.assertIn("20 ports", rows[0][2])
+        self.assertIn("21 VLANs missing", rows[2][2])
+        self.assertEqual(len(view.port_rows(self.work, "st1")[1]), 20)
+        self.assertIn("2/10", view.table_lines(self.work, "st1")[2])
+
+
+if __name__ == "__main__":
+    unittest.main()

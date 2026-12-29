@@ -1,0 +1,171 @@
+"""The command line."""
+
+import argparse
+import getpass
+import os
+import sys
+
+from . import view
+from .config import Config, config_dir, move_old_files
+from .model import ConfigError, SwitchError
+from .work import Work
+
+COLOURS = {view.GOOD: "\033[32m", view.WARN: "\033[33m", view.BAD: "\033[31m"}
+
+HELP = """\
+Without an option: the switches on a full screen, ? there shows the keys.
+NAME is a switch or a stack; without one a command is for all of them.
+"""
+
+
+def ask_password(user):
+    """Ask for a password on the terminal."""
+    return getpass.getpass(f"Password for {user} on the switches: ")
+
+
+def paint(text, colour):
+    """Return the text in its colour when the output is a terminal."""
+    if not colour or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return text
+
+    return COLOURS[colour] + text + "\033[0m"
+
+
+def names_of(config, wanted):
+    """Return the switches meant by names of switches and stacks."""
+    stacks = config.stacks()
+    names = []
+
+    for name in wanted or config.switches:
+        if name not in config.switches and name not in stacks:
+            raise ConfigError(f"there is no switch or stack {name!r} in switches.conf")
+
+        found = [name] if name in config.switches else [switch.name for switch in stacks[name]]
+        names += [one for one in found if one not in names]
+
+    return names
+
+
+def show_overview(work):
+    """Print the overview."""
+    head, rows = view.overview(work)
+    print(head)
+
+    for _, _, text, colour, _ in rows:
+        print(paint(text, colour))
+
+
+def refresh(work, names):
+    """Ask the switches; return the ones that answered."""
+    good = []
+
+    for name in names:
+        try:
+            work.refresh(name)
+            good.append(name)
+        except SwitchError as error:
+            print(paint(f"{name}: {error}", view.BAD), file=sys.stderr)
+
+    return good
+
+
+def command(work, options):
+    """Do what the options say and return the exit code."""
+    names = names_of(work.config, options.name)
+
+    if options.do_import:
+        if len(names) != 1 or not options.group:
+            raise ConfigError("--import takes one switch and --group GROUP")
+
+        odd = work.import_switch(names[0], options.group)
+        print(f"{names[0]}: its VLANs are in the group {options.group}")
+
+        for port in odd:
+            print(f"port {port} is used in a way of its own and is left alone")
+
+        return 0
+
+    if options.status:
+        show_overview(work)
+        return 0
+
+    good = refresh(work, names)
+    code = 0 if good == names else 1
+
+    if options.refresh:
+        show_overview(work)
+        return code
+
+    if options.table:
+        stacks = {work.config.switches[name].stack for name in good}
+
+        for stack in [stack for stack in work.config.stacks() if stack in stacks]:
+            print(f"\n{stack}")
+            print("\n".join(view.table_lines(work, stack)))
+
+        return code
+
+    plans = {name: work.plan(name) for name in good}
+
+    for name, plan in plans.items():
+        for text, colour in view.plan_lines(name, plan):
+            print(paint(text, colour))
+
+    if any(plan.errors for plan in plans.values()):
+        return 1
+
+    if not options.apply or not any(plan.steps for plan in plans.values()):
+        return code
+
+    if input("Make these changes now? Type yes: ") != "yes":
+        print("Nothing was changed.")
+        return 1
+
+    for name, plan in plans.items():
+        # The first switch that fails stops the rest: they may be reached
+        # through it
+        if plan.steps:
+            work.apply(name, [step.text for step in plan.steps], print)
+
+    return code
+
+
+def main():
+    """Read the command line."""
+    parser = argparse.ArgumentParser(prog="netconfig", description="VLANs of many switches, configured once.", epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("name", nargs="*", metavar="NAME", help="a switch or a stack")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--status", action="store_true", help="the overview as last known, asks no switch")
+    what.add_argument("--refresh", action="store_true", help="ask the switches, then the overview")
+    what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
+    what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
+    what.add_argument("--apply", action="store_true", help="show what would change, ask, then do it")
+    what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files")
+    parser.add_argument("--group", help="the VLAN group for --import")
+    options = parser.parse_args()
+
+    try:
+        for path in move_old_files():
+            print(f"netconfig: the files of switchctl are in {path} now", file=sys.stderr)
+
+        work = Work(Config(), ask_password)
+
+        if options.status or options.refresh or options.table or options.plan or options.apply or options.do_import:
+            if not work.config.switches:
+                raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
+
+            return command(work, options)
+
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise ConfigError("the overview needs a terminal, see --help")
+
+        # Only the full screen needs curses
+        from .ui import run
+
+        return run(work)
+    except (ConfigError, SwitchError) as error:
+        print(f"netconfig: {error}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return 130

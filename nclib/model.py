@@ -1,0 +1,64 @@
+"""What is known of a switch, the same for every brand."""
+
+import dataclasses
+
+UNTAGGED = "U"
+TAGGED = "T"
+
+
+class SwitchError(Exception):
+    """A switch refused something, or did not answer."""
+
+
+class LoginError(SwitchError):
+    """The user name or the password is wrong."""
+
+
+class ConfigError(Exception):
+    """A configuration file has a line that does not hold."""
+
+
+@dataclasses.dataclass
+class Vlan:
+    """One VLAN on a switch: its members by port and by LAG number."""
+
+    vid: int
+    name: str = ""
+    ports: dict = dataclasses.field(default_factory=dict)
+    lags: dict = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class State:
+    """How a switch is configured, as it said itself."""
+
+    model: str = ""
+    firmware: str = ""
+    hostname: str = ""
+    management_vlan: int = 1
+    vlan_enabled: bool = True
+    ports: list = dataclasses.field(default_factory=list)
+    lag_ports: list = dataclasses.field(default_factory=list)
+    links: dict = dataclasses.field(default_factory=dict)
+    pvids: dict = dataclasses.field(default_factory=dict)
+    vlans: dict = dataclasses.field(default_factory=dict)
+
+    def to_json(self):
+        """Return the state as plain values for json.dump."""
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_json(cls, data):
+        """Build a state from what to_json gave (JSON has text keys only)."""
+        state = cls(**data)
+        state.links = {int(port): link for port, link in state.links.items()}
+        state.pvids = {int(port): pvid for port, pvid in state.pvids.items()}
+        vlans = {}
+
+        for vid, vlan in state.vlans.items():
+            ports = {int(port): mark for port, mark in vlan["ports"].items()}
+            lags = {int(lag): mark for lag, mark in vlan["lags"].items()}
+            vlans[int(vid)] = Vlan(int(vid), vlan["name"], ports, lags)
+
+        state.vlans = vlans
+        return state
