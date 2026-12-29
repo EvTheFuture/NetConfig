@@ -37,7 +37,7 @@ In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
 In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
                 the row's), d the description of the row's, p and u as here.
                 Yellow is not on the switch yet: now -> after u
-In the VLANs:   a add, Enter the name and the description
+In the VLANs:   a add, d the description, Enter the name and the description
 
 Nothing goes to a switch before you said yes to its list of changes. Each
 one is checked afterwards. Without saving, a restart of the switch can take
@@ -699,7 +699,7 @@ class Overview(Screen):
 
         while True:
             head, rows = view.vlan_rows(self.work, group)
-            self.list_page(f"VLAN group {group}: {len(rows)} VLANs", "a add, Enter change, Esc back (e in the overview removes)", head, rows, chosen, None)
+            self.list_page(f"VLAN group {group}: {len(rows)} VLANs", "d description, Enter name and description, a add, Esc back (e in the overview removes)", head, rows, chosen, None)
             self.note = ""
             key = self.key()
             place = self.move(key, chosen, len(rows)) if rows else None
@@ -710,8 +710,18 @@ class Overview(Screen):
                 return
             elif key == "a":
                 self.guard(self.vlan, group, None)
+            elif key == "d" and rows:
+                self.guard(self.vlan_text, group, rows[chosen][1])
             elif key == "enter" and rows:
                 self.guard(self.vlan, group, rows[chosen][1])
+
+    def vlan_text(self, group, vid):
+        """Ask for the description of a VLAN."""
+        vlan = self.work.config.groups[group][vid]
+        text = self.prompt(f"VLAN {vid} {vlan.name}".rstrip(), "Its description, kept here only", vlan.description)
+
+        if text is not None:
+            self.work.config.put_vlans(group, [GroupVlan(vid, vlan.name, text.strip())])
 
     def vlan(self, group, vid):
         """Ask for a VLAN of a group, a new one without a VID."""
