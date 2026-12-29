@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from .config import GroupVlan, state_dir, write_private
+from .config import GroupVlan, Port, state_dir, write_private
 from .drivers import driver_of
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, State, SwitchError
@@ -371,15 +371,16 @@ def port_use(state, port, wanted):
         return None
 
     if not untagged and tagged and tagged == wanted - {1}:
-        return "trunk=none"
+        return "tagged"
 
-    if untagged != [pvid]:
+    if untagged not in ([], [pvid]) or not marks:
         return None
 
     if not tagged:
         return f"access={pvid}" if pvid != 1 else ""
 
-    if tagged == wanted - {pvid, 1}:
+    if untagged and tagged == wanted - {pvid, 1}:
         return "trunk" if pvid == 1 else f"trunk={pvid}"
 
-    return None
+    # Some of the VLANs only
+    return Port("trunk", pvid if untagged else 0, "", tuple(sorted(tagged))).text

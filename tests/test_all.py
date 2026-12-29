@@ -87,7 +87,7 @@ class Case(unittest.TestCase):
         self.assertEqual(odd, [])
         self.assertEqual(sorted(self.config.groups["home"]), EXTRA)
         uses = {port: line.text for (name, port), line in self.config.ports.items() if name == "sw1"}
-        self.assertEqual(uses, {1: "trunk=none", 2: "trunk=none", 3: "trunk=none", 4: "trunk=none", 5: "access=20", 6: "access=20", 7: "trunk=none", 8: "trunk=none", 9: "trunk=none", 10: "trunk=none"})
+        self.assertEqual(uses, {1: "tagged", 2: "tagged", 3: "tagged", 4: "tagged", 5: "access=20", 6: "access=20", 7: "tagged", 8: "tagged", 9: "tagged", 10: "tagged"})
         self.assertEqual(self.texts("sw1"), [])
         self.assertEqual(self.old.writes, [])
 
@@ -391,6 +391,11 @@ class Case(unittest.TestCase):
             ("vlans.conf", "[a]\n4095 lan\n"),
             ("ports.conf", "sw1/1 both\n"),
             ("ports.conf", "sw1/1 access\n"),
+            ("ports.conf", "sw1/1 tagged=\n"),
+            ("ports.conf", "sw1/1 tagged=20,\n"),
+            ("ports.conf", "sw1/1 tagged=30-20\n"),
+            ("ports.conf", "sw1/1 tagged=20/30\n"),
+            ("ports.conf", "sw1/1 tagged=20-30/untagged=25\n"),
             ("ports.conf", "nobody/1 trunk\n"),
         ):
             with self.subTest(text=text):
@@ -417,6 +422,61 @@ class Case(unittest.TestCase):
         self.assertEqual(len(move_old_files()), 2)
         self.assertEqual(list(Config().groups["home"]), [30])
         self.assertEqual(move_old_files(), [])
+
+    def test_port_rows_show_what_waits(self):
+        self.work.import_switch("sw1", "home")
+        self.work.refresh("sw2")
+        self.config.put_port("sw2", 9, "tagged", "Cable")
+        self.config.put_port("sw2", 2, "access=22", "")
+        rows = {row[1]: row for row in view.port_rows(self.work, "st1")[1]}
+        self.assertIn("all tagged ", rows["sw2", 9][2])
+        self.assertTrue(rows["sw2", 9][2].endswith("U 1 T 20  ->  T 20-31,50-59"))
+        self.assertEqual(rows["sw2", 9][3], view.WARN)
+        self.assertIn("U 1  ->  U 22", rows["sw2", 2][2])
+        self.assertIn("and PVID 22", rows["sw2", 2][4])
+        self.assertNotIn("->", rows["sw1", 9][2])
+        self.apply("sw2")
+        rows = {row[1]: row for row in view.port_rows(self.work, "st1")[1]}
+        self.assertEqual([key for key, row in rows.items() if "->" in row[2] or row[3] == view.WARN], [])
+        self.assertTrue(rows["sw2", 9][2].endswith(" T 20-31,50-59"))
+
+    def test_chosen_vlans(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "tagged=20,22-24", "Server")
+        self.config.put_port("sw2", 3, "tagged=30,31/untagged=20", "Access point")
+        self.assertEqual(self.config.ports["sw2", 3].text, "tagged=30-31/untagged=20")
+        self.apply("sw2")
+
+        def marks(port):
+            return {vid: vlan[1][port] for vid, vlan in self.new.vlans.items() if port in vlan[1]}
+
+        self.assertEqual(marks(9), {20: "T", 22: "T", 23: "T", 24: "T"})
+        self.assertEqual(marks(3), {20: "U", 30: "T", 31: "T"})
+        self.assertEqual(self.new.pvids[3], 20)
+
+        # Another VLAN of the group does not come to these ports by itself
+        self.config.put_vlans("home", [GroupVlan(70, "", "")])
+        self.apply("sw2")
+        self.assertEqual(marks(9), {20: "T", 22: "T", 23: "T", 24: "T"})
+
+        # An import finds the same
+        for port in (3, 9):
+            self.config.put_port("sw2", port, "-", "")
+
+        lines = [line for line in self.config.lines("ports.conf") if not line.startswith("sw2/")]
+        self.config.store("ports.conf", lines)
+        self.assertEqual(self.work.import_switch("sw2", "home"), [])
+        self.assertEqual(self.config.ports["sw2", 9].text, "tagged=20,22-24")
+        self.assertEqual(self.config.ports["sw2", 3].text, "tagged=30-31/untagged=20")
+
+        self.config.put_port("sw2", 9, "tagged=20,99", "")
+        self.assertIn("VLAN 99 tagged, in no group", self.work.plan("sw2").errors[0])
+
+    def test_tagged_needs_a_group(self):
+        self.config.put_port("sw2", 9, "tagged", "")
+        self.work.refresh("sw2")
+        self.assertIn("no VLANs from a group", self.work.plan("sw2").errors[0])
+        self.assertEqual(self.config.ports["sw2", 9].text, "tagged")
 
     def test_views(self):
         self.work.import_switch("sw1", "home")

@@ -2,8 +2,9 @@
 
 import time
 
+from .config import number_list
 from .model import ConfigError
-from .plan import port_list
+from .plan import port_after, port_error, port_now
 
 GOOD = "good"
 WARN = "warn"
@@ -93,9 +94,23 @@ def overview(work):
     return head, rows
 
 
+def marks_text(marks):
+    """Return the VLANs of a port as short text: U 1 T 20-31."""
+    parts = []
+
+    for mark in ("U", "T"):
+        vids = [vid for vid, one in marks.items() if one == mark]
+        parts += [f"{mark} {number_list(vids)}"] if vids else []
+
+    return " ".join(parts) or "no VLAN"
+
+
 def port_rows(work, stack):
-    """Return the ports of a stack as rows, the key is (switch, port)."""
-    head = f"{'PORT':<6} {'SWITCH':<10} {'LINK':<9} {'USE':<11} {'PVID':>4}  {'DESCRIPTION':<28} VLANS NOW"
+    """Return the ports of a stack as rows, the key is (switch, port).
+
+    A port that is not yet as it should be shows both, with an arrow.
+    """
+    head = f"{'PORT':<6} {'SWITCH':<10} {'LINK':<9} {'SET TO':<18} {'PVID':>4}  {'DESCRIPTION':<28} VLANS (U untagged, T tagged)"
     rows = []
 
     for switch in work.config.stacks()[stack]:
@@ -105,15 +120,31 @@ def port_rows(work, stack):
             rows.append(("none", switch.name, f"{switch.member}/-    {switch.name}: never asked", WARN, "r in the overview asks it"))
             continue
 
+        try:
+            vlans = work.config.vlans_of(switch)
+        except ConfigError:
+            # The overview tells what is wrong with the groups
+            vlans = {}
+
         for port in state.ports:
             line = work.config.ports.get((switch.name, port))
-            use = line.text if line else "-"
-            untagged = [vid for vid, vlan in state.vlans.items() if vlan.ports.get(port) == "U"]
-            tagged = [vid for vid, vlan in state.vlans.items() if vlan.ports.get(port) == "T"]
-            now = " ".join(words for words in (f"U {port_list(untagged)}" if untagged else "", f"T {port_list(tagged)}" if tagged else "") if words)
-            text = f"{f'{switch.member}/{port}':<6} {switch.name:<10} {state.links.get(port) or '-':<9} {use:<11} {state.pvids.get(port, '-'):>4}  {(line.description if line else ''):<28.28} {now or '-'}"
-            why = line.description if line and line.description else f"port {port} of {switch.name}"
-            rows.append(("port", (switch.name, port), text, GOOD if state.links.get(port) else PLAIN, why))
+            use = line.words if line else "-"
+            now = marks_text(port_now(port, state))
+            after = marks_text(port_after(port, line, state, vlans))
+            pvid = state.pvids.get(port, "-")
+            colour = GOOD if state.links.get(port) else PLAIN
+            why = f"port {port} of {switch.name}" + (f", {line.description}" if line and line.description else "")
+            wrong = port_error(port, line, state, vlans) if line and line.use != "-" else ""
+
+            if wrong:
+                colour, why = BAD, wrong
+            elif now != after or (use != "-" and line.vid not in (0, pvid)):
+                colour = WARN
+                why += f": waits for u, then it has {after}" + (f" and PVID {line.vid}" if line.vid not in (0, pvid) else "")
+                now += f"  ->  {after}" if now != after else ""
+
+            text = f"{f'{switch.member}/{port}':<6} {switch.name:<10} {state.links.get(port) or '-':<9} {use:<18} {pvid:>4}  {(line.description if line else ''):<28.28} {now}"
+            rows.append(("port", (switch.name, port), text, colour, why))
 
     return head, rows
 

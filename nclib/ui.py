@@ -7,8 +7,9 @@ import subprocess
 import unicodedata
 
 from . import view
-from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, parse_vid, write_private
-from .model import Cancelled, ConfigError, SwitchError
+from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
+from .plan import port_after
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -30,8 +31,9 @@ q       quit
 
 In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
                 clears, Ctrl-K cuts to the end
-In the ports:   Space mark, Enter what the marked ports (or the row's) are
-                for, d the description of the row's
+In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
+                the row's), d the description of the row's, p and u as here.
+                Yellow is not on the switch yet: now -> after u
 In the VLANs:   a add, Enter the name and the description
 
 Nothing goes to a switch before you said yes to its list of changes. Each
@@ -200,7 +202,7 @@ class Screen:
 
         return max(0, min(count - 1, chosen + steps[key]))
 
-    def box(self, title, foot, lines, top=0):
+    def box(self, title, foot, lines, top=0, chosen=None):
         """Draw a box in the middle; return its place and its inner height."""
         self.redraw()
         rows, columns = self.window.getmaxyx()
@@ -225,7 +227,8 @@ class Screen:
         self.put(first + height - 2, left + 2, foot[:width - 4])
 
         for row, (text, colour) in enumerate(lines[top:top + inner]):
-            self.put(first + 1 + row, left + 2, text[:width - 4], self.colours[colour])
+            style = self.colours[colour] | (curses.A_REVERSE if top + row == chosen else 0)
+            self.put(first + 1 + row, left + 2, text[:width - 4], style)
 
         self.window.refresh()
         return first, left, width, inner
@@ -247,6 +250,63 @@ class Screen:
                 return True
             elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm):
                 return False
+
+    def choose(self, title, options, chosen=0):
+        """Let one of some lines be chosen; return its number or None."""
+        width = max(len(option) for option in options)
+        lines = [(option.ljust(width), view.PLAIN) for option in options]
+
+        while True:
+            room = max(1, self.window.getmaxyx()[0] - 6)
+            top = max(0, min(chosen - room // 2, len(lines) - room))
+            self.box(title, "Up Down move, Enter choose, Esc cancel", lines, top, chosen)
+            key = self.key()
+            place = self.move(key, chosen, len(lines))
+
+            if place is not None:
+                chosen = place
+            elif key == "enter":
+                return chosen
+            elif key in ("esc", "left", "q"):
+                return None
+
+    def mark_vlans(self, title, lines, marks):
+        """Let VLANs be marked; return the marks by id, None for Esc.
+
+        LINES has the text of each VLAN by its id.
+        """
+        vids = sorted(lines)
+        marks = {vid: mark for vid, mark in marks.items() if vid in lines}
+        chosen = 0
+
+        while True:
+            tagged = sum(mark == TAGGED for mark in marks.values())
+            rows = [(f"[{marks.get(vid, ' ')}] {lines[vid]}".ljust(60), view.PLAIN) for vid in vids]
+            room = max(1, self.window.getmaxyx()[0] - 6)
+            top = max(0, min(chosen - room // 2, len(rows) - room))
+            self.box(f"{title}: {tagged} tagged", "Space tagged or not, u the untagged one, Enter done, Esc cancel", rows, top, chosen)
+            key = self.key()
+            place = self.move(key, chosen, len(rows))
+            vid = vids[chosen]
+
+            if place is not None:
+                chosen = place
+            elif key == " ":
+                marks[vid] = None if marks.get(vid) == TAGGED else TAGGED
+                marks = {one: mark for one, mark in marks.items() if mark}
+                chosen = min(chosen + 1, len(rows) - 1)
+            elif key == "u":
+                was = marks.get(vid)
+
+                # A port has one untagged VLAN at most
+                marks = {one: mark for one, mark in marks.items() if mark == TAGGED and one != vid}
+
+                if was != UNTAGGED:
+                    marks[vid] = UNTAGGED
+            elif key == "enter" and marks:
+                return marks
+            elif key in ("esc", "left", "q"):
+                return None
 
     def prompt(self, title, question, value="", hidden=False):
         """Ask for one line; return None when it was cancelled."""
@@ -488,8 +548,9 @@ class Overview(Screen):
 
         while True:
             head, rows = view.port_rows(self.work, stack)
-            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "")
-            self.list_page(title, "Space mark, Enter use, d description, Esc back (nothing goes to a switch before u in the overview)", head, rows, chosen, marks)
+            waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
+            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u applies" if waiting else "")
+            self.list_page(title, "Enter choose VLANs, Space mark, d description, p show changes, u apply, Esc back", head, rows, chosen, marks)
             self.note = ""
             key = self.key()
             place = self.move(key, chosen, len(rows))
@@ -498,6 +559,8 @@ class Overview(Screen):
                 chosen = place
             elif key in ("esc", "left", "q"):
                 return
+            elif key in ("p", "u"):
+                self.guard(self.changes, [switch.name for switch in self.work.config.stacks()[stack]], key == "u")
             elif rows[chosen][0] != "port":
                 continue
             elif key == " ":
@@ -518,17 +581,62 @@ class Overview(Screen):
             self.work.config.put_port(name, number, line.text if line else "-", text.strip())
 
     def port_use(self, keys, row):
-        """Ask what ports are for, the same for all of them."""
+        """Let the VLANs of ports be chosen, the same for all of them."""
         line = self.work.config.ports.get(row)
         title = f"Port {row[1]} of {row[0]}" if keys == [row] else f"{len(keys)} marked ports"
-        use = self.prompt(title, "trunk, trunk=VID, trunk=none, access=VID, or - to leave it alone", line.text if line else "-")
+        options = [
+            "All VLANs tagged                 to a switch, a router or a server",
+            "All VLANs tagged, one untagged   the same, with a VLAN for the rest",
+            "Chosen VLANs tagged              you mark which, and one untagged or none",
+            "One VLAN only, untagged          to a computer, a printer, a camera",
+            "Leave the port as it is          netconfig does not change it",
+        ]
+        every, every_and_one, some, one, leave = range(len(options))
+        now = every
 
-        if use is None:
+        if line and line.use == "access":
+            now = one
+        elif line and line.use == "trunk":
+            now = some if line.tagged is not None else every_and_one if line.vid else every
+
+        kind = self.choose(title, options, now)
+
+        if kind is None:
             return
+
+        groups = self.work.config.vlans_of(self.work.config.switches[row[0]])
+
+        if kind != leave and not groups:
+            raise ConfigError("the switch has no VLANs from a group yet: in the overview I imports them from a switch, g chooses the group")
+
+        vlans = {1: GroupVlan(1, "", ""), **groups}
+        vids = sorted(vlans)
+        lines = {vid: f"{vid:>4}  {vlans[vid].name or '-':<11} {vlans[vid].description}" for vid in vids}
+
+        if kind == every:
+            use = "tagged"
+        elif kind == leave:
+            use = "-"
+        elif kind == some:
+            marks = self.mark_vlans(title, lines, port_after(row[1], line, self.work.states[row[0]], groups))
+
+            if marks is None:
+                return
+
+            tagged = tuple(vid for vid in vids if marks.get(vid) == TAGGED)
+            untagged = next((vid for vid in vids if marks.get(vid) == UNTAGGED), 0)
+            use = Port("trunk", untagged, "", tagged).text if tagged else f"access={untagged}"
+        else:
+            place = self.choose(f"{title}: the untagged VLAN", list(lines.values()), vids.index(line.vid) if line and line.vid in vids else 0)
+
+            if place is None:
+                return
+
+            use = f"{'trunk' if kind == every_and_one else 'access'}={vids[place]}"
 
         for name, number in keys:
             line = self.work.config.ports.get((name, number))
-            self.work.config.put_port(name, number, use.strip() or "-", line.description if line else "")
+            self.work.config.put_port(name, number, use, line.description if line else "")
 
     def vlans(self, group):
         """The page with the VLANs of a group."""

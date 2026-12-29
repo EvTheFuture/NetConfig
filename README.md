@@ -24,7 +24,7 @@ cd NetConfig
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
 | `g` | the VLAN groups of a stack or switch |
-| Enter | the ports of a switch or stack (Space marks several), or the VLANs of a group |
+| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), or the VLANs of a group |
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `t` | which port is in which VLAN |
 | `p` | what would change; changes nothing |
@@ -51,7 +51,7 @@ sw2          10.0.0.2           stack=st1/2
 40      iot         Things that should not reach the others
 
 # ports.conf
-sw1/9         trunk=none   Cable to sw2
+sw1/9         tagged       Cable to sw2
 sw1/1         access=30    Desk
 ```
 
@@ -59,11 +59,17 @@ The members of a stack share their groups.
 
 | USE of a port | |
 |---|---|
-| `trunk` | every VLAN of the groups tagged, VLAN 1 untagged |
-| `trunk=VID` | the same, with VID untagged instead of VLAN 1 |
-| `trunk=none` | every VLAN tagged, none untagged |
+| `tagged` | every VLAN of the groups tagged, none untagged |
+| `tagged=20,30-33` | only these VLANs tagged |
+| `tagged=20,30-33/untagged=40` | the same, and VLAN 40 untagged |
+| `trunk` | every VLAN tagged, and VLAN 1 untagged |
+| `trunk=VID` | every VLAN tagged, but VID untagged |
 | `access=VID` | only this VLAN, untagged |
 | `-`, or no line | the port is left as it is |
+
+In the full screen Enter on a port lets you choose this from a list, for all
+marked ports at once. A port in yellow is not like that on the switch yet: it
+shows what it has now and what it gets, and `u` applies it.
 
 ## Saved logins
 

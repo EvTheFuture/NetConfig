@@ -2,6 +2,7 @@
 
 import dataclasses
 
+from .config import number_list
 from .model import TAGGED, UNTAGGED
 
 
@@ -33,23 +34,51 @@ def wanted_mark(port, vid):
     if port.vid == vid:
         return UNTAGGED
 
-    if port.use == "trunk" and vid != 1:
+    if port.use == "trunk" and (vid != 1 if port.tagged is None else vid in port.tagged):
         return TAGGED
 
     return None
 
 
-def port_list(ports):
-    """Return port numbers as short text: 1-3,9."""
-    parts = []
+def port_error(number, port, state, group_vlans):
+    """Return why the USE of a port cannot be done, or an empty text."""
+    if number not in state.ports:
+        return f"port {number} is in ports.conf, the switch does not have it"
 
-    for port in sorted(ports):
-        if parts and parts[-1][1] == port - 1:
-            parts[-1][1] = port
-        else:
-            parts.append([port, port])
+    if number in state.lag_ports:
+        return f"port {number} is in a LAG, those are not handled yet: use - for it"
 
-    return ",".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
+    if port.vid > 1 and port.vid not in group_vlans:
+        return f"port {number} uses VLAN {port.vid}, which is in no group of the switch"
+
+    missing = set(port.tagged or ()) - set(group_vlans) - {1}
+
+    if missing:
+        return f"port {number} has VLAN {number_list(missing)} tagged, in no group of the switch"
+
+    if not port.vid and port.tagged is None and not group_vlans:
+        return f"port {number} gets all VLANs tagged, but the switch has no VLANs from a group"
+
+    return ""
+
+
+def port_now(number, state):
+    """Return the VLANs a port is in, with U or T for each."""
+    return {vid: vlan.ports[number] for vid, vlan in state.vlans.items() if vlan.ports.get(number)}
+
+
+def port_after(number, port, state, group_vlans):
+    """Return the same for when the changes are made."""
+    now = port_now(number, state)
+
+    if not port or port.use == "-":
+        return now
+
+    # A VLAN that is in no group stays as it is
+    wanted = set(group_vlans) | {1}
+    after = {vid: mark for vid, mark in now.items() if vid not in wanted}
+    after.update({vid: wanted_mark(port, vid) for vid in wanted if wanted_mark(port, vid)})
+    return after
 
 
 def describe(old, new):
@@ -60,7 +89,7 @@ def describe(old, new):
         ports = [port for port in set(old) | set(new) if old.get(port) != new.get(port) and new.get(port) == mark]
 
         if ports:
-            words.append(f"port {port_list(ports)} {word}")
+            words.append(f"port {number_list(ports)} {word}")
 
     return ", ".join(words)
 
@@ -79,12 +108,10 @@ def make_plan(switch, config, state, max_vlans):
         if name != switch.name or port.use == "-":
             continue
 
-        if number not in state.ports:
-            plan.errors.append(f"port {number} is in ports.conf, the switch does not have it")
-        elif number in state.lag_ports:
-            plan.errors.append(f"port {number} is in a LAG, those are not handled yet: use - for it")
-        elif port.vid > 1 and port.vid not in group_vlans:
-            plan.errors.append(f"port {number} uses VLAN {port.vid}, which is in no group of the switch")
+        wrong = port_error(number, port, state, group_vlans)
+
+        if wrong:
+            plan.errors.append(wrong)
         else:
             managed[number] = port
 
@@ -138,7 +165,7 @@ def make_plan(switch, config, state, max_vlans):
     extra = sorted(set(state.vlans) - set(wanted))
 
     if extra:
-        plan.warnings.append(f"VLAN {port_list(extra)} is in no group of the switch and stays as it is")
+        plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the switch and stays as it is")
 
     if len(set(state.vlans) | set(wanted)) > max_vlans:
         plan.errors.append(f"{len(set(state.vlans) | set(wanted))} VLANs, the switch takes {max_vlans} at most")
@@ -158,4 +185,4 @@ def check_management(plan, state, vid, old, new):
     if any(state.links.get(port) for port in old) and not linked:
         plan.errors.append(f"no port with a link would be left in the management VLAN {vid}: the switch could not be reached")
     elif lost:
-        plan.warnings.append(f"port {port_list(lost)} leaves the management VLAN {vid}: do not be connected through it")
+        plan.warnings.append(f"port {number_list(lost)} leaves the management VLAN {vid}: do not be connected through it")
