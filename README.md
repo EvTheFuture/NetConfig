@@ -20,7 +20,7 @@ cd NetConfig
 
 | Key | |
 |---|---|
-| `a` | add a switch: name, address, user, and its stack and number (`st1/1`) |
+| `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
 | `g` | the VLAN groups of a stack or switch |

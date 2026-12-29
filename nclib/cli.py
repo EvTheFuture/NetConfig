@@ -18,8 +18,8 @@ NAME is a switch or a stack; without one a command is for all of them.
 """
 
 
-def ask(question):
-    """Ask for a password on the terminal."""
+def ask(_, question):
+    """Ask for a password on the terminal, where a title is not needed."""
     return getpass.getpass(f"{question}: ")
 
 

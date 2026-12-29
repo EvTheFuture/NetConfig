@@ -10,12 +10,15 @@ from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, State, SwitchError
 from .plan import make_plan
 
+# The title of every question for the master password
+MASTER = "Master password of netconfig"
+
 
 class Work:
     """The switches of a configuration and what they last said."""
 
     def __init__(self, config, ask):
-        """ASK shows a question and returns a password, empty for none."""
+        """ASK gets a title and a question, and returns a password or nothing."""
         self.config = config
         self.ask = ask
         self.logins = Logins(config.path(FILE))
@@ -59,7 +62,7 @@ class Work:
 
         if saved is None and login not in self.passwords:
             hint = "" if self.logins.usable else " (install py3-cryptography to save it)"
-            typed = self.ask(f"{name}: password for the user {user}{hint}")
+            typed = self.ask(f"Login of {name}", f"{name}: password for the user {user}{hint}")
 
             if not typed:
                 raise Cancelled()
@@ -121,7 +124,7 @@ class Work:
         question = "Master password (empty: go on without the saved logins)"
 
         while not self.logins.is_open:
-            master = self.ask(question)
+            master = self.ask(MASTER, question)
 
             if not master:
                 self.without_saved = True
@@ -137,14 +140,14 @@ class Work:
         first = question
 
         while True:
-            master = self.ask(first)
+            master = self.ask(MASTER, first)
 
             if not master:
                 return None
 
             if len(master) < MIN_MASTER:
                 first = f"Too short, {MIN_MASTER} characters at least. Master password (empty: stop)"
-            elif self.ask("The same master password again") == master:
+            elif self.ask(MASTER, "The same master password again") == master:
                 return master
             else:
                 first = "Not the same. Master password (empty: stop)"

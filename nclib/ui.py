@@ -55,7 +55,7 @@ class Screen:
                 curses.init_pair(number, colour, -1)
                 self.colours[name] = curses.color_pair(number)
 
-        work.ask = lambda question: self.prompt("Password", question, hidden=True)
+        work.ask = lambda title, question: self.prompt(title, question, hidden=True)
 
     def put(self, row, column, text, style=0):
         """Write text, cut at the right edge."""
@@ -340,11 +340,11 @@ class Overview(Screen):
         if not address:
             return
 
-        user = self.prompt("Add a switch", "The user to log in as", "admin")
-        stack = self.prompt("Add a switch", "Its stack and number, like st1/2 (empty: a switch alone)") if user is not None else None
+        stack = self.prompt("Add a switch", "Its stack and number, like st1/2 (empty: a switch alone)")
 
         if stack is not None:
-            self.work.config.put_switch(name, address, {"stack": stack, "user": user})
+            self.work.config.put_switch(name, address, {"stack": stack})
+            self.login(name)
 
     def logins(self, name):
         """The menu of the passwords; NAME is None when the row is no switch."""
@@ -381,6 +381,8 @@ class Overview(Screen):
 
     def login(self, name):
         """Ask for the login of a switch, and try it."""
+        # First, so that the user and the password come after each other
+        self.work.unlock()
         user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", self.work.config.switches[name].options.get("user") or "admin")
 
         if user and len(user.split()) == 1:

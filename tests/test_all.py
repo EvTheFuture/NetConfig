@@ -57,7 +57,7 @@ class Case(unittest.TestCase):
         self.work = Work(self.config, self.answer)
         self.said = []
 
-    def answer(self, question):
+    def answer(self, _, question):
         """Answer a question for a password."""
         self.asked.append(question)
         return self.master if "aster password" in question else self.password
@@ -242,7 +242,7 @@ class Case(unittest.TestCase):
         logins.put("sw1", "admin", self.password)
         self.assertRaises(WrongMaster, Logins(path).open, "wrong horse")
         answers = iter(["wrong horse", ""])
-        work = Work(self.config, lambda question: next(answers))
+        work = Work(self.config, lambda _, question: next(answers))
         self.assertRaises(Cancelled, work.open_logins)
 
         with open(path, encoding="ascii") as handle:
@@ -335,7 +335,7 @@ class Case(unittest.TestCase):
     def test_every_switch_has_its_own_password(self):
         self.new.password = "Other-12345"
         words = {"sw1": "Secret-12345", "sw2": "Other-12345"}
-        self.work.ask = lambda question: words.get(question.split(":")[0], "")
+        self.work.ask = lambda _, question: words.get(question.split(":")[0], "")
         self.work.refresh("sw1")
         self.work.refresh("sw2")
         self.assertEqual((self.old.logins, self.new.logins), (1, 1))
