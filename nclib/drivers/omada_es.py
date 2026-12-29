@@ -12,7 +12,7 @@ import ssl
 import urllib.error
 import urllib.request
 
-from ..model import TAGGED, UNTAGGED, LoginError, State, SwitchError, Vlan
+from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
 
 TIMEOUT_S = 20
 
@@ -177,12 +177,9 @@ class OmadaEs:
         try:
             answer = self.call("/login/status", body)
         except HttpError as error:
-            # Every known firmware has this path, so it is the login that is
-            # not taken
-            if error.code in (401, 403, 404):
-                raise LoginError(f"login refused (HTTP {error.code}): is {self.user!r} the right user, and the password? l changes them") from error
-
-            raise
+            # Seen with a computer that may not manage the switch, so it says
+            # nothing about the password
+            raise LoginUnclear(f"no login (HTTP {error.code}): may this computer manage the switch? Is the address right?") from error
 
         self.token = answer.get("token", "")
 

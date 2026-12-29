@@ -14,6 +14,10 @@ class LoginError(SwitchError):
     """The user name or the password is wrong."""
 
 
+class LoginUnclear(SwitchError):
+    """The login failed, and not for sure because of the password."""
+
+
 class Cancelled(SwitchError):
     """No password was given."""
 

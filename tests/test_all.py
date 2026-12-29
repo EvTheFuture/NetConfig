@@ -15,7 +15,7 @@ from fake_switch import FakeSwitch  # noqa: E402
 from nclib import view  # noqa: E402
 from nclib.config import Config, GroupVlan, move_old_files  # noqa: E402
 from nclib.logins import AESGCM, Logins, WrongMaster  # noqa: E402
-from nclib.model import Cancelled, ConfigError, LoginError, SwitchError  # noqa: E402
+from nclib.model import Cancelled, ConfigError, LoginError, LoginUnclear, SwitchError  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
 EXTRA = list(range(20, 32)) + list(range(50, 60))
@@ -224,6 +224,17 @@ class Case(unittest.TestCase):
         self.assertEqual(len(self.asked), 1)
 
     @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_saved_login_stays_when_unclear(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.old.user, self.old.refusal, self.old.refusal_code = "nobody", b"Error 404: Not Found", 404
+        self.assertRaises(LoginUnclear, self.work.refresh, "sw1")
+        self.old.user = "admin"
+        self.asked = []
+        self.work.refresh("sw1")
+        self.assertEqual(self.asked, [])
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
     def test_wrong_master(self):
         path = self.config.path("logins.enc")
         logins = Logins(path)
@@ -271,11 +282,11 @@ class Case(unittest.TestCase):
         self.old.refusal_code = 404
 
         # With the reason in the answer, and with none
-        for refusal in (b'{"error_code": 7401}', b"Error 404: Not Found"):
+        for refusal, kind in ((b'{"error_code": 7401}', LoginError), (b"Error 404: Not Found", LoginUnclear)):
             self.old.refusal = refusal
             self.asked = []
-            self.assertRaises(LoginError, self.work.refresh, "sw1")
-            self.assertRaises(LoginError, self.work.refresh, "sw1")
+            self.assertRaises(kind, self.work.refresh, "sw1")
+            self.assertRaises(kind, self.work.refresh, "sw1")
             questions = [one for one in self.asked if "password for the user" in one]
             self.assertEqual(questions, ["sw1: password for the user admin"] * 2 if AESGCM else questions)
 

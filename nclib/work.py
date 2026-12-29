@@ -7,7 +7,7 @@ import time
 from .config import GroupVlan, state_dir, write_private
 from .drivers import driver_of
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, State, SwitchError
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, State, SwitchError
 from .plan import make_plan
 
 
@@ -70,6 +70,10 @@ class Work:
 
         try:
             driver.login(password)
+        except LoginUnclear:
+            # A saved password stays, it worked before
+            self.passwords.pop(login, None)
+            raise
         except LoginError:
             # Asked again the next time, instead of a lock out by retries
             if saved is None:
