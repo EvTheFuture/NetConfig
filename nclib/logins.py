@@ -130,6 +130,22 @@ class Logins:
             self.entries[name] = {"user": user, "password": password}
             self.write()
 
+    def secret(self, name):
+        """Return another saved password, like wifi:guest, or None."""
+        # No switch can be called like this, so they do not get mixed up
+        return self.entries.get(name, {}).get("secret")
+
+    def put_secret(self, name, value):
+        """Save another password, or remove it for None."""
+        if self.secret(name) != value:
+            self.reread()
+            self.entries.pop(name, None)
+
+            if value is not None:
+                self.entries[name] = {"secret": value}
+
+            self.write()
+
     def clear(self):
         """Delete the file: every login, and with it the master password."""
         try:

@@ -1,14 +1,19 @@
 """What is done at the switches: ask, import, apply."""
 
+import ipaddress
 import json
 import os
 import time
 
-from .config import GroupVlan, Port, state_dir, write_private
-from .drivers import driver_of
+from . import uci
+from .config import GroupVlan, Port, split_unique, state_dir, write_private
+from .drivers import driver_of, user_of
+from .imports import Import, new_client
+from .lines import KINDS, Line
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, State, SwitchError
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, SwitchError
 from .plan import make_plan
+from .router import LOCKED, tunnel_interface, vias, vlan_of
 
 # The title of every question for the master password
 MASTER = "Master password of netconfig"
@@ -28,11 +33,15 @@ class Work:
         self.without_saved = not self.logins.usable
         self.passwords = {}
 
+        # Passwords of WiFi and keys of phones, when they are not saved
+        self.secrets = {}
+
         # The switches that did not take their saved password
         self.refused = set()
         self.states = {}
         self.asked = {}
         self.failed = {}
+        self.imported = []
         self.load_cache()
 
     def cache_path(self, name):
@@ -54,7 +63,15 @@ class Work:
         """Log in to a switch and return its driver."""
         switch = self.config.switches[name]
         driver = driver_of(switch)(switch)
-        user = switch.options.get("user") or "admin"
+        user = user_of(switch)
+
+        # With a key of ssh nobody has to type anything
+        if getattr(driver, "KEYS", False):
+            try:
+                driver.login(None)
+                return driver
+            except NeedPassword:
+                pass
 
         self.unlock()
         saved = None if name in self.refused else self.logins.get(name, user)
@@ -102,6 +119,57 @@ class Work:
         self.config.put_switch(name, switch.address, dict(switch.options, user=user))
         self.passwords.pop((name, user), None)
         self.refused.add(name)
+
+    def secret(self, name):
+        """Return a saved password by its name.
+
+        None is for none, LOCKED for when nobody can know it yet.
+        """
+        if name in self.secrets:
+            return self.secrets[name]
+
+        if self.logins.is_open:
+            return self.logins.secret(name)
+
+        return LOCKED if self.logins.exists and not self.without_saved else None
+
+    def put_secret(self, name, value):
+        """Save a password, or keep it in memory when nothing is saved."""
+        self.unlock()
+
+        if self.logins.is_open:
+            self.logins.put_secret(name, value)
+            self.secrets.pop(name, None)
+        else:
+            self.secrets[name] = value
+
+    def sort_rule(self, name, state, key):
+        """Put a rule that was taken alone where it is on the device."""
+        lines = self.config.of_kind("rule", name)
+        labels = [one.get("name") for one in uci.sections(state, "firewall", "rule")]
+        place = next((index for index, line in enumerate(lines) if line.key == key), 0)
+
+        while place > 0 and lines[place - 1].label in labels and labels.index(lines[place - 1].label) > labels.index(lines[place].label):
+            self.config.swap(lines[place - 1], lines[place])
+            lines[place - 1:place + 1] = [lines[place], lines[place - 1]]
+            place -= 1
+
+    def rename_secret(self, kind, old, new):
+        """Take the password of a line along to its new name."""
+        front = {"ssid": "wifi", "tunnel": "wg"}.get(kind)
+
+        if front:
+            self.unlock()
+            value = self.secret(f"{front}:{old}")
+
+            if isinstance(value, str):
+                self.put_secret(f"{front}:{new}", value)
+                self.put_secret(f"{front}:{old}", None)
+
+    def unlock_for(self, names):
+        """Open the saved passwords when a device needs one of them."""
+        if self.logins.exists and any(line["security"].startswith("wpa") for name in names for line in self.config.of_kind("ssid", name)):
+            self.unlock()
 
     def unlock(self):
         """Ask for the master password, once, when it is needed.
@@ -234,10 +302,16 @@ class Work:
     def saved(self, name):
         """Tell whether a switch saved what it runs, and what is different.
 
-        The switches do not tell it, so it is compared with what they were
+        Most switches do not tell it, so it is compared with what they were
         last saved with from here. None is for not known.
         """
-        state, record = self.states.get(name), self.record(name)
+        state = self.states.get(name)
+
+        # An OpenWrt device tells it itself
+        if state and state.saved is not None:
+            return state.saved, state.unsaved
+
+        record = self.record(name)
 
         if not state or not state.settings or not record:
             return None, []
@@ -259,13 +333,20 @@ class Work:
             driver = self.connect(name)
             state = driver.read()
             driver.save()
-            self.keep(name, state)
-            self.put_record(name, state, True)
+            self.keep_saved(name, state)
         except SwitchError as error:
             self.failed[name] = str(error)
             raise
         finally:
             self.leave(driver)
+
+    def keep_saved(self, name, state):
+        """Remember that a switch saved what it runs."""
+        if state.saved is not None:
+            state.saved, state.unsaved = True, []
+
+        self.keep(name, state)
+        self.put_record(name, state, True)
 
     def refresh(self, name):
         """Ask one switch how it is configured."""
@@ -295,7 +376,12 @@ class Work:
         """Return the plan of a switch from what it last said."""
         switch = self.config.switches[name]
         driver = driver_of(switch)
-        plan = make_plan(switch, self.config, state or self.states[name], driver.MAX_VLANS)
+        state = state or self.states[name]
+
+        if hasattr(driver, "make_plan"):
+            plan = driver.make_plan(switch, self.config, state, {**self.states, name: state}, self.secret)
+        else:
+            plan = make_plan(switch, self.config, state, driver.MAX_VLANS)
 
         for vid, vlan in self.config.vlans_of(switch).items():
             wrong = driver.check_name(vlan.name)
@@ -317,6 +403,7 @@ class Work:
 
         try:
             driver = self.connect(name)
+            self.unlock_for([name])
             state = driver.read()
             plan = self.plan(name, state)
 
@@ -336,43 +423,106 @@ class Work:
                 return
 
             self.backup(name, driver, state, say)
-            started = False
-
-            try:
-                for step in plan.steps:
-                    say(f"{name}: {step.text}")
-                    driver.apply(step)
-
-                    # When the first one is not taken the others are not
-                    # tried
-                    if not started:
-                        started = True
-                        left = self.plan(name, driver.read()).steps
-
-                        if step.text in [other.text for other in left]:
-                            raise SwitchError(f"the switch did not take: {step.text}")
-
-                state = driver.read()
-                left = self.plan(name, state).steps
-
-                if left:
-                    raise SwitchError(f"the switch did not take: {left[0].text}")
-            except SwitchError as error:
-                raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the switch") from error
-
+            at_once = getattr(driver, "AT_ONCE", False)
+            state = (self.deploy if at_once else self.step_by_step)(name, driver, plan, say)
             self.keep(name, state)
 
             if save:
                 driver.save()
-                self.put_record(name, state, True)
+                self.keep_saved(name, state)
                 say(f"{name}: checked and saved")
             else:
                 say(f"{name}: checked, NOT saved on the switch (s saves)")
+
+            self.forget_removed(name)
         except SwitchError as error:
             self.failed[name] = str(error)
             raise
         finally:
             self.leave(driver)
+
+    def places(self, line):
+        """Return the devices that a line of the files is about."""
+        return [name for name, switch in self.config.switches.items() if switch.kind == "openwrt" and any(one.key == line.key for one in self.config.of_kind(line.kind, name))]
+
+    def on_devices(self, line):
+        """Return where it is, by device: "own" or "there"."""
+        found = {}
+
+        for name in self.places(line):
+            if name in self.states:
+                where = self.plan(name).found.get(line.key)
+
+                if where:
+                    found[name] = where
+
+        return found
+
+    def forget_removed(self, name):
+        """Drop the lines with remove=yes when there is nothing left of it."""
+        for kind in KINDS:
+            for line in self.config.of_kind(kind, name):
+                if line.removed and not self.on_devices(line) and all(place in self.states for place in self.places(line)):
+                    self.config.drop(line)
+
+    def there(self, name):
+        """Return the lines for what a device has and the files do not."""
+        found = Import(self.config.switches[name], self.config, self.states[name], self.states)
+        found.secret = lambda key: self.secret(key) if self.logins.is_open else None
+        return found.make()
+
+    def step_by_step(self, name, driver, plan, say):
+        """Make the changes one after the other, and look at the result."""
+        started = False
+
+        try:
+            for step in plan.steps:
+                say(f"{name}: {step.text}")
+                driver.apply(step)
+
+                # When the first one is not taken the others are not tried
+                if not started:
+                    started = True
+                    left = self.plan(name, driver.read()).steps
+
+                    if step.text in [other.text for other in left]:
+                        raise SwitchError(f"the switch did not take: {step.text}")
+
+            state = driver.read()
+            left = self.plan(name, state).steps
+
+            if left:
+                raise SwitchError(f"the switch did not take: {left[0].text}")
+        except SwitchError as error:
+            raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the switch") from error
+
+        return state
+
+    def deploy(self, name, driver, plan, say):
+        """Make all changes at once on a device that can take them back."""
+        for step in plan.steps:
+            say(f"{name}: {step.text}")
+
+        driver.deploy(plan, lambda text: say(f"{name}: {text}"))
+
+        try:
+            state = driver.read()
+            left = self.plan(name, state).steps
+
+            if left:
+                raise SwitchError(f"the device did not take: {left[0].text}")
+
+            driver.keep()
+        except SwitchError as error:
+            try:
+                driver.give_up()
+            except SwitchError:
+                # Then it does so by itself, a little later
+                pass
+
+            raise SwitchError(f"{error}. The device goes back to how it was before") from error
+
+        return state
 
     def backup(self, name, driver, state, say):
         """Keep how the switch is now, before anything is changed."""
@@ -388,9 +538,68 @@ class Work:
     def import_switch(self, name, group):
         """Take the VLANs of a switch into a group, and its ports.
 
-        Returns the ports that are used in a way the files cannot say.
+        Of an OpenWrt device all the rest too. Returns what is used in a way
+        the files cannot say. GROUP may be empty for a device without VLANs.
         """
         state = self.refresh(name)
+        odd = self.import_vlans(name, group, state) if group else []
+
+        if state.uci:
+            odd = [f"port {port}" for port in odd] + self.import_router(name, state)
+
+        return odd
+
+    def import_router(self, name, state, only=None):
+        """Take the networks, WiFi, tunnels and the firewall into the files.
+
+        ONLY is the name of the one line to take.
+        """
+        # Its passwords go to the saved ones
+        if any(section[1] == "wifi-iface" and section[2].get("key") for section in state.uci.get("wireless", [])):
+            self.unlock()
+
+        found = Import(self.config.switches[name], self.config, state, {**self.states, name: state})
+        found.secret = self.secret
+        found.make()
+
+        if only:
+            found.lines = [line for line in found.lines if line.key == only]
+            found.changed = {key: line for key, line in found.changed.items() if key == only}
+            found.secrets = {key: value for key, value in found.secrets.items() if key == f"wifi:{only}"}
+            found.dropped = []
+
+        for line in found.dropped:
+            self.config.drop(line)
+
+        # What others lean on comes first
+        for line in found.lines + list(found.changed.values()):
+            self.config.put(line)
+
+        if only:
+            self.sort_rule(name, state, only)
+
+        for key, value in found.secrets.items():
+            # After a restart only that there is one is known
+            if value != uci.HIDDEN:
+                self.put_secret(key, value)
+
+        self.imported = found.lines
+        return found.odd
+
+    def add_client(self, tunnel, name, options):
+        """Add a phone or a computer to a tunnel, with a new key."""
+        private, public = new_client()
+        line = Line("tunnel", f"{tunnel}/{name}", {key: value for key, value in dict(options, key=public).items() if value})
+
+        if line.key in self.config.lines_of["wireguard.conf"]:
+            raise ConfigError(f"{line.key} is there already")
+
+        self.config.put(line)
+        self.put_secret(f"wg:{line.key}", private)
+        return line
+
+    def import_vlans(self, name, group, state):
+        """The VLANs and the ports."""
         switch = self.config.switches[name]
         known = self.config.groups.get(group, {})
         vlans = []
@@ -399,11 +608,13 @@ class Work:
             if vid == 1:
                 continue
 
-            if vid in known and known[vid].name != vlan.name:
+            # An OpenWrt device has no names for VLANs
+            if vid in known and known[vid].name != vlan.name and not state.uci:
                 raise ConfigError(f"VLAN {vid} is {known[vid].name or '-'} in the group {group} and {vlan.name or '-'} on {name}: make them the same first")
 
             if vid not in known:
-                vlans.append(GroupVlan(vid, vlan.name, ""))
+                text = ", ".join(vlan_networks(state, vid))
+                vlans.append(GroupVlan(vid, vlan.name, text))
 
         self.config.put_vlans(group, vlans)
 
@@ -418,6 +629,10 @@ class Work:
             if (name, port) in self.config.ports:
                 continue
 
+            # One that is not in the bridge is not used in any way
+            if state.uci and not any(port in vlan.ports for vlan in state.vlans.values()):
+                continue
+
             use = port_use(state, port, wanted)
 
             if use:
@@ -426,6 +641,51 @@ class Work:
                 odd.append(port)
 
         return odd
+
+
+def client_text(work, line):
+    """Return the file for a phone or a computer in a tunnel, as lines."""
+    members = work.config.of_kind("tunnel")
+    members = [other for other in members if other.parts[0] == line.parts[0] and not other.removed]
+    private = work.secret(f"wg:{line.key}")
+    text = ["[Interface]", f"PrivateKey = {private if isinstance(private, str) else '(the one of the device itself)'}"]
+    text += [f"Address = {line['address'].replace(',', ', ')}"]
+    peers = vias(line, members)
+
+    if line["full"]:
+        # Its questions for names go through the tunnel as well
+        first = next(other for other in members if other.device == peers[0] and not other["key"])
+        text.append(f"DNS = {first.list('address')[0].partition('/')[0]}")
+
+    for number, name in enumerate(peers):
+        other = next(one for one in members if one.device == name and not one["key"])
+        key = work.states[name].facts.get("keys", {}).get(tunnel_interface(other)) if name in work.states else None
+
+        if not key:
+            raise ConfigError(f"the public key of {name} is not known yet: deploy {name} first")
+
+        if not other["endpoint"]:
+            raise ConfigError(f"{other.key} has no endpoint=, so nobody outside can reach it")
+
+        allowed = [str(ipaddress.ip_interface(address).network) for address in other.list("address")]
+        allowed += other.list("routes")
+
+        # What is behind the others goes through the first one
+        if number == 0:
+            allowed += [net for one in members if not one["key"] and one.device not in peers for net in one.list("routes")]
+
+        if line["full"] and number == 0:
+            allowed = ["0.0.0.0/0", "::/0"]
+
+        host = f"[{other['endpoint']}]" if ":" in other["endpoint"] else other["endpoint"]
+        text += ["", "[Peer]", f"PublicKey = {key}", f"Endpoint = {host}:{other['port'] or '51820'}", f"AllowedIPs = {', '.join(split_unique(allowed))}", f"PersistentKeepalive = {line['keepalive'] or '25'}"]
+
+    return text
+
+
+def vlan_networks(state, vid):
+    """Return the networks of an OpenWrt device in a VLAN."""
+    return [one.name for one in uci.sections(state, "network", "interface") if vlan_of(state, one.get("device")) == vid]
 
 
 def port_use(state, port, wanted):

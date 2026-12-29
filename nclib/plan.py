@@ -18,6 +18,10 @@ class Step:
     lags: dict = dataclasses.field(default_factory=dict)
     port: int = 0
 
+    # For OpenWrt: what does it there, and the line of the files it is from
+    commands: list = dataclasses.field(default_factory=list)
+    about: str = ""
+
 
 @dataclasses.dataclass
 class Plan:
@@ -27,6 +31,16 @@ class Plan:
     warnings: list = dataclasses.field(default_factory=list)
     errors: list = dataclasses.field(default_factory=list)
     missing: int = 0
+
+    # Which lines of the files are on the device: "own" when netconfig made
+    # it there, "there" when it was there before
+    found: dict = dataclasses.field(default_factory=dict)
+
+    # The errors that are about a line of the files, by its name
+    wrong: dict = dataclasses.field(default_factory=dict)
+
+    # Tunnels that have to be started again
+    restart: list = dataclasses.field(default_factory=list)
 
 
 def wanted_mark(port, vid):

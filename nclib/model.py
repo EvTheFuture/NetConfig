@@ -2,8 +2,15 @@
 
 import dataclasses
 
+from . import uci
+
 UNTAGGED = "U"
 TAGGED = "T"
+
+
+def port_key(text):
+    """Return a port as it is used: a number, or a name like lan1."""
+    return int(text) if text.isascii() and text.isdigit() else text
 
 
 class SwitchError(Exception):
@@ -23,6 +30,10 @@ class Cancelled(SwitchError):
 
     def __init__(self):
         super().__init__("cancelled")
+
+
+class NeedPassword(LoginError):
+    """Without a password there is no login."""
 
 
 class ConfigError(Exception):
@@ -59,20 +70,31 @@ class State:
     # counters and nothing else that changes by itself
     settings: dict = dataclasses.field(default_factory=dict)
 
+    # For a device that tells it: is saved what it runs, and what is not
+    saved: bool = None
+    unsaved: list = dataclasses.field(default_factory=list)
+
+    # The settings of an OpenWrt device by package, as uci.parse gives them,
+    # and what else its driver has to know
+    uci: dict = dataclasses.field(default_factory=dict)
+    facts: dict = dataclasses.field(default_factory=dict)
+
     def to_json(self):
-        """Return the state as plain values for json.dump."""
-        return dataclasses.asdict(self)
+        """Return the state as plain values for json.dump, without secrets."""
+        data = dataclasses.asdict(self)
+        data["uci"] = uci.without_secrets(data["uci"])
+        return data
 
     @classmethod
     def from_json(cls, data):
         """Build a state from what to_json gave (JSON has text keys only)."""
         state = cls(**data)
-        state.links = {int(port): link for port, link in state.links.items()}
-        state.pvids = {int(port): pvid for port, pvid in state.pvids.items()}
+        state.links = {port_key(port): link for port, link in state.links.items()}
+        state.pvids = {port_key(port): pvid for port, pvid in state.pvids.items()}
         vlans = {}
 
         for vid, vlan in state.vlans.items():
-            ports = {int(port): mark for port, mark in vlan["ports"].items()}
+            ports = {port_key(port): mark for port, mark in vlan["ports"].items()}
             lags = {int(lag): mark for lag, mark in vlan["lags"].items()}
             vlans[int(vid)] = Vlan(int(vid), vlan["name"], ports, lags)
 

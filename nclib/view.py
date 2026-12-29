@@ -88,7 +88,7 @@ def overview(work):
             cells = [
                 f"{label:<16}",
                 f"{switch.address:<21}",
-                f"{(state.model if state else '-'):<14}",
+                f"{(state.model if state else '-'):<14.14}",
                 f"{(state.firmware.split(' ')[0] if state else '-'):<8}",
                 f"{(','.join(work.config.groups_of(switch)) or '-'):<14}",
                 f"{(len(state.vlans) if state else '-'):>5}",
@@ -159,8 +159,53 @@ def port_rows(work, stack):
                 why += f": waits for u, then it has {after}" + (f" and PVID {line.vid}" if line.vid not in (0, pvid) else "")
                 now += f"  ->  {after}" if now != after else ""
 
-            text = f"{f'{switch.member}/{port}':<6} {switch.name:<10} {state.links.get(port) or '-':<9} {use:<18} {pvid:>4}  {(line.description if line else ''):<28.28} {now}"
+            label = port if isinstance(port, str) else f"{switch.member}/{port}"
+            text = f"{label:<6} {switch.name:<10} {state.links.get(port) or '-':<9} {use:<18} {pvid:>4}  {(line.description if line else ''):<28.28} {now}"
             rows.append(("port", (switch.name, port), text, colour, why))
+
+    return head, rows
+
+
+def line_words(line):
+    """Return what a line says, without its name."""
+    words = [f"{key} {'' if value == 'yes' else value}".rstrip() for key, value in line.options.items() if value]
+    return ", ".join(words)
+
+
+def line_rows(work, name, kind):
+    """Return the lines of one kind for a device, and what only it has.
+
+    The key of a row is that of the line; "there" rows have the line itself.
+    """
+    lines = work.config.of_kind(kind, name)
+    state = work.states.get(name)
+    plan = work.plan(name) if state else None
+    others = [line for line in work.there(name).lines if line.kind == kind] if state else []
+    labels = {id(line): line.key if kind in ("ssid", "tunnel") else line.name for line in lines + others}
+    width = max([14] + [len(label) for label in labels.values()])
+    head = f"{'NAME':<{width}} {'STATE':<9} WHAT"
+    rows = []
+
+    for line in lines:
+        steps = [step.text for step in plan.steps if step.about == line.key] if plan else []
+        wrong = plan.wrong.get(line.key, "") if plan else ""
+        colour, mark, why = GOOD, "ok", line.text
+
+        if not plan:
+            colour, mark, why = WARN, "?", f"{name} was never asked (r in the overview)"
+        elif wrong:
+            colour, mark, why = BAD, "wrong", wrong
+        elif steps:
+            colour, mark, why = WARN, "to remove" if line.removed else "waits", "waits for u: " + "; ".join(steps)
+        elif line.key not in plan.found:
+            colour, mark, why = WARN, "-", f"not on {name}"
+
+        text = f"{labels[id(line)]:<{width}} {mark:<9} {line_words(line)}" + (f"   {line.text}" if line.text else "")
+        rows.append(("line", line.key, text, colour, why))
+
+    for line in others:
+        text = f"{labels[id(line)]:<{width}} {'not here':<9} {line_words(line)}"
+        rows.append(("there", line, text, PLAIN, f"on {name}, but not in the files: netconfig leaves it alone. Enter takes it into them"))
 
     return head, rows
 

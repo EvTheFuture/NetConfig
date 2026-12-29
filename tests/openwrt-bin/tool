@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""The programs of OpenWrt that the scripts use, as far as they need them.
+
+Which one it is, is told by the name it is started with.
+"""
+
+import hashlib
+import json
+import os
+import shlex
+import sys
+
+ROOT = os.environ["FAKE_ROOT"]
+CONFIG = os.path.join(ROOT, "etc/config")
+
+
+def load(directory, package):
+    """Return the sections of a package: [name, type, options, has a name]."""
+    sections = []
+
+    try:
+        with open(os.path.join(directory, package), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return None
+
+    for line in lines:
+        words = shlex.split(line, comments=True)
+
+        if not words:
+            continue
+
+        if words[0] == "config":
+            named = len(words) > 2
+            digest = hashlib.md5(f"{len(sections)}{line}".encode()).hexdigest()[:4]
+            sections.append([words[2] if named else f"cfg{len(sections) + 1:02x}{digest}", words[1], {}, named])
+        elif words[0] == "option":
+            sections[-1][2][words[1]] = words[2]
+        elif words[0] == "list":
+            sections[-1][2].setdefault(words[1], []).append(words[2])
+
+    return sections
+
+
+def quote(text):
+    """Return a value as uci writes it."""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def store(directory, package, sections):
+    """Write a package."""
+    text = ""
+
+    for name, kind, options, named in sections:
+        text += f"\nconfig {kind}" + (f" {quote(name)}" if named else "") + "\n"
+
+        for option, value in options.items():
+            text += "".join(f"\tlist {option} {quote(one)}\n" for one in value) if isinstance(value, list) else f"\toption {option} {quote(value)}\n"
+
+    with open(os.path.join(directory, package), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def stop(text):
+    """End like uci does when something is wrong."""
+    print(f"uci: {text}", file=sys.stderr)
+    sys.exit(1)
+
+
+def uci(words):
+    """Do what uci does. A change is written at once, commit has no work."""
+    directory = CONFIG
+
+    while words and words[0].startswith("-"):
+        option = words.pop(0)
+
+        if option in ("-c", "-t"):
+            value = words.pop(0)
+            directory = value if option == "-c" else directory
+
+    what, rest = words[0], words[1:]
+
+    if what == "changes":
+        if os.path.exists(os.path.join(ROOT, "pending")):
+            print("network.lan.ipaddr='10.0.20.3'")
+
+        return
+
+    if what == "commit":
+        return
+
+    where, _, value = rest[0].partition("=")
+    parts = where.split(".")
+    sections = load(directory, parts[0])
+
+    if sections is None:
+        stop("Entry not found")
+
+    if what == "show":
+        for name, kind, options, _ in sections:
+            print(f"{parts[0]}.{name}={kind}")
+
+            for option, entry in options.items():
+                print(f"{parts[0]}.{name}.{option}=" + " ".join(quote(one) for one in (entry if isinstance(entry, list) else [entry])))
+
+        return
+
+    section = next((one for one in sections if one[0] == parts[1]), None)
+
+    if what == "set" and len(parts) == 2:
+        sections.append([parts[1], value, {}, True])
+    elif section is None:
+        stop("Entry not found")
+    elif what == "get":
+        if len(parts) == 2:
+            print(section[1])
+        elif parts[2] in section[2]:
+            print(section[2][parts[2]])
+        else:
+            stop("Entry not found")
+
+        return
+    elif what == "set":
+        section[2][parts[2]] = value
+    elif what == "add_list":
+        old = section[2].get(parts[2], [])
+        section[2][parts[2]] = (old if isinstance(old, list) else [old]) + [value]
+    elif what == "del_list":
+        section[2][parts[2]] = [one for one in section[2].get(parts[2], []) if one != value]
+    elif what == "delete" and len(parts) == 2:
+        sections.remove(section)
+    elif what == "delete":
+        if parts[2] not in section[2]:
+            stop("Entry not found")
+
+        del section[2][parts[2]]
+    elif what == "reorder":
+        sections.remove(section)
+        sections.insert(int(value), section)
+    else:
+        stop(f"unknown {what}")
+
+    # A new file is made with the names that others were asked for by, so
+    # they stay the same until the end like with uci
+    store_named(directory, parts[0], sections)
+
+
+def store_named(directory, package, sections):
+    """Write a package with a name for every section."""
+    store(directory, package, [[name, kind, options, True] for name, kind, options, _ in sections])
+
+
+def mount(words):
+    """Do mount --bind, with links."""
+    source, target = words[-2:]
+
+    if os.path.exists(os.path.join(ROOT, "nomount")):
+        sys.exit(1)
+
+    if target.endswith("flash"):
+        # Below it everything is as it is on the flash
+        os.makedirs(os.path.join(target, "etc"), exist_ok=True)
+        under = CONFIG + ".under"
+        os.symlink(under if os.path.isdir(under) else CONFIG, os.path.join(target, "etc/config"))
+        return
+
+    os.rename(target, target + ".under")
+    os.symlink(source, target)
+
+    with open(os.path.join(ROOT, "proc/mounts"), "a", encoding="utf-8") as handle:
+        handle.write(f"tmpfs {target} tmpfs rw 0 0\n")
+
+
+def umount(words):
+    """Do umount for what mount did."""
+    target = words[-1]
+
+    if target.endswith("flash"):
+        if os.path.islink(os.path.join(target, "etc/config")):
+            os.unlink(os.path.join(target, "etc/config"))
+            os.rmdir(os.path.join(target, "etc"))
+
+        return
+
+    os.unlink(target)
+    os.rename(target + ".under", target)
+
+    with open(os.path.join(ROOT, "proc/mounts"), "w", encoding="utf-8"):
+        pass
+
+
+def note(text):
+    """Write down what was started."""
+    with open(os.path.join(ROOT, "log"), "a", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+
+
+def main():
+    """Be the program of the name."""
+    name = os.path.basename(sys.argv[0])
+    words = sys.argv[1:]
+
+    if name == "uci":
+        uci(words)
+    elif name == "mount":
+        mount(words)
+    elif name == "umount":
+        umount(words)
+    elif name == "ubus":
+        with open(os.path.join(ROOT, "board.json"), encoding="utf-8") as handle:
+            print(json.dumps(json.load(handle), indent=1))
+    elif name == "wg":
+        # Not a real key, but one that is as long and always the same
+        source = sys.stdin.read().strip() if words[0] == "pubkey" else ROOT
+        print(hashlib.sha256(source.encode()).hexdigest()[:43] + "=")
+    elif name == "fw4":
+        with open(os.path.join(CONFIG, "firewall"), encoding="utf-8") as handle:
+            if "BROKEN" in handle.read():
+                print("syntax error, unexpected string")
+                sys.exit(1)
+    elif name == "reload_config":
+        note("reload")
+
+        # A change that cuts the way in, until it is taken back
+        cut = os.path.join(ROOT, "cut")
+
+        if os.path.exists(cut):
+            with open(os.path.join(CONFIG, "network"), encoding="utf-8") as handle:
+                bad = "bridge-vlan" in handle.read()
+
+            path = os.path.join(ROOT, "unreachable")
+
+            if bad:
+                note("cut")
+
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            elif os.path.exists(path):
+                os.unlink(path)
+    elif name == "ifup":
+        note(f"ifup {words[0]}")
+
+
+main()

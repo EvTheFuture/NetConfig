@@ -11,10 +11,21 @@ check_name(name), and these methods, which raise SwitchError when it fails:
     apply(step)        make one plan.Step
     save()             keep the changes over a restart
 
+and these, where it is not like a switch with a web page:
+
+    USER               the user it is logged in as when there is no user=
+    KEYS               login(None) works with a key, a password is only asked
+                       for when it raises NeedPassword
+    AT_ONCE            deploy(plan, say) makes all steps, then keep() or
+                       give_up() is called, instead of apply for each one
+    make_plan(...)     instead of plan.make_plan
+
 More drivers can be put in the directory drivers/ next to switches.conf.
 """
 
+import functools
 import glob
+import importlib
 import importlib.util
 import os
 
@@ -22,29 +33,41 @@ from ..config import config_dir
 from ..model import ConfigError
 
 
+@functools.lru_cache(maxsize=None)
+def load_driver(path):
+    """Return the driver class in a file. It is loaded once."""
+    name = f"{__name__}.{os.path.basename(path)[:-3]}"
+
+    if os.path.dirname(path) == os.path.dirname(__file__):
+        return importlib.import_module(name).DRIVER
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.DRIVER
+
+
 def find_drivers():
     """Return the driver classes by type."""
     drivers = {}
-    here = os.path.dirname(__file__)
 
-    for directory in (here, os.path.join(config_dir(), "drivers")):
+    for directory in (os.path.dirname(__file__), os.path.join(config_dir(), "drivers")):
         for path in sorted(glob.glob(os.path.join(directory, "*.py"))):
-            name = os.path.basename(path)[:-3]
-
-            if name == "__init__":
-                continue
-
-            spec = importlib.util.spec_from_file_location(f"{__name__}.{name}", path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            drivers[module.DRIVER.TYPE] = module.DRIVER
+            if os.path.basename(path) != "__init__.py":
+                driver = load_driver(path)
+                drivers[driver.TYPE] = driver
 
     return drivers
 
 
+def user_of(switch):
+    """Return the user that a switch is logged in to with."""
+    return switch.options.get("user") or getattr(driver_of(switch), "USER", "admin")
+
+
 def driver_of(switch):
     """Return the driver class for a switch of switches.conf."""
-    kind = switch.options.get("type") or "omada-es"
+    kind = switch.kind
     drivers = find_drivers()
 
     if kind not in drivers:

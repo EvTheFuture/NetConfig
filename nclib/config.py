@@ -8,7 +8,8 @@ import dataclasses
 import os
 import re
 
-from .model import ConfigError
+from .lines import FILES, KINDS, check_line, head_of, read_line
+from .model import ConfigError, port_key
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -18,9 +19,11 @@ SWITCHES_HEAD = """\
 # OPTIONS: groups=A,B    the VLAN groups this switch gets
 #          stack=S/N     member N of the virtual stack S: the members are shown
 #                        as one switch and share their groups
-#          user=NAME     the user to log in as (admin)
-#          type=TYPE     the kind of switch (omada-es)
-#          https=yes     use HTTPS; with insecure=yes any certificate goes
+#          type=TYPE     the kind: omada-es (when there is none), or openwrt
+#          user=NAME     the user to log in as (admin; root on openwrt)
+#          https=yes     omada-es: use HTTPS; with insecure=yes any
+#                        certificate goes
+#          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
 #
 # NAME       ADDRESS            OPTIONS
 """
@@ -44,8 +47,13 @@ PORTS_HEAD = """\
 #      access=VID  only this VLAN, untagged
 #      -           leave the port alone, the line is for its description
 #
+# The ports of an OpenWrt device have names: ap1/lan1
+#
 # PORT        USE          DESCRIPTION
 """
+
+# What a line of switches.conf can have
+OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge")
 
 
 @dataclasses.dataclass
@@ -65,6 +73,11 @@ class Switch:
     def stack(self):
         """The name of its virtual stack, or its own name."""
         return self.options.get("stack", "").partition("/")[0] or self.name
+
+    @property
+    def kind(self):
+        """The kind of switch, the name of its driver."""
+        return self.options.get("type") or "omada-es"
 
     @property
     def member(self):
@@ -186,8 +199,21 @@ def parse_vids(text, where):
     return tuple(sorted(vids))
 
 
+def natural(name):
+    """Return what names are sorted by, so that lan10 comes after lan9."""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.findall(r"[0-9]+|[^0-9]+", str(name))]
+
+
+def split_unique(values):
+    """Return values without those that come again, in their order."""
+    return list(dict.fromkeys(values))
+
+
 def number_list(numbers):
-    """Return numbers as short text: 1-3,9."""
+    """Return numbers as short text: 1-3,9. Names have commas only."""
+    if any(isinstance(number, str) for number in numbers):
+        return ",".join(sorted(map(str, numbers), key=natural))
+
     parts = []
 
     for number in sorted(numbers):
@@ -230,13 +256,14 @@ def parse_use(text, where):
 
 
 class Config:
-    """All three files."""
+    """All the files."""
 
     def __init__(self, directory=None):
         self.directory = directory or config_dir()
         self.switches = {}
         self.groups = {}
         self.ports = {}
+        self.lines_of = {}
         self.load()
 
     def path(self, name):
@@ -259,6 +286,50 @@ class Config:
         self.load_vlans()
         self.load_switches()
         self.load_ports()
+        self.lines_of = {file: self.load_lines(file) for file in FILES}
+
+    def load_lines(self, file):
+        """Read one of the files about routers and access points."""
+        found = {}
+
+        for number, text in enumerate(self.lines(file), 1):
+            where = f"{file} line {number}"
+
+            if not text.strip() or text.strip().startswith("#"):
+                continue
+
+            line = read_line(file, text, where)
+
+            if line.key in found:
+                raise ConfigError(f"{where}: {line.key} is there twice")
+
+            # A member of a tunnel with a public key is no device here
+            devices = [line.device] if line.device and not line["key"] else []
+            devices += [name for name in line.list("on") if name != "all"] + line.list("via")
+
+            for name in devices:
+                if name not in self.switches or self.switches[name].kind != "openwrt":
+                    raise ConfigError(f"{where}: {name} is no device with type=openwrt in switches.conf")
+
+            found[line.key] = line
+
+        return found
+
+    def of_kind(self, kind, device=None):
+        """Return the lines of a kind, or those that are for one device."""
+        found = [line for lines in self.lines_of.values() for line in lines.values() if line.kind == kind]
+
+        if device is None:
+            return found
+
+        if kind == "ssid":
+            return [line for line in found if device in line.list("on") or "all" in line.list("on")]
+
+        if kind == "tunnel":
+            mine = {line.parts[0] for line in found if line.device == device and not line["key"]}
+            return [line for line in found if line.parts[0] in mine]
+
+        return [line for line in found if line.device == device]
 
     def load_switches(self):
         """Read switches.conf."""
@@ -280,7 +351,7 @@ class Config:
             for word in words[2:]:
                 key, equals, value = word.partition("=")
 
-                if not equals or key not in ("groups", "stack", "user", "type", "https", "insecure"):
+                if not equals or key not in OPTIONS:
                     raise ConfigError(f"{where}: unknown option {word!r}")
 
                 options[key] = value
@@ -348,10 +419,10 @@ class Config:
 
             name, _, port = words[0].rpartition("/")
 
-            if name not in self.switches or not port.isdigit() or len(words) < 2:
+            if name not in self.switches or not NAME_RE.match(port) or len(words) < 2:
                 raise ConfigError(f"{where}: expected SWITCH/PORT USE [DESCRIPTION], with a switch of switches.conf")
 
-            key = (name, int(port))
+            key = (name, port_key(port))
 
             if key in self.ports:
                 raise ConfigError(f"{where}: {words[0]} is there twice")
@@ -422,6 +493,34 @@ class Config:
             lines.append(text)
 
         self.store(name, lines)
+
+    def put(self, line, old=None):
+        """Add a line about a router or change it; OLD is its former name."""
+        file = KINDS[line.kind].file
+        check_line(line, line.key)
+
+        if old and old != line.key:
+            if line.key in self.lines_of[file]:
+                raise ConfigError(f"{line.key} is there already")
+
+            lines = [line.write() if text.split()[:1] == [old] else text for text in self.lines(file)]
+            self.store(file, lines)
+            return
+
+        self.put_line(file, head_of(file), line.key, line.write())
+
+    def drop(self, line):
+        """Remove a line about a router."""
+        file = KINDS[line.kind].file
+        self.store(file, [text for text in self.lines(file) if text.split()[:1] != [line.key]])
+
+    def swap(self, one, other):
+        """Let two lines of a file change places."""
+        file = KINDS[one.kind].file
+        lines = self.lines(file)
+        places = [next(index for index, text in enumerate(lines) if text.split()[:1] == [line.key]) for line in (one, other)]
+        lines[places[0]], lines[places[1]] = lines[places[1]], lines[places[0]]
+        self.store(file, lines)
 
     def put_switch(self, name, address, options):
         """Add a switch, or change its line."""

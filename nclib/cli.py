@@ -7,6 +7,7 @@ import sys
 
 from . import view
 from .config import Config, config_dir, move_old_files
+from .imports import kinds_text
 from .model import ConfigError, SwitchError
 from .work import Work
 
@@ -74,14 +75,19 @@ def command(work, options):
     names = names_of(work.config, options.name)
 
     if options.do_import:
-        if len(names) != 1 or not options.group:
+        if len(names) != 1 or (not options.group and work.config.switches[names[0]].kind != "openwrt"):
             raise ConfigError("--import takes one switch and --group GROUP")
 
         odd = work.import_switch(names[0], options.group)
-        print(f"{names[0]}: its VLANs are in the group {options.group}")
 
-        for port in odd:
-            print(f"port {port} is used in a way of its own and is left alone")
+        if options.group:
+            print(f"{names[0]}: its VLANs are in the group {options.group}")
+
+        if work.imported:
+            print(f"{names[0]}: in the files now: {kinds_text(work.imported)}")
+
+        for one in odd:
+            print(f"left alone, used in a way of its own: {one if isinstance(one, str) else f'port {one}'}")
 
         return 0
 
@@ -112,6 +118,7 @@ def command(work, options):
 
         return code
 
+    work.unlock_for(good)
     plans = {name: work.plan(name) for name in good}
 
     for name, plan in plans.items():
@@ -141,7 +148,7 @@ def command(work, options):
 
 def main():
     """Read the command line."""
-    parser = argparse.ArgumentParser(prog="netconfig", description="VLANs of many switches, configured once.", epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(prog="netconfig", description="Switches, routers and access points, configured from one place.", epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("name", nargs="*", metavar="NAME", help="a switch or a stack")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--status", action="store_true", help="the overview as last known, asks no switch")
@@ -149,7 +156,7 @@ def main():
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
-    what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files")
+    what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files, of an OpenWrt device its other settings too")
     what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")

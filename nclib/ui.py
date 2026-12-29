@@ -8,12 +8,16 @@ import unicodedata
 
 from . import view
 from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
+from .drivers import user_of
+from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
+from .pages import RouterPages
 from .plan import port_after
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
-Enter   a switch or a stack: its ports; a group: its VLANs
+Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
+        device: its ports, networks, WiFi, WireGuard and firewall
 Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
 r  R    ask the switch how it is configured; R every switch
@@ -25,11 +29,12 @@ s       save on the switch what it runs now. SAVED is NO when that is not
 t       which port of the stack is in which VLAN
 g       the VLAN groups of the switch or the stack
 n       a new VLAN group
-I       take the VLANs and the ports of the switch into the files
+I       take the VLANs and the ports of the switch into the files, of an
+        OpenWrt device all the rest too. Only reads it
 a       add a switch
 l       logins: change or clear the password of the switch, and the
         master password
-e       edit the files: switches, VLANs, ports
+e       edit the files
 q       quit
 
 In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
@@ -38,10 +43,15 @@ In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
                 the row's), d the description of the row's, p and u as here.
                 Yellow is not on the switch yet: now -> after u
 In the VLANs:   a add, d the description, Enter the name and the description
+Of OpenWrt:     a add, Enter change, d the description, D remove, P the
+                password of a WiFi network, c the file for a phone, + and -
+                move a rule of the firewall. "not here" is on the device
+                only: Enter takes it into the files
 
 Nothing goes to a switch before you said yes to its list of changes. Each
 one is checked afterwards. Without saving, a restart of the switch can take
-it back to how it was."""
+it back to how it was. An OpenWrt device takes a change back by itself when
+netconfig does not reach it any more."""
 
 
 def text_width(text):
@@ -98,7 +108,7 @@ class Screen:
         self.window = window
         self.work = work
         self.note = ""
-        self.colours = {view.PLAIN: 0}
+        self.colours = dict.fromkeys((view.PLAIN, view.GOOD, view.WARN, view.BAD), 0)
         self.backdrop = None
         window.keypad(True)
         self.cursor(0)
@@ -394,7 +404,7 @@ class Screen:
         self.work.load_cache()
 
 
-class Overview(Screen):
+class Overview(RouterPages, Screen):
     """The first page and the pages behind it."""
 
     def __init__(self, window, work):
@@ -448,6 +458,7 @@ class Overview(Screen):
         if not good:
             return
 
+        self.work.unlock_for(good)
         plans = {name: self.work.plan(name) for name in good}
         lines = [line for name, plan in plans.items() for line in view.plan_lines(name, plan)]
         ready = do_it and good == names and any(plan.steps for plan in plans.values()) and not any(plan.errors for plan in plans.values())
@@ -474,7 +485,14 @@ class Overview(Screen):
                 break
 
         self.note = ""
-        self.show("Done" if said[-1][1] != view.BAD else "Stopped", said)
+
+        # The key of a new tunnel is known to the others only now
+        waiting = [name for name in self.work.config.switches if name in self.work.states and any(step.text.startswith("WireGuard") for step in self.work.plan(name).steps)]
+
+        if waiting and said[-1][1] != view.BAD:
+            said.append((f"The tunnels need one more change, now that the keys are known: u for {', '.join(waiting)}", view.WARN))
+
+        self.show("Done" if view.BAD not in [colour for _, colour in said] else "Stopped", said)
 
     def save(self, names):
         """Save the settings on switches, on a yes."""
@@ -513,10 +531,23 @@ class Overview(Screen):
 
     def add_switch(self):
         """Ask for a new switch."""
+        kinds = ["TP-Link Omada ES switch", "OpenWrt router or access point, over ssh"]
+        kind = self.choose("Add a switch", kinds)
+
+        if kind is None:
+            return
+
         name = self.prompt("Add a switch", "Its name")
         address = self.prompt("Add a switch", f"The address of {name}") if name else None
 
         if not address:
+            return
+
+        if kind == 1:
+            self.work.config.put_switch(name, address, {"type": "openwrt"})
+
+            # A key of ssh may be enough, else the password is asked for
+            self.refresh_all([name])
             return
 
         stack = self.prompt("Add a switch", "Its stack and number, like st1/2 (empty: a switch alone)")
@@ -562,7 +593,7 @@ class Overview(Screen):
         """Ask for the login of a switch, and try it."""
         # First, so that the user and the password come after each other
         self.work.unlock()
-        user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", self.work.config.switches[name].options.get("user") or "admin")
+        user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", user_of(self.work.config.switches[name]))
 
         if user and len(user.split()) == 1:
             self.work.new_login(name, user.strip())
@@ -570,13 +601,20 @@ class Overview(Screen):
 
     def import_one(self, name):
         """Take the VLANs and ports of a switch into the files."""
-        group = self.prompt(f"Import {name}", "The VLAN group its VLANs go into (made when it is not there)", (self.work.config.switches[name].groups or [""])[0])
+        router = self.work.config.switches[name].kind == "openwrt"
+        question = "The VLAN group its VLANs go into (made when it is not there)" + (", empty: no VLANs" if router else "")
+        group = self.prompt(f"Import {name}", question, (self.work.config.switches[name].groups or [""])[0])
 
-        if not group:
+        if group is None or (not group and not router):
             return
 
         self.say(f"asking {name}...")
         odd = self.work.import_switch(name, group)
+
+        if router:
+            self.imported(name, odd)
+            return
+
         self.note = f"{name}: its VLANs are in [{group}]"
 
         if odd:
@@ -585,7 +623,8 @@ class Overview(Screen):
     def edit(self):
         """Ask which file to edit."""
         files = {"s": ("switches.conf", SWITCHES_HEAD), "v": ("vlans.conf", VLANS_HEAD), "p": ("ports.conf", PORTS_HEAD)}
-        self.box("Edit", "Esc to cancel", [("s  the switches", ""), ("v  the VLAN groups", ""), ("p  the ports", "")])
+        files.update({key: (file, head_of(file)) for key, file in (("n", "networks.conf"), ("w", "wifi.conf"), ("g", "wireguard.conf"), ("f", "firewall.conf"))})
+        self.box("Edit", "Esc to cancel", [("s  the switches", ""), ("v  the VLAN groups", ""), ("p  the ports", ""), ("n  the networks", ""), ("w  the WiFi networks and radios", ""), ("g  WireGuard", ""), ("f  the firewall", "")])
         key = self.key()
 
         if key in files:
@@ -790,6 +829,8 @@ class Overview(Screen):
         elif key == "enter" and row:
             if row[0] == "group":
                 self.vlans(row[1])
+            elif row[0] == "switch" and self.work.config.switches[row[1]].kind == "openwrt":
+                self.device(row[1])
             else:
                 self.ports(stack)
         elif key == " " and row and row[0] != "group":

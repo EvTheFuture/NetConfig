@@ -1,18 +1,22 @@
 # NetConfig
 
-VLANs of many switches, configured once. VLANs are defined in groups; every
-switch of a group gets the VLANs of it. What each port does, and the
-descriptions of ports and VLANs, are kept here. Switches connected together
-can be shown as one: a virtual stack.
+Switches, routers and access points, configured from one place. VLANs are
+defined once, in groups; every device of a group gets the VLANs of it. What
+each port does, and the descriptions of ports and VLANs, are kept here.
+Switches connected together can be shown as one: a virtual stack.
 
-It talks to each switch itself, no controller is needed. Kinds of switches
-are plugins; there is one so far, for TP-Link Omada ES switches
-(`type=omada-es`), written for the ES210X-M2 with firmware 1.0.1 and 1.0.4.
+It talks to each device itself, no controller is needed. Kinds of devices are
+plugins:
+
+| | |
+|---|---|
+| `type=omada-es` | TP-Link Omada ES switches, written for the ES210X-M2 with firmware 1.0.1 and 1.0.4: VLANs and ports |
+| `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, the firewall |
 
 ## Quick start
 
 ```sh
-doas apk add git python3 py3-cryptography
+doas apk add git python3 py3-cryptography openssh-client
 git clone https://github.com/EvTheFuture/NetConfig.git
 cd NetConfig
 ./netconfig
@@ -22,9 +26,9 @@ cd NetConfig
 |---|---|
 | `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
 | `l` | logins: change or clear the password of a switch, and the master password |
-| `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
+| `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `g` | the VLAN groups of a stack or switch |
-| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), or the VLANs of a group |
+| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `t` | which port is in which VLAN |
 | `p` | what would change; changes nothing |
@@ -72,6 +76,81 @@ The members of a stack share their groups.
 In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
 shows what it has now and what it gets, and `u` deploys it.
+
+## OpenWrt
+
+Reached over ssh as root (`user=` for another one), with a key when one fits,
+else with a password. What is in `~/.ssh/config` counts, jump hosts too. A
+host key that is new is taken, one that changed is refused. Nothing is
+installed there.
+
+`a` adds a device, then `I` takes what it has into the files. Start with that:
+it changes nothing, and `p` shows nothing to change afterwards. Enter opens
+its pages. There `a` adds, Enter changes, `D` removes, and what is marked `not
+here` is on the device only: netconfig leaves that alone until you press Enter
+on it.
+
+The files can be edited by hand as well; each one starts with all that a line
+can have:
+
+```
+# ports.conf: the ports have names
+gw/lan1       tagged              Cable to sw1
+ap1/eth0      tagged              Cable to sw1
+
+# networks.conf
+gw/guest      vlan=30 address=10.0.30.1/24 dhcp=100-249 lease=12h   Guests
+
+# wifi.conf: one line for the same network on many access points
+guest         ssid="Our guests" vlan=30 security=wpa2+wpa3 on=gw,ap1 isolate=yes
+ap1/5g        channel=36 width=80 country=SE
+
+# wireguard.conf: the devices of a tunnel are peers of each other
+vpn/gw        address=10.0.99.1/24 port=51820 endpoint=vpn.example.org routes=10.0.20.0/24
+vpn/office    address=10.0.99.2/24 routes=10.0.50.0/24 keepalive=25
+vpn/phone     address=10.0.99.10/32 key=PUBLICKEY via=gw
+
+# firewall.conf: the rules are in the order of the file
+gw/zone/guest        networks=guest input=reject output=accept forward=reject
+gw/forward/guest-wan from=guest to=wan
+gw/rule/guest-dns    do=accept from=guest to=router port=53
+gw/redirect/web      from=wan proto=tcp port=443 to=lan host=10.0.20.5
+```
+
+- **VLANs** are those of the bridge (`bridge-vlan`). When it had none, every
+  port needs its VLANs in the same change, and a network on the bridge itself
+  a VLAN: until then nothing is done. A built in switch of the older kind
+  (swconfig) is not set up from here; VLANs that it does not pass are named.
+- **WiFi**: an SSID on a VLAN needs no network on an access point, one without
+  an address is made for it. Its password is asked for when it is new, `P`
+  changes it. Passwords are with the saved logins, encrypted, never in the
+  files.
+- **WireGuard**: the key of a device is made there and never leaves it. The
+  others can only know the new key afterwards, so a new tunnel between two
+  devices takes a second `u`. For a phone the key is made here, `c` shows its
+  file, and a QR code with `apk add libqrencode-tools`. The port has to be
+  opened in the firewall, a note says so when it is not.
+- **What goes**: what netconfig made goes when its line goes. What was there
+  before stays, unless its line says `remove=yes` (`D` asks). Sections that
+  netconfig made are listed on the device in `/etc/config/netconfig`.
+
+### A change, and the way back
+
+All changes of a device are made at once, on a copy of its settings in memory
+that is mounted over `/etc/config`:
+
+1. The settings are read again, and backed up as the web page does it
+   (`sysupgrade -b`).
+2. The changes are made and loaded. With a firewall that would not load, all
+   is taken back at once.
+3. netconfig connects again and looks if all is as it should be. When it does
+   not get there within two minutes, or something is missing, **the device
+   takes the change back by itself**.
+
+Without saving, the flash still has the old settings: a restart goes back to
+them. `s` writes the copy to the flash. Until then LuCI and `uci` work on the
+copy too, so **what you change there is lost with a restart as well**, and an
+upgrade should wait. SAVED is always known: it is compared on the device.
 
 ## Saved logins
 
@@ -126,7 +205,7 @@ where that is still to do, also after a change on the web page of the switch:
 | `NO` | it runs something else; the notes say what is different |
 | `?` | it was never saved from here, so it is not known |
 
-The switch does not tell this itself: netconfig compares. A change that was
+An Omada switch does not tell this itself: netconfig compares. A change that was
 made and saved on the web page shows `NO` too, until `s` here. Compared are
 VLANs, PVIDs, the management VLAN, LAGs, port settings, IGMP snooping,
 mirroring, loop prevention and the description of the device, each time the
@@ -137,7 +216,13 @@ switch is asked. The address, QoS and the other settings are not.
 - LAGs: ports in one are left alone.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state, and a restore of a backup from here.
+- On OpenWrt: fixed addresses for clients, preshared keys of WireGuard (one
+  that is there stays), WiFi with a RADIUS server or as a client, PPPoE, the
+  VLANs of swconfig. All of that is left alone.
 - Tried on real switches: reading. Changing has run against a stand-in only.
+- OpenWrt has run against a stand-in, and against the settings, the firewall
+  and the ssh server of a 25.12 image. Not on a real device, so not with real
+  radios, ports or tunnels.
 
 ## Another kind of switch
 
@@ -148,4 +233,5 @@ has to have is in `nclib/drivers/__init__.py`.
 
 ```sh
 python3 tests/test_all.py
+python3 tests/test_openwrt.py
 ```
