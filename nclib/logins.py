@@ -130,6 +130,19 @@ class Logins:
             self.entries[name] = {"user": user, "password": password}
             self.write()
 
+    def clear(self):
+        """Delete the file: every login, and with it the master password."""
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise ConfigError(f"the logins could not be deleted: {error}") from error
+
+        self.key = None
+        self.salt = None
+        self.entries = {}
+
     def forget(self, names):
         """Remove the logins of switches; return those that had one."""
         self.reread()

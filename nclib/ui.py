@@ -22,7 +22,8 @@ g       the VLAN groups of the switch or the stack
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files
 a       add a switch
-l       the user and the password of the switch
+l       logins: change or clear the password of the switch, and the
+        master password
 e       edit the files: switches, VLANs, ports
 q       quit
 
@@ -345,6 +346,39 @@ class Overview(Screen):
         if stack is not None:
             self.work.config.put_switch(name, address, {"stack": stack, "user": user})
 
+    def logins(self, name):
+        """The menu of the passwords; NAME is None when the row is no switch."""
+        keys = []
+
+        if name:
+            keys += [("s", f"s  change the user and the password for {name}"), ("c", f"c  clear the password for {name}")]
+
+        if self.work.logins.exists:
+            keys += [("m", "m  change the master password"), ("x", "x  clear the master password, and all saved logins with it")]
+
+        lines = [(text, view.PLAIN) for _, text in keys] or [("no logins are saved, choose a switch first", view.PLAIN)]
+
+        if name:
+            lines += [("", view.PLAIN), ("This is what netconfig logs in with. The switch itself keeps its password.", view.PLAIN)]
+
+        self.box("Logins", "Esc to cancel", lines)
+        key = self.key()
+
+        if key not in [one for one, _ in keys]:
+            return
+
+        if key == "s":
+            self.login(name)
+        elif key == "c":
+            found = self.work.forget([name])
+            self.note = f"{name}: the password is cleared" if found else f"{name}: no password was saved"
+        elif key == "m":
+            self.work.change_master()
+            self.note = "the master password is changed"
+        elif self.show("Clear the master password?", ["All saved switch logins are removed with it.", "They have to be typed again."], confirm=True):
+            self.work.clear_master()
+            self.note = "the master password and all saved logins are cleared"
+
     def login(self, name):
         """Ask for the login of a switch, and try it."""
         user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", self.work.config.switches[name].options.get("user") or "admin")
@@ -501,8 +535,8 @@ class Overview(Screen):
             self.import_one(row[1])
         elif key == "a":
             self.add_switch()
-        elif key == "l" and row and row[0] == "switch":
-            self.login(row[1])
+        elif key == "l":
+            self.logins(row[1] if row and row[0] == "switch" else None)
         elif key == "e":
             self.edit()
         elif key == "?":
@@ -528,7 +562,7 @@ class Overview(Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u apply, t table, g groups, I import, a add, l login, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u apply, t table, g groups, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

@@ -143,6 +143,7 @@ def main():
     what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files")
     what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
+    what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
     parser.add_argument("--group", help="the VLAN group for --import")
     options = parser.parse_args()
 
@@ -161,8 +162,19 @@ def main():
             if not options.name:
                 raise ConfigError("--forget takes the names of switches")
 
-            work.open_logins()
-            print(f"Forgotten: {', '.join(work.logins.forget(options.name)) or 'none, no login was saved for them'}")
+            print(f"Forgotten: {', '.join(work.forget(options.name)) or 'none, no login was saved for them'}")
+            return 0
+
+        if options.clear_master:
+            if not work.logins.exists:
+                raise ConfigError("no logins are saved")
+
+            if input("This removes the master password and ALL saved logins. Type yes: ") != "yes":
+                print("Nothing was removed.")
+                return 1
+
+            work.clear_master()
+            print("The master password and all saved logins are removed.")
             return 0
 
         if options.status or options.refresh or options.table or options.plan or options.apply or options.do_import:

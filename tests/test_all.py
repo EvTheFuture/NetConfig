@@ -268,6 +268,30 @@ class Case(unittest.TestCase):
         self.assertEqual(list(logins.entries), ["sw2"])
 
     @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_clear(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.assertEqual(self.work.forget(["sw1"]), ["sw1"])
+        self.asked = []
+        self.work.refresh("sw1")
+        self.work.refresh("sw2")
+        self.assertEqual(self.asked, ["sw1: password for the user admin"])
+        self.work.clear_master()
+        self.assertFalse(self.work.logins.exists)
+        self.asked = []
+        self.work.refresh("sw2")
+        self.assertIn("Choose a master password", self.asked[0])
+        self.assertEqual(len(self.asked), 3)
+
+    def test_clear_without_saved_logins(self):
+        self.work.refresh("sw1")
+        self.assertEqual(self.work.forget(["sw1"]), [])
+        self.asked = []
+        self.work.refresh("sw1")
+        self.assertEqual(self.asked[-1].split(" (")[0], "sw1: password for the user admin")
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
     def test_two_at_once_keep_both(self):
         path = self.config.path("logins.enc")
         one, two = Logins(path), Logins(path)

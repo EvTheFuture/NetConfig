@@ -157,10 +157,34 @@ class Work:
         if not self.logins.exists:
             raise ConfigError("no logins are saved")
 
+        # Asked for again when it was left empty before
+        self.without_saved = False
         self.unlock()
 
         if not self.logins.is_open:
             raise Cancelled()
+
+    def forget(self, names):
+        """Forget the passwords of switches; return those that had one saved."""
+        found = []
+
+        if self.logins.exists:
+            self.open_logins()
+            found = self.logins.forget(names)
+
+        self.passwords = {login: word for login, word in self.passwords.items() if login[0] not in names}
+        self.refused -= set(names)
+        return found
+
+    def clear_master(self):
+        """Forget the master password and every login that it opens.
+
+        It is not asked for, so this is the way out when it is forgotten.
+        """
+        self.logins.clear()
+        self.passwords = {}
+        self.refused = set()
+        self.without_saved = not self.logins.usable
 
     def change_master(self):
         """Encrypt the saved logins with a new master password."""

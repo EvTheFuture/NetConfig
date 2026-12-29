@@ -21,7 +21,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | add a switch: name, address, user, and its stack and number (`st1/1`) |
-| `l` | the user and the password of a switch, when they are not right |
+| `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group. Only reads the switch |
 | `g` | the VLAN groups of a stack or switch |
 | Enter | the ports of a switch or stack (Space marks several), or the VLANs of a group |
@@ -74,9 +74,12 @@ go on without: then a password is kept in memory only.
 
 - The file is encrypted with AES-256-GCM, the key is made from the master
   password with scrypt. The master password is not saved anywhere: when it is
-  forgotten, delete the file and type the logins again.
-- `netconfig --master` changes the master password, `netconfig --forget NAME`
-  removes the login of a switch.
+  forgotten, clear it and type the logins again.
+- The key `l` changes and clears the password of a switch and the master
+  password. Clearing the master password removes all saved logins, as nothing
+  could open them any more. The passwords on the switches stay as they are.
+- The same without the full screen: `netconfig --forget NAME`, `--master` to
+  change the master password, `--clear-master`.
 - Every switch has its own login: a password is asked for with the name of the
   switch and never tried on another one.
 - A login that a switch does not take is tried once, as switches lock out. The
