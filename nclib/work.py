@@ -206,6 +206,67 @@ class Work:
         self.failed.pop(name, None)
         write_private(self.cache_path(name), json.dumps(state.to_json(), indent=1))
 
+        # Nothing was known before, so a later change is seen at least
+        if not self.record(name):
+            self.put_record(name, state, False)
+
+    def record_path(self, name):
+        """Return the file with the settings a switch was last saved with."""
+        return os.path.join(state_dir(), "saved", name + ".json")
+
+    def record(self, name):
+        """Return what a switch was last saved with, None when not known."""
+        try:
+            with open(self.record_path(name), encoding="utf-8") as handle:
+                record = json.load(handle)
+
+            # Another address is likely to be another switch
+            return record if record["address"] == self.config.switches[name].address else None
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+
+    def put_record(self, name, state, saved):
+        """Remember settings: SAVED tells if they were saved from here."""
+        if state.settings:
+            record = {"address": self.config.switches[name].address, "saved": saved, "settings": state.settings}
+            write_private(self.record_path(name), json.dumps(record, indent=1))
+
+    def saved(self, name):
+        """Tell whether a switch saved what it runs, and what is different.
+
+        The switches do not tell it, so it is compared with what they were
+        last saved with from here. None is for not known.
+        """
+        state, record = self.states.get(name), self.record(name)
+
+        if not state or not state.settings or not record:
+            return None, []
+
+        # JSON has text keys only
+        now = json.loads(json.dumps(state.settings))
+        differ = [key for key, value in now.items() if key in record["settings"] and record["settings"][key] != value]
+
+        if differ:
+            return False, differ
+
+        return (True if record["saved"] else None), []
+
+    def save(self, name):
+        """Save on the switch what it runs now."""
+        driver = None
+
+        try:
+            driver = self.connect(name)
+            state = driver.read()
+            driver.save()
+            self.keep(name, state)
+            self.put_record(name, state, True)
+        except SwitchError as error:
+            self.failed[name] = str(error)
+            raise
+        finally:
+            self.leave(driver)
+
     def refresh(self, name):
         """Ask one switch how it is configured."""
         driver = None
@@ -244,8 +305,10 @@ class Work:
 
         return plan
 
-    def apply(self, name, expected, say):
-        """Make the changes the user agreed to, check them, then save.
+    def apply(self, name, expected, say, save=False):
+        """Make the changes the user agreed to and check them.
+
+        With SAVE they are saved on the switch when all is as it should be.
 
         EXPECTED is the texts of the steps that were shown. When the switch
         is not as it was then, nothing is changed.
@@ -256,6 +319,10 @@ class Work:
             driver = self.connect(name)
             state = driver.read()
             plan = self.plan(name, state)
+
+            # When it stops halfway, the changes are seen as not saved
+            if not self.record(name):
+                self.put_record(name, state, False)
 
             if plan.errors:
                 raise SwitchError(plan.errors[0])
@@ -294,8 +361,13 @@ class Work:
                 raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the switch") from error
 
             self.keep(name, state)
-            driver.save()
-            say(f"{name}: checked and saved")
+
+            if save:
+                driver.save()
+                self.put_record(name, state, True)
+                say(f"{name}: checked and saved")
+            else:
+                say(f"{name}: checked, NOT saved on the switch (s saves)")
         except SwitchError as error:
             self.failed[name] = str(error)
             raise

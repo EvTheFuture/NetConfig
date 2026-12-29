@@ -19,6 +19,16 @@ TIMEOUT_S = 20
 # The web page asks for 8 VLANs at a time
 PAGE_SIZE = 8
 
+# Settings that are only watched for a change that was not saved
+WATCHED = {
+    "802.1Q VLAN": "/qvlan/vlan_switch_status",
+    "MTU VLAN": "/mtu_vlan/mtu_vlan_switch_status",
+    "port based VLAN": "/port_based_vlan/port_based_vlan_switch_status",
+    "loop prevention": "/loop_detection/loop_prevention_status",
+    "IGMP snooping": "/igmp_snooping/igmp_snooping_status",
+    "mirroring": "/monitoring/mirroring_status",
+}
+
 # How the switch writes the membership of a port
 MARKS = {UNTAGGED: "0", TAGGED: "1", None: "2"}
 
@@ -247,6 +257,19 @@ class OmadaEs:
 
         return vlans
 
+    def watched(self):
+        """Return the settings that are only compared."""
+        found = {}
+
+        for name, path in WATCHED.items():
+            try:
+                found[name] = self.call(path)
+            except HttpError:
+                # Not every model has every page
+                continue
+
+        return found
+
     def read(self):
         """Return the state of the switch."""
         try:
@@ -264,17 +287,32 @@ class OmadaEs:
                 speed = port["port_speed_actual"]
                 links[int(port["port_id"])] = "" if speed == "Link Down" else speed
 
+            management = int(self.call("/qvlan/management_vlan_status")["management_vlan_id"]) if enabled else 1
+            vlans = self.read_vlans() if enabled else {}
+
+            # What a port does at the moment, like its speed, is no setting
+            chosen = [{key: value for key, value in port.items() if key == "port_id" or key.endswith("_cfg")} for port in settings["port_list"]]
+
             return State(
                 model=info.get("hw_ver", ""),
                 firmware=info.get("fw_ver", ""),
                 hostname=info.get("des", ""),
-                management_vlan=int(self.call("/qvlan/management_vlan_status")["management_vlan_id"]) if enabled else 1,
+                management_vlan=management,
                 vlan_enabled=enabled,
                 ports=sorted(links),
                 lag_ports=sorted({int(port) for lag in lags["lag_list"] for port in lag["lag_group"]}),
                 links=links,
                 pvids={int(port["port_id"]): int(port["pvid"]) for port in pvids["port_list"]},
-                vlans=self.read_vlans() if enabled else {},
+                vlans=vlans,
+                settings={
+                    "VLANs": {vid: [vlan.name, vlan.ports, vlan.lags] for vid, vlan in vlans.items()},
+                    "PVIDs": pvids["port_list"],
+                    "management VLAN": management,
+                    "LAGs": lags["lag_list"],
+                    "port settings": chosen,
+                    "device description": info.get("des", ""),
+                    **self.watched(),
+                },
             )
         except (KeyError, TypeError, ValueError) as error:
             raise SwitchError(f"an answer of the switch is not as expected: {error!r}") from error

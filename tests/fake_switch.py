@@ -21,6 +21,7 @@ class FakeSwitch:
         self.links = {9: "10Gbps"}
         self.management = 20
         self.user = "admin"
+        self.igmp = "1"
         self.refusal = b'{"error_code": 7401}'
         self.refusal_code = 200
         self.saved = 0
@@ -92,10 +93,11 @@ class FakeSwitch:
         ports = range(1, PORTS + 1)
         return {
             "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332"},
-            "/switching/port_settings_status": {"lag_list": [], "port_list": [{"port_id": port, "port_speed_actual": self.links.get(port, "Link Down")} for port in ports]},
+            "/switching/port_settings_status": {"lag_list": [], "port_list": [{"port_id": port, "port_speed_actual": self.links.get(port, "Link Down"), "port_state_cfg": "3"} for port in ports]},
             "/qvlan/port_config_status": {"lag_list": [], "port_list": [{"port_id": port, "pvid": str(self.pvids[port]), "ingress_checking": "1"} for port in ports]},
             "/lag/lag_configuration_status": {"lag_list": [{"lag_id": 1, "lag_group": []}]},
             "/port_list/port_and_lag_list_status": {"lag_list": [], "port_list": [{"port_id": port} for port in ports]},
+            "/igmp_snooping/igmp_snooping_status": {"igmp_snooping": self.igmp},
             "/qvlan/vlan_switch_status": {"qvlan_enable": "1"},
             "/qvlan/management_vlan_status": {"management_vlan_id": str(self.management)},
             "/qvlan/vlan_config_status": {"vlan_list": [{"vid": str(vid)} for vid in sorted(self.vlans)]},

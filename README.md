@@ -28,11 +28,13 @@ cd NetConfig
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `t` | which port is in which VLAN |
 | `p` | what would change; changes nothing |
-| `u` | the same, then does it on a yes |
+| `u` | the same, then `d` deploys it, or `s` deploys it and saves it on the switch |
+| `s` | save on the switch what it runs now |
 | `e` | edit the files |
 | `?` | every key |
 
-Without the full screen: `netconfig --plan`, `--apply`, `--table`,
+Without the full screen: `netconfig --plan`, `--apply` (with
+`--save` to save it on the switch too), `--save`, `--table`,
 `--refresh`, `--status`, `--import NAME --group GROUP`, each for the switches
 or stacks named, or for all.
 
@@ -69,7 +71,7 @@ The members of a stack share their groups.
 
 In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
-shows what it has now and what it gets, and `u` applies it.
+shows what it has now and what it gets, and `u` deploys it.
 
 ## Saved logins
 
@@ -101,9 +103,9 @@ go on without: then a password is kept in memory only.
    `~/.local/state/netconfig/backup/`. No backup, no change.
 3. The changes, one at a time; the first one is looked at before the others.
    A port joins its new VLANs before it leaves the old ones.
-4. The switch is asked once more, and only when all is as it should be the
-   settings are saved on it. With several switches, the first that fails
-   stops the rest.
+4. The switch is asked once more, whether all is as it should be. Only then
+   the settings are saved on it, and only when you chose deploy and save. With
+   several switches, the first that fails stops the rest.
 
 A VLAN on a switch that is in none of its groups is named and left alone:
 nothing is ever deleted. A change that would leave no port with a link in the
@@ -111,6 +113,24 @@ management VLAN is refused.
 
 The backups have the passwords and keys of the switch in them and are not
 encrypted. Only your user can read them.
+
+## Saved or not
+
+A switch runs a change at once, and starts with it only when it is saved.
+Deploying does not save unless you choose it. SAVED in the overview shows
+where that is still to do, also after a change on the web page of the switch:
+
+| SAVED | |
+|---|---|
+| `yes` | it runs what it was last saved with from here |
+| `NO` | it runs something else; the notes say what is different |
+| `?` | it was never saved from here, so it is not known |
+
+The switch does not tell this itself: netconfig compares. A change that was
+made and saved on the web page shows `NO` too, until `s` here. Compared are
+VLANs, PVIDs, the management VLAN, LAGs, port settings, IGMP snooping,
+mirroring, loop prevention and the description of the device, each time the
+switch is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 

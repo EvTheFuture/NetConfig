@@ -73,9 +73,9 @@ class Case(unittest.TestCase):
         self.work.refresh(name)
         return [step.text for step in self.work.plan(name).steps]
 
-    def apply(self, name):
+    def apply(self, name, save=True):
         """Make the changes of a switch."""
-        self.work.apply(name, self.texts(name), self.said.append)
+        self.work.apply(name, self.texts(name), self.said.append, save)
 
     def write(self, name, text):
         """Write one of the files."""
@@ -422,6 +422,51 @@ class Case(unittest.TestCase):
         self.assertEqual(len(move_old_files()), 2)
         self.assertEqual(list(Config().groups["home"]), [30])
         self.assertEqual(move_old_files(), [])
+
+    def test_unsaved_is_noticed(self):
+        self.work.import_switch("sw1", "home")
+        self.assertEqual(self.work.saved("sw1"), (None, []))
+
+        # A change on the web page, and a link that comes up
+        self.old.igmp = "0"
+        self.old.links[3] = "1000Mbps"
+        self.work.refresh("sw1")
+        self.assertEqual(self.work.saved("sw1"), (False, ["IGMP snooping"]))
+        rows = {row[1]: row for row in view.overview(self.work)[1]}
+        self.assertIn("NOT SAVED on the switch: IGMP snooping", rows["sw1"][4])
+        self.assertEqual(rows["sw1"][3], view.WARN)
+
+        # It is still known after a restart of the program
+        self.again()
+        self.assertEqual(self.work.saved("sw1")[0], False)
+        self.work.save("sw1")
+        self.assertEqual((self.work.saved("sw1"), self.old.saved), ((True, []), 1))
+        self.old.vlans[21] = ("other", {})
+        self.work.refresh("sw1")
+        self.assertEqual(self.work.saved("sw1"), (False, ["VLANs"]))
+
+    def test_deploy_without_saving(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "tagged", "")
+        self.apply("sw2", save=False)
+        self.assertEqual((self.new.saved, self.texts("sw2")), (0, []))
+        self.assertEqual(self.work.saved("sw2"), (False, ["VLANs"]))
+        self.assertIn("NOT saved", self.said[-1])
+        self.work.save("sw2")
+        self.assertEqual((self.new.saved, self.work.saved("sw2")), (1, (True, [])))
+
+    def test_deploy_and_save_and_a_stop(self):
+        self.work.import_switch("sw1", "home")
+        self.config.put_port("sw2", 9, "tagged", "")
+        self.apply("sw2")
+        self.assertEqual((self.new.saved, self.work.saved("sw2")), (1, (True, [])))
+        self.config.put_port("sw2", 3, "access=22", "")
+        self.config.put_port("sw2", 4, "access=22", "")
+        self.new.lose_after = len(self.new.writes) + 2
+        self.assertRaises(SwitchError, self.apply, "sw2")
+        self.new.lose_after = None
+        self.work.refresh("sw2")
+        self.assertEqual((self.new.saved, self.work.saved("sw2")[0]), (1, False))
 
     def test_port_rows_show_what_waits(self):
         self.work.import_switch("sw1", "home")

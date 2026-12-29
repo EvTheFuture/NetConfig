@@ -5,7 +5,8 @@ check_name(name), and these methods, which raise SwitchError when it fails:
 
     login(password)    start a session
     logout()           end it
-    read()             return a model.State
+    read()             return a model.State; with settings filled a switch that
+                       was not saved is noticed
     backup()           return the backup file of the switch as bytes
     apply(step)        make one plan.Step
     save()             keep the changes over a restart

@@ -89,6 +89,13 @@ def command(work, options):
         show_overview(work)
         return 0
 
+    if options.save and not options.apply:
+        for name in names:
+            work.save(name)
+            print(f"{name}: saved on the switch")
+
+        return 0
+
     good = refresh(work, names)
     code = 0 if good == names else 1
 
@@ -117,7 +124,9 @@ def command(work, options):
     if not options.apply or not any(plan.steps for plan in plans.values()):
         return code
 
-    if input("Make these changes now? Type yes: ") != "yes":
+    after = "and save them on the switch" if options.save else "without saving them on the switch (--save does)"
+
+    if input(f"Deploy these changes {after}? Type yes: ") != "yes":
         print("Nothing was changed.")
         return 1
 
@@ -125,7 +134,7 @@ def command(work, options):
         # The first switch that fails stops the rest: they may be reached
         # through it
         if plan.steps:
-            work.apply(name, [step.text for step in plan.steps], print)
+            work.apply(name, [step.text for step in plan.steps], print, options.save)
 
     return code
 
@@ -139,13 +148,17 @@ def main():
     what.add_argument("--refresh", action="store_true", help="ask the switches, then the overview")
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
-    what.add_argument("--apply", action="store_true", help="show what would change, ask, then do it")
+    what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
     what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files")
     what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
+    parser.add_argument("--save", action="store_true", help="save on the switches what they run now; or what --apply made")
     parser.add_argument("--group", help="the VLAN group for --import")
     options = parser.parse_args()
+
+    if options.save and (options.status or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master):
+        parser.error("--save goes alone or with --apply")
 
     try:
         for path in move_old_files():
@@ -177,7 +190,7 @@ def main():
             print("The master password and all saved logins are removed.")
             return 0
 
-        if options.status or options.refresh or options.table or options.plan or options.apply or options.do_import:
+        if options.status or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
             if not work.config.switches:
                 raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 

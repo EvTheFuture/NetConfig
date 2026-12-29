@@ -11,6 +11,9 @@ WARN = "warn"
 BAD = "bad"
 PLAIN = ""
 
+# Did a switch save what it runs
+SAVED = {True: "yes", False: "NO", None: "?"}
+
 
 def age(when):
     """Return how long ago a time was, short."""
@@ -46,9 +49,16 @@ def switch_status(work, name):
     if plan.errors:
         return BAD, plan.errors[0]
 
+    _, differ = work.saved(name)
+    unsaved = f"NOT SAVED on the switch: {', '.join(differ)} (s saves)" if differ else ""
+
     if plan.steps:
-        words = f"{len(plan.steps)} changes to make" if len(plan.steps) > 1 else "1 change to make"
+        words = f"{unsaved}; " if unsaved else ""
+        words += f"{len(plan.steps)} changes to make" if len(plan.steps) > 1 else "1 change to make"
         return WARN, words + (f", {plan.missing} VLANs missing" if plan.missing > 1 else ", 1 VLAN missing" if plan.missing else "")
+
+    if unsaved:
+        return WARN, unsaved
 
     if plan.warnings:
         return GOOD, "ok, " + plan.warnings[0]
@@ -58,7 +68,7 @@ def switch_status(work, name):
 
 def overview(work):
     """Return the rows (kind, key, text, colour, reason) and the heading."""
-    head = f"{'SWITCH':<16} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5}  NOTES"
+    head = f"{'SWITCH':<16} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  NOTES"
     rows = []
 
     for stack, members in work.config.stacks().items():
@@ -83,8 +93,14 @@ def overview(work):
                 f"{(','.join(work.config.groups_of(switch)) or '-'):<14}",
                 f"{(len(state.vlans) if state else '-'):>5}",
                 f"{(age(work.asked[switch.name]) if state else '-'):>5}",
+                f"{(SAVED[work.saved(switch.name)[0]] if state else '-'):<5}",
             ]
-            rows.append(("switch", switch.name, " ".join(cells) + "  " + why, colour, why))
+            text = " ".join(cells) + "  " + why
+
+            if state and work.saved(switch.name)[0] is None:
+                why += "; it is not known if the switch saved its settings (s saves)"
+
+            rows.append(("switch", switch.name, text, colour, why))
 
     for group, vlans in work.config.groups.items():
         users = [name for name, switch in work.config.switches.items() if group in work.config.groups_of(switch)]

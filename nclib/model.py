@@ -54,6 +54,11 @@ class State:
     pvids: dict = dataclasses.field(default_factory=dict)
     vlans: dict = dataclasses.field(default_factory=dict)
 
+    # What Save on the switch would keep, by what it is about. It is only
+    # compared, so every driver fills it as it likes; no passwords, no
+    # counters and nothing else that changes by itself
+    settings: dict = dataclasses.field(default_factory=dict)
+
     def to_json(self):
         """Return the state as plain values for json.dump."""
         return dataclasses.asdict(self)

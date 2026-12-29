@@ -18,7 +18,10 @@ Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
 r  R    ask the switch how it is configured; R every switch
 p       show what would change, change nothing
-u       show what would change, then do it on a yes
+u       show what would change, then deploy it: with or without saving it on
+        the switch
+s       save on the switch what it runs now. SAVED is NO when that is not
+        what it was last saved with from here, ? when that is not known
 t       which port of the stack is in which VLAN
 g       the VLAN groups of the switch or the stack
 n       a new VLAN group
@@ -37,7 +40,8 @@ In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
 In the VLANs:   a add, Enter the name and the description
 
 Nothing goes to a switch before you said yes to its list of changes. Each
-one is checked afterwards, and only then saved on the switch."""
+one is checked afterwards. Without saving, a restart of the switch can take
+it back to how it was."""
 
 
 def text_width(text):
@@ -97,7 +101,7 @@ class Screen:
         self.colours = {view.PLAIN: 0}
         self.backdrop = None
         window.keypad(True)
-        curses.curs_set(0)
+        self.cursor(0)
 
         if curses.has_colors() and not os.environ.get("NO_COLOR"):
             curses.start_color()
@@ -158,7 +162,6 @@ class Screen:
 
         words = self.note or (rows[chosen][4] if rows else "")
         self.put(height - 4, 2, words[:width], self.colours[rows[chosen][3]] if rows and not self.note else 0)
-        self.window.refresh()
 
     def is_marked(self, kind, key, marks):
         """Tell whether a row, or all of a stack, is marked."""
@@ -173,10 +176,15 @@ class Screen:
             self.list_page(*self.backdrop)
 
     def key(self, editing=False):
-        """Wait for a key and return its name.
+        """Show what was drawn, wait for a key and return its name.
+
+        Only here the terminal gets the page, with the boxes over it: so just
+        what is different on it is written, and nothing flickers.
 
         Right opens a row like Enter does, but not while a text is edited.
         """
+        self.window.refresh()
+
         while True:
             try:
                 key = self.window.get_wch()
@@ -230,12 +238,16 @@ class Screen:
             style = self.colours[colour] | (curses.A_REVERSE if top + row == chosen else 0)
             self.put(first + 1 + row, left + 2, text[:width - 4], style)
 
-        self.window.refresh()
         return first, left, width, inner
 
-    def show(self, title, lines, confirm=False):
-        """Show lines that can be scrolled; return True for a yes."""
-        foot = "y to confirm, n or Esc to cancel" if confirm else "Up Down scroll, Esc back"
+    def show(self, title, lines, confirm=False, answers=""):
+        """Show lines that can be scrolled; return True for a yes.
+
+        ANSWERS is what to say about other keys than y, like "d deploy, s
+        save": then the key is returned.
+        """
+        foot = f"{answers}, Esc cancel" if answers else "y to confirm, n or Esc to cancel" if confirm else "Up Down scroll, Esc back"
+        keys = [answer.split()[0] for answer in answers.split(", ") if answer]
         lines = [(line, view.PLAIN) if isinstance(line, str) else line for line in lines]
         top = 0
 
@@ -246,9 +258,11 @@ class Screen:
 
             if place is not None:
                 top = place
+            elif key in keys:
+                return key
             elif confirm and key in ("y", "Y"):
                 return True
-            elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm):
+            elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm and not keys):
                 return False
 
     def choose(self, title, options, chosen=0):
@@ -308,8 +322,24 @@ class Screen:
             elif key in ("esc", "left", "q"):
                 return None
 
+    def cursor(self, shown):
+        """Show or hide the cursor, where the terminal can do that."""
+        try:
+            curses.curs_set(shown)
+        except curses.error:
+            pass
+
     def prompt(self, title, question, value="", hidden=False):
         """Ask for one line; return None when it was cancelled."""
+        self.cursor(1)
+
+        try:
+            return self.read_line(title, question, value, hidden)
+        finally:
+            self.cursor(0)
+
+    def read_line(self, title, question, value, hidden):
+        """Let a line be edited until Enter or Esc."""
         place = len(value)
 
         while True:
@@ -322,17 +352,11 @@ class Screen:
 
             try:
                 self.window.move(row + 2, column + 4 + text_width(shown[start:place]))
-                curses.curs_set(1)
             except curses.error:
-                # A tiny window, or a terminal that cannot hide the cursor
+                # The window is too small for it
                 pass
 
             key = self.key(editing=True)
-
-            try:
-                curses.curs_set(0)
-            except curses.error:
-                pass
 
             if key == "esc":
                 return None
@@ -346,6 +370,7 @@ class Screen:
         """Show at once what goes on, in the line under the rows."""
         self.note = text
         self.redraw()
+        self.window.refresh()
 
     def edit_file(self, name, head):
         """Open a file in the editor of the user."""
@@ -427,7 +452,13 @@ class Overview(Screen):
         lines = [line for name, plan in plans.items() for line in view.plan_lines(name, plan)]
         ready = do_it and good == names and any(plan.steps for plan in plans.values()) and not any(plan.errors for plan in plans.values())
 
-        if not self.show("Make these changes?" if ready else "What would change", lines, confirm=ready) or not ready:
+        if not ready:
+            self.show("What would change", lines)
+            return
+
+        answer = self.show("Deploy these changes?", lines, answers="d deploy, s deploy and save on the switch")
+
+        if not answer:
             return
 
         said = []
@@ -437,13 +468,32 @@ class Overview(Screen):
                 continue
 
             try:
-                self.work.apply(name, [step.text for step in plan.steps], lambda text: (said.append((text, view.PLAIN)), self.say(text)))
+                self.work.apply(name, [step.text for step in plan.steps], lambda text: (said.append((text, view.PLAIN)), self.say(text)), answer == "s")
             except (ConfigError, SwitchError) as error:
                 said.append((f"[FAIL] {name}: {error}", view.BAD))
                 break
 
         self.note = ""
         self.show("Done" if said[-1][1] != view.BAD else "Stopped", said)
+
+    def save(self, names):
+        """Save the settings on switches, on a yes."""
+        lines = [(name + ": " + {True: "saved already", False: "not saved, changed: " + ", ".join(differ), None: "not known if it is saved"}[saved], view.PLAIN) for name in names for saved, differ in [self.work.saved(name)]]
+        lines += [("", view.PLAIN), ("What each switch runs now is what it starts with from then on.", view.PLAIN)]
+
+        if not self.show("Save on the switch?", lines, confirm=True):
+            return
+
+        for name in names:
+            self.say(f"saving {name}...")
+
+            # The first that fails stops the rest, with its name
+            try:
+                self.work.save(name)
+            except SwitchError as error:
+                raise SwitchError(f"{name}: {error}") from error
+
+        self.note = f"saved: {', '.join(names)}"
 
     def groups(self, stack):
         """Ask for the groups of a stack and write them on every member."""
@@ -548,9 +598,12 @@ class Overview(Screen):
 
         while True:
             head, rows = view.port_rows(self.work, stack)
+            members = [switch.name for switch in self.work.config.stacks()[stack]]
+            unsaved = [name for name in members if self.work.saved(name)[0] is False]
             waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
-            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u applies" if waiting else "")
-            self.list_page(title, "Enter choose VLANs, Space mark, d description, p show changes, u apply, Esc back", head, rows, chosen, marks)
+            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u deploys" if waiting else "")
+            title += f", NOT SAVED: {', '.join(unsaved)}, s saves" if unsaved else ""
+            self.list_page(title, "Enter choose VLANs, Space mark, d description, p show changes, u deploy, s save, Esc back", head, rows, chosen, marks)
             self.note = ""
             key = self.key()
             place = self.move(key, chosen, len(rows))
@@ -560,7 +613,9 @@ class Overview(Screen):
             elif key in ("esc", "left", "q"):
                 return
             elif key in ("p", "u"):
-                self.guard(self.changes, [switch.name for switch in self.work.config.stacks()[stack]], key == "u")
+                self.guard(self.changes, members, key == "u")
+            elif key == "s":
+                self.guard(self.save, members)
             elif rows[chosen][0] != "port":
                 continue
             elif key == " ":
@@ -701,6 +756,8 @@ class Overview(Screen):
             self.refresh_all(list(self.work.config.switches))
         elif key in ("p", "u") and names:
             self.changes(names, key == "u")
+        elif key == "s" and names:
+            self.save(names)
         elif key == "t" and stack:
             self.show(f"VLANs of {stack}", view.table_lines(self.work, stack))
         elif key == "g" and stack:
@@ -741,7 +798,7 @@ class Overview(Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u apply, t table, g groups, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, t table, g groups, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.key()
             place = self.move(key, self.chosen, len(rows)) if rows else None
