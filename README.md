@@ -571,6 +571,9 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
   somebody else has just changed is refused, not written over theirs. Only one
   at a time talks to a device, the other waits for it.
 - [Tasks](#tasks-in-the-background) go on when the browser is closed, the log (`v`) shows how they went.
+- **The columns** of the tables can be resized: drag the line next to a title, or
+  double-click it to fit the longest text. `↺` at the right brings the default
+  widths back. The browser remembers them, for each table.
 - Who did what is in `~/.local/state/netconfig/web-audit.log`.
 
 ### A stronger login

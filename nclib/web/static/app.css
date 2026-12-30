@@ -355,7 +355,7 @@ ul {
 
 .row {
     display: grid;
-    grid-template-columns: 2.4rem minmax(13rem, 1.7fr) 10.5rem 4.5rem 7rem 8.5rem 3.5rem 3.5rem 4rem 3.2rem minmax(9rem, 2fr);
+    grid-template-columns: var(--cols, 2.4rem minmax(13rem, 1.7fr) 10.5rem 4.5rem 7rem 8.5rem 3.5rem 3.5rem 4rem 3.2rem minmax(9rem, 2fr));
     align-items: stretch;
     border-bottom: 1px solid rgba(36, 64, 79, 0.55);
     font-size: 0.9rem;
@@ -828,7 +828,7 @@ a {
 }
 
 .row {
-    grid-template-columns: 2.4rem minmax(11rem, 1.3fr) minmax(8rem, 1fr) 8.5rem 5rem minmax(6rem, 0.8fr) 3.8rem 4rem 4.2rem minmax(0, 0.8fr) minmax(11rem, 2fr);
+    grid-template-columns: var(--cols, 2.4rem minmax(11rem, 1.3fr) minmax(8rem, 1fr) 8.5rem 5rem minmax(6rem, 0.8fr) 3.8rem 4rem 4.2rem minmax(0, 0.8fr) minmax(11rem, 2fr));
 }
 
 .row:focus-visible {
@@ -879,6 +879,58 @@ a {
 
 .fleet.groups .row {
     grid-template-columns: 0.6rem minmax(9rem, 1fr) 6rem minmax(12rem, 3fr);
+}
+
+/* The edge of a title, to drag: wider than the line that shows */
+.row.head > * {
+    position: relative;
+    overflow: hidden;
+}
+
+.grip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    z-index: 1;
+    width: 0.6rem;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.grip::before {
+    content: "";
+    position: absolute;
+    top: 25%;
+    bottom: 25%;
+    right: 0;
+    border-left: 2px solid var(--seam);
+}
+
+.grip:hover::before,
+.grip:focus-visible::before,
+.grip:active::before {
+    top: 0;
+    bottom: 0;
+    border-left-color: var(--ice);
+}
+
+.resizing,
+.resizing * {
+    cursor: col-resize;
+    user-select: none;
+}
+
+.row.head > .default-widths {
+    position: absolute;
+    top: 50%;
+    right: 0.3rem;
+    padding: 0.3rem 0.5rem;
+    transform: translateY(-50%);
+}
+
+.row.head > .default-widths[hidden] {
+    display: none;
 }
 
 /* A job that goes on: a ring that turns, in the bar */
@@ -1017,15 +1069,15 @@ a {
 }
 
 .fleet.ports .row {
-    grid-template-columns: 2.4rem 5rem 7rem 6rem 10rem 4rem minmax(9rem, 1.2fr) minmax(12rem, 2fr);
+    grid-template-columns: var(--cols, 2.4rem 5rem 7rem 6rem 10rem 4rem minmax(9rem, 1.2fr) minmax(12rem, 2fr));
 }
 
 .fleet.lines .row {
-    grid-template-columns: 1rem minmax(9rem, 1fr) 6rem minmax(14rem, 3fr) minmax(8rem, 1.2fr) 11rem;
+    grid-template-columns: var(--cols, 1rem minmax(9rem, 1fr) 6rem minmax(14rem, 3fr) minmax(8rem, 1.2fr) 11rem);
 }
 
 .fleet.backups .row {
-    grid-template-columns: 0.6rem minmax(11rem, 1.2fr) 4rem minmax(6rem, 1fr) minmax(7rem, 1fr) 6rem 5rem 6rem 18rem;
+    grid-template-columns: var(--cols, 0.6rem minmax(11rem, 1.2fr) 4rem minmax(6rem, 1fr) minmax(7rem, 1fr) 6rem 5rem 6rem 18rem);
 }
 
 .fleet.lines .c {

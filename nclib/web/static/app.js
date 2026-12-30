@@ -1160,6 +1160,219 @@
         return node;
     }
 
+    // --- the widths of columns ------------------------------------------------
+
+    // Kept in this browser, by table: {names, widths}. A table without any
+    // has those of app.css.
+    const WIDTHS = "netconfig-columns";
+    const LEAST = 48;
+    // The last column with a title takes the room that is left
+    const LEAST_LAST = 96;
+
+    function readWidths() {
+        try {
+            return JSON.parse(localStorage.getItem(WIDTHS)) || {};
+        } catch (error) {
+            return {};
+        }
+    }
+
+    const widths = readWidths();
+
+    function keepWidths() {
+        try {
+            localStorage.setItem(WIDTHS, JSON.stringify(widths));
+        } catch (error) {
+            // Without a place to keep them they are good until the next load
+        }
+    }
+
+    const lastTitled = (names) => names.findLastIndex(Boolean);
+
+    // The columns for the style sheet. They get narrower in a small window.
+    // One of them can be as wide as its text, to see how wide that is.
+    function tracks(names, sizes, fit) {
+        const last = lastTitled(names);
+        return sizes.map((size, index) => {
+            if (index === fit) {
+                return "max-content";
+            }
+
+            if (index === last) {
+                return `minmax(${LEAST_LAST}px, 1fr)`;
+            }
+
+            return names[index] ? `minmax(${LEAST}px, ${size}px)` : `${size}px`;
+        }).join(" ");
+    }
+
+    // They are set for the whole page, so a table that is drawn again while
+    // one is dragged has them too
+    function useWidths(key, fit) {
+        const kept = widths[key];
+        const root = document.documentElement;
+
+        if (kept) {
+            root.style.setProperty(`--cols-${key}`, tracks(kept.names, kept.widths, fit));
+        } else {
+            root.style.removeProperty(`--cols-${key}`);
+        }
+
+        for (const one of document.querySelectorAll(`.default-widths[data-key="${key}"]`)) {
+            one.hidden = !kept;
+        }
+    }
+
+    // Make a column wider or narrower. What it gets is taken from those to
+    // the right of it, the last one first, so the table fits the page.
+    function resize(key, names, from, index, want) {
+        const sizes = [...from];
+        const last = lastTitled(names);
+        let more = Math.max(LEAST, Math.round(want)) - sizes[index];
+
+        if (more < 0) {
+            sizes[index] += more;
+            sizes[last] -= more;
+        }
+
+        for (let other = last; other > index && more > 0; other -= 1) {
+            const spare = names[other] ? sizes[other] - (other === last ? LEAST_LAST : LEAST) : 0;
+            const taken = Math.max(0, Math.min(more, spare));
+            sizes[other] -= taken;
+            sizes[index] += taken;
+            more -= taken;
+        }
+
+        widths[key] = { names, widths: sizes };
+        useWidths(key);
+    }
+
+    // As wide as the longest text in it
+    function fitColumn(list, key, names, from, index) {
+        widths[key] = { names, widths: from };
+        useWidths(key, index);
+        let most = 0;
+
+        for (const line of list.querySelectorAll(".row")) {
+            const cells = [...line.children].flatMap((one) => one.classList.contains("cells") ? [...one.children] : [one]);
+
+            // The row of a stack has one cell over all the columns
+            if (cells.length === names.length) {
+                most = Math.max(most, cells[index].getBoundingClientRect().width);
+            }
+        }
+
+        resize(key, names, from, index, Math.ceil(most));
+        keepWidths();
+    }
+
+    // What is at the right edge of the title of a column, to drag it
+    function grip(list, key, names, index) {
+        const node = el("div", "grip");
+        const line = () => node.closest(".row.head");
+        const measure = () => [...line().children].slice(0, names.length).map((one) => Math.round(one.getBoundingClientRect().width));
+        node.tabIndex = 0;
+        node.title = "Drag to change the width, double-click to fit the text";
+        node.setAttribute("role", "separator");
+        node.setAttribute("aria-orientation", "vertical");
+        node.setAttribute("aria-label", `Width of ${names[index]}`);
+
+        const tell = () => node.setAttribute("aria-valuenow", String(measure()[index]));
+        node.addEventListener("focus", tell);
+        node.addEventListener("dblclick", () => fitColumn(list, key, names, measure(), index));
+
+        node.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0) {
+                return;
+            }
+
+            const from = measure();
+            const start = event.clientX;
+            const over = new AbortController();
+            let moved = false;
+
+            // Listened to on the window, as the table can be drawn again
+            // meanwhile
+            const listen = (name, what) => window.addEventListener(name, (other) => {
+                if (other.pointerId === event.pointerId) {
+                    what(other);
+                }
+            }, { signal: over.signal });
+
+            const end = () => {
+                over.abort();
+                document.documentElement.classList.remove("resizing");
+
+                if (moved) {
+                    keepWidths();
+                }
+            };
+
+            document.documentElement.classList.add("resizing");
+            listen("pointermove", (other) => {
+                moved = moved || other.clientX !== start;
+
+                if (moved) {
+                    resize(key, names, from, index, from[index] + other.clientX - start);
+                }
+            });
+            listen("pointerup", end);
+            listen("pointercancel", end);
+        });
+
+        node.addEventListener("keydown", (event) => {
+            const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+
+            if (step) {
+                const from = measure();
+                resize(key, names, from, index, from[index] + step);
+                keepWidths();
+                tell();
+            } else if (event.key === "Enter") {
+                fitColumn(list, key, names, measure(), index);
+                tell();
+            } else {
+                return;
+            }
+
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        return node;
+    }
+
+    // The head of a table with columns that can be resized. The key is what
+    // its widths are kept under.
+    function sizedHead(list, key, columns) {
+        const node = head(columns);
+        const names = columns.map(([text]) => text);
+        const last = lastTitled(names);
+
+        // Kept by a version with other columns
+        if (widths[key] && JSON.stringify(widths[key].names) !== JSON.stringify(names)) {
+            delete widths[key];
+        }
+
+        names.forEach((name, index) => {
+            if (name && index < last) {
+                node.children[index].append(grip(list, key, names, index));
+            }
+        });
+
+        const back = button("↺", () => {
+            delete widths[key];
+            keepWidths();
+            useWidths(key);
+        }, "quiet default-widths", "Default widths of the columns");
+        back.dataset.key = key;
+        back.hidden = !widths[key];
+        back.setAttribute("aria-label", "Default widths of the columns");
+        node.append(back);
+        list.style.setProperty("--cols", `var(--cols-${key})`);
+        useWidths(key);
+        return node;
+    }
+
     function who(name, cls) {
         const node = el("div", "who");
 
@@ -1222,7 +1435,7 @@
         });
 
         draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked]], () => {
-            const rows = [head([[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
+            const rows = [sizedHead($("fleet"), "fleet", [[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
 
             for (const stack of data.stacks) {
                 const members = stack.members.map(find);
@@ -1438,7 +1651,7 @@
 
             const list = el("div", "fleet backups");
             list.setAttribute("role", "table");
-            list.append(head([[""], ["Taken"], ["Ago", "num"], ["Device"], ["Why"], ["Firmware"], ["Size", "num"], ["Encrypted"], [""]]));
+            list.append(sizedHead(list, "backups", [[""], ["Taken"], ["Ago", "num"], ["Device"], ["Why"], ["Firmware"], ["Size", "num"], ["Encrypted"], [""]]));
 
             for (const one of found) {
                 const node = row("backup:" + one.id, `host sev-${one.severity}`, () => compareBackup(one, found));
@@ -1591,7 +1804,8 @@
 
         draw("device", [ports, [...state.ports], members()], () => {
             const fronts = el("div", "fronts");
-            const rows = [head([[""], ["Port"], ["Switch"], ["Link"], ["Set to"], ["PVID", "num"], ["Description"], ["VLANs"]])];
+            const list = el("div", "fleet ports");
+            const rows = [sizedHead(list, "ports", [[""], ["Port"], ["Switch"], ["Link"], ["Set to"], ["PVID", "num"], ["Description"], ["VLANs"]])];
 
             for (const one of members()) {
                 const front = el("section", "front");
@@ -1648,7 +1862,6 @@
                 rows.push(add(node, pickBox(state.ports.has(key), `Pick port ${one.label}`, () => pickPort(key)), add(el("div", "who"), el("span", "name", one.label)), cells));
             }
 
-            const list = el("div", "fleet ports");
             list.id = "ports";
             list.setAttribute("role", "table");
             list.append(...rows);
@@ -1965,7 +2178,7 @@
             const list = el("div", "fleet lines");
             list.id = "lines";
             list.setAttribute("role", "table");
-            list.append(head([[""], ["Name"], ["State"], ["What"], ["Description"], [""]]));
+            list.append(sizedHead(list, `lines-${view.tab}`, [[""], ["Name"], ["State"], ["What"], ["Description"], [""]]));
             const ours = device.rows.filter((one) => one.ours);
 
             for (const one of device.rows) {
