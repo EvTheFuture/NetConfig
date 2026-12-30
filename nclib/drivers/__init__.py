@@ -25,12 +25,17 @@ of the switch when the address has none, a number or a function of the switch.
 
 And these, where it is not like a switch with a web page:
 
+    backup_note        what to tell about the backup that was just made
     USER               the user it is logged in as when there is no user=
+    NO_USER            it has a password only, nobody is asked for a user
     KEYS               login(None) works with a key, a password is only asked
                        for when it raises NeedPassword
     AT_ONCE            deploy(plan, say) makes all steps, then keep() or
                        give_up() is called, instead of apply for each one
     make_plan(...)     instead of plan.make_plan
+
+In the facts of a State "builtin" has the VLANs a switch came with, which keep
+their names, and "max_vid" the highest id it takes.
 
 More drivers can be put in the directory drivers/ next to switches.conf.
 """

@@ -1,0 +1,140 @@
+"""What switches with a web page have in common: the requests to it."""
+
+import http.client
+import http.cookiejar
+import socket
+import ssl
+import urllib.error
+import urllib.request
+
+from .model import SwitchError
+from .routes import ANSWER_S, split_address
+
+TIMEOUT_S = 20
+
+
+class HttpError(SwitchError):
+    """An answer with an HTTP error, and what the switch said in it."""
+
+    def __init__(self, path, code, raw):
+        super().__init__(f"{path}: HTTP {code}")
+        self.code = code
+        self.raw = raw
+
+
+class NoAnswer(SwitchError):
+    """Nothing came back, or nothing that can be read."""
+
+
+def through_tunnel(tunnel, context):
+    """Return the handlers that open every address through a tunnel.
+
+    The requests, and the certificate that is expected, stay those of the
+    address of the switch.
+    """
+    def connect(self):
+        self.sock = socket.create_connection(("127.0.0.1", tunnel.port), self.timeout)
+
+    def connect_tls(self):
+        connect(self)
+        self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
+
+    plain = type("Plain", (http.client.HTTPConnection,), {"connect": connect})
+    tls = type("Tls", (http.client.HTTPSConnection,), {"connect": connect_tls})
+
+    class Http(urllib.request.HTTPHandler):
+        """HTTP through the tunnel."""
+
+        def http_open(self, req):
+            """Open a request."""
+            return self.do_open(plain, req)
+
+    class Https(urllib.request.HTTPSHandler):
+        """HTTPS through the tunnel."""
+
+        def https_open(self, req):
+            """Open a request."""
+            return self.do_open(tls, req)
+
+    return [Http(), Https()]
+
+
+class WebSwitch:
+    """One switch that is asked and changed through its web page."""
+
+    @staticmethod
+    def PORT(switch):
+        """Return the port of the web page."""
+        return 443 if switch.options.get("https") == "yes" else 80
+
+    def __init__(self, switch):
+        self.switch = switch
+        self.user = switch.options.get("user") or "admin"
+        self.https = switch.options.get("https") == "yes"
+        self.base = f"{'https' if self.https else 'http'}://{switch.address}"
+        self.cookies = http.cookiejar.CookieJar()
+        handlers = [urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(self.cookies)]
+
+        context = ssl.create_default_context() if self.https else None
+
+        if self.https:
+            if switch.options.get("insecure") == "yes":
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+
+            if not switch.through:
+                handlers.append(urllib.request.HTTPSHandler(context=context))
+
+        if switch.through:
+            handlers += through_tunnel(switch.through, context)
+
+        self.opener = urllib.request.build_opener(*handlers)
+
+    def probe(self, wait):
+        """Look if a web page answers at all."""
+        if not self.switch.through:
+            try:
+                socket.create_connection(split_address(self.switch.address, self.PORT(self.switch)), wait).close()
+            except OSError as error:
+                raise SwitchError(f"no answer: {error}") from error
+
+        try:
+            self.fetch("/", timeout=wait + ANSWER_S)
+        except HttpError:
+            pass
+        except SwitchError as error:
+            # A certificate that does not hold is an answer too
+            if not isinstance(getattr(error.__cause__, "reason", None), ssl.SSLCertVerificationError):
+                raise
+
+    def headers(self, path, body):
+        """Return the headers of a request."""
+        return {}
+
+    def fetch(self, path, body=None, timeout=TIMEOUT_S, kind=""):
+        """Send one request and return the raw answer.
+
+        BODY is bytes. KIND tells what it is, when that is not as usual.
+        """
+        if self.switch.through:
+            self.switch.through.ensure()
+
+        headers = self.headers(path, body)
+
+        if kind:
+            headers["Content-Type"] = kind
+
+        request = urllib.request.Request(self.base + path, data=body, headers=headers)
+
+        try:
+            with self.opener.open(request, timeout=timeout) as reply:
+                return reply.read()
+        except urllib.error.HTTPError as error:
+            try:
+                raw = error.read()
+            except OSError:
+                raw = b""
+
+            raise HttpError(path, error.code, raw) from error
+        except (OSError, http.client.HTTPException) as error:
+            raise NoAnswer(f"no answer: {getattr(error, 'reason', error)}") from error

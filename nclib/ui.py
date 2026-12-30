@@ -8,7 +8,7 @@ import subprocess
 from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
-from .drivers import user_of
+from .drivers import driver_of, user_of
 from .grid_page import GridPage
 from .known import ALONE, group_entries, jump_entries, location_entries, value_of
 from .lines import ROUTERS, head_of
@@ -738,11 +738,18 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
     def add_switch(self):
         """Ask for a new switch."""
-        kinds = ["TP-Link Omada ES switch", "OpenWrt router or access point, over ssh", "Linux host with nftables, its firewall only, over ssh"]
-        kind = self.choose("Add a switch", kinds)
+        kinds = {
+            "omada-es": "TP-Link Omada ES switch",
+            "netgear-gs": "Netgear GS108Tv2 or GS110TP switch",
+            "openwrt": "OpenWrt router or access point, over ssh",
+            "linux": "Linux host with nftables, its firewall only, over ssh",
+        }
+        chosen = self.choose("Add a switch", list(kinds.values()))
 
-        if kind is None:
+        if chosen is None:
             return
+
+        kind = list(kinds)[chosen]
 
         name = self.prompt("Add a switch", "Its name")
         address = self.prompt("Add a switch", f"The address of {name}") if name else None
@@ -752,8 +759,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if via is None:
             return
 
-        if kind > 0:
-            self.work.config.put_switch(name, address, {"type": ROUTERS[kind - 1], "via": via})
+        if kind in ROUTERS:
+            self.work.config.put_switch(name, address, {"type": kind, "via": via})
 
             # A key of ssh may be enough, else the password is asked for
             self.refresh_all([name])
@@ -762,7 +769,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         stack = self.ask_stack(name)
 
         if stack is not None:
-            self.work.config.put_switch(name, address, {"stack": stack, "via": via})
+            self.work.config.put_switch(name, address, {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": via})
             self.login(name)
 
     def about(self, names):
@@ -893,7 +900,11 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         """Ask for the login of a switch, and try it."""
         # First, so that the user and the password come after each other
         self.work.unlock()
-        user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", user_of(self.work.config.switches[name]))
+        switch = self.work.config.switches[name]
+        user = user_of(switch)
+
+        if not getattr(driver_of(switch), "NO_USER", False):
+            user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", user)
 
         if user and len(user.split()) == 1:
             self.work.new_login(name, user.strip())

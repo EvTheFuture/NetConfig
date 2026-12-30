@@ -5,20 +5,13 @@ Worked out from the web pages of the ES210X-M2 firmware 1.0.1 and 1.0.4.
 
 import base64
 import hashlib
-import http.client
 import json
 import re
 import secrets
-import socket
-import ssl
 import time
-import urllib.error
-import urllib.request
 
 from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
-from ..routes import ANSWER_S, split_address
-
-TIMEOUT_S = 20
+from ..webswitch import HttpError, NoAnswer, WebSwitch
 
 # The web page asks for 8 VLANs at a time
 PAGE_SIZE = 8
@@ -53,58 +46,12 @@ LOGIN_ERRORS = {
 ABOUT = {"MAC address": "sys_mac_addr", "Serial number": "serial_number", "IP address": "sys_ipv4", "Subnet mask": "subnet", "Gateway": "gateway", "DNS server": "dns_server"}
 
 
-class HttpError(SwitchError):
-    """An answer with an HTTP error, and what the switch said in it."""
-
-    def __init__(self, path, code, raw):
-        super().__init__(f"{path}: HTTP {code}")
-        self.code = code
-        self.raw = raw
-
-
-class NoAnswer(SwitchError):
-    """Nothing came back, or nothing that can be read."""
-
-
 def form_file(name, data):
     """Return a file as the form of a web page sends it, and its type."""
     # With the names and the order of a browser, the switch reads it itself
     boundary = "----WebKitFormBoundary" + secrets.token_hex(8)
     head = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
     return head.encode("ascii") + data + f"\r\n--{boundary}--\r\n".encode("ascii"), f"multipart/form-data; boundary={boundary}"
-
-
-def through_tunnel(tunnel, context):
-    """Return the handlers that open every address through a tunnel.
-
-    The requests, and the certificate that is expected, stay those of the
-    address of the switch.
-    """
-    def connect(self):
-        self.sock = socket.create_connection(("127.0.0.1", tunnel.port), self.timeout)
-
-    def connect_tls(self):
-        connect(self)
-        self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
-
-    plain = type("Plain", (http.client.HTTPConnection,), {"connect": connect})
-    tls = type("Tls", (http.client.HTTPSConnection,), {"connect": connect_tls})
-
-    class Http(urllib.request.HTTPHandler):
-        """HTTP through the tunnel."""
-
-        def http_open(self, req):
-            """Open a request."""
-            return self.do_open(plain, req)
-
-    class Https(urllib.request.HTTPSHandler):
-        """HTTPS through the tunnel."""
-
-        def https_open(self, req):
-            """Open a request."""
-            return self.do_open(tls, req)
-
-    return [Http(), Https()]
 
 
 def rsa_encrypt(text, modulus_hex, exponent_hex):
@@ -123,7 +70,7 @@ def rsa_encrypt(text, modulus_hex, exponent_hex):
     return base64.b64encode(cipher.to_bytes(size, "big")).decode("ascii")
 
 
-class OmadaEs:
+class OmadaEs(WebSwitch):
     """One switch and its login session."""
 
     TYPE = "omada-es"
@@ -133,35 +80,11 @@ class OmadaEs:
     restart_s = 240
     look_s = 3
 
-    @staticmethod
-    def PORT(switch):
-        """Return the port of the web page."""
-        return 443 if switch.options.get("https") == "yes" else 80
-
     def __init__(self, switch):
-        self.switch = switch
-        self.user = switch.options.get("user") or "admin"
-        self.https = switch.options.get("https") == "yes"
-        self.base = f"{'https' if self.https else 'http'}://{switch.address}"
+        super().__init__(switch)
         self.token = ""
         self.lag_ids = []
         self.free_ports = []
-        handlers = [urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor()]
-
-        context = ssl.create_default_context() if self.https else None
-
-        if self.https:
-            if switch.options.get("insecure") == "yes":
-                context.check_hostname = False
-                context.verify_mode = ssl.CERT_NONE
-
-            if not switch.through:
-                handlers.append(urllib.request.HTTPSHandler(context=context))
-
-        if switch.through:
-            handlers += through_tunnel(switch.through, context)
-
-        self.opener = urllib.request.build_opener(*handlers)
 
     @staticmethod
     def check_name(name):
@@ -171,34 +94,10 @@ class OmadaEs:
 
         return f"the name {name!r} does not fit: at most 10 letters, digits and _"
 
-    def probe(self, wait):
-        """Look if a web page answers at all."""
-        if not self.switch.through:
-            try:
-                socket.create_connection(split_address(self.switch.address, self.PORT(self.switch)), wait).close()
-            except OSError as error:
-                raise SwitchError(f"no answer: {error}") from error
-
-        try:
-            self.fetch("/", timeout=wait + ANSWER_S)
-        except HttpError:
-            pass
-        except SwitchError as error:
-            # A certificate that does not hold is an answer too
-            if not isinstance(getattr(error.__cause__, "reason", None), ssl.SSLCertVerificationError):
-                raise
-
-    def fetch(self, path, body=None, timeout=TIMEOUT_S, kind="application/json;charset=utf-8"):
-        """Send one request and return the raw answer.
-
-        A BODY of bytes is sent as it is, KIND tells what it is.
-        """
-        if self.switch.through:
-            self.switch.through.ensure()
-
-        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+    def headers(self, path, body):
+        """Return the headers of a request, like those of the web page."""
         headers = {
-            "Content-Type": kind,
+            "Content-Type": "application/json;charset=utf-8",
             "Cache-Control": "no-cache",
             "X-Requested-With": "XMLHttpRequest",
             "SourceType": "switch_web",
@@ -207,27 +106,15 @@ class OmadaEs:
         if self.token:
             headers["Authorization"] = self.token
 
-        request = urllib.request.Request(self.base + path, data=data, headers=headers)
-
-        try:
-            with self.opener.open(request, timeout=timeout) as reply:
-                return reply.read()
-        except urllib.error.HTTPError as error:
-            try:
-                raw = error.read()
-            except OSError:
-                raw = b""
-
-            raise HttpError(path, error.code, raw) from error
-        except (OSError, http.client.HTTPException) as error:
-            raise NoAnswer(f"no answer: {getattr(error, 'reason', error)}") from error
+        return headers
 
     def call(self, path, body=None, **how):
         """Send one request and return the result of its JSON answer."""
         refused = None
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode("utf-8")
 
         try:
-            raw = self.fetch(path, body, **how)
+            raw = self.fetch(path, data, **how)
         except HttpError as error:
             # The reason can be in it, the web page looks there too
             refused = error

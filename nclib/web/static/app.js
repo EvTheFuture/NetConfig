@@ -2151,7 +2151,7 @@
         }
 
         const kind = el("select");
-        const words = { "omada-es": "TP-Link Omada ES switch", openwrt: "OpenWrt router or access point, over ssh", linux: "Linux host with nftables, its firewall only, over ssh" };
+        const words = { "omada-es": "TP-Link Omada ES switch", "netgear-gs": "Netgear GS108Tv2 or GS110TP switch", openwrt: "OpenWrt router or access point, over ssh", linux: "Linux host with nftables, its firewall only, over ssh" };
 
         for (const one of state.data.kinds) {
             const option = el("option", "", words[one] || one);

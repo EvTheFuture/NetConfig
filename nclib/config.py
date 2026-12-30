@@ -24,8 +24,9 @@ SWITCHES_HEAD = """\
 # OPTIONS: groups=A,B    the VLAN groups this switch gets
 #          stack=S/N     member N of the virtual stack S: the members are shown
 #                        as one switch and share their groups
-#          type=TYPE     the kind: omada-es (when there is none), openwrt, or
-#                        linux for the firewall of a host with nftables
+#          type=TYPE     the kind: omada-es (when there is none),
+#                        netgear-gs, openwrt, or linux for the firewall of a
+#                        host with nftables
 #          user=NAME     the user to log in as (admin; root on openwrt and linux)
 #          fw=A,B        openwrt, linux: the groups of rules of firewall.conf it
 #                        gets, after its own

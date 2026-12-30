@@ -120,6 +120,9 @@ def make_plan(switch, config, state, max_vlans):
     group_vlans = config.vlans_of(switch)
     managed = {}
 
+    # VLANs the switch came with: it keeps them, and their names
+    builtin = state.facts.get("builtin", ())
+
     if not state.vlan_enabled:
         plan.errors.append("802.1Q VLAN is off on the switch: turn it on there first, that drops its port based VLANs")
         return plan
@@ -143,7 +146,7 @@ def make_plan(switch, config, state, max_vlans):
     for vid in wanted:
         now = state.vlans.get(vid)
         name = group_vlans[vid].name if vid in group_vlans else ""
-        name = name or (now.name if now else "")
+        name = now.name if now and (not name or vid in builtin) else name
         old = dict(now.ports) if now else {}
         new = {port: mark for port, mark in old.items() if port not in managed}
 
@@ -182,7 +185,11 @@ def make_plan(switch, config, state, max_vlans):
             pvids.append(Step("pvid", f"port {number}: PVID {state.pvids.get(number)} to {port.vid}", port.vid, port=number))
 
     plan.steps = first + pvids + last
-    extra = sorted(set(state.vlans) - set(wanted))
+    extra = sorted(vid for vid, vlan in state.vlans.items() if vid not in wanted and (vid not in builtin or vlan.ports))
+    highest = state.facts.get("max_vid", 4094)
+
+    if wanted[-1] > highest:
+        plan.errors.append(f"VLAN {number_list([vid for vid in wanted if vid > highest])}: the switch takes ids up to {highest}")
 
     if extra:
         plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the switch and stays as it is")

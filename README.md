@@ -11,6 +11,7 @@ plugins:
 | | |
 |---|---|
 | `type=omada-es` | TP-Link Omada ES switches, written for the ES210X-M2 with firmware 1.0.1 and 1.0.4: VLANs and ports |
+| `type=netgear-gs` | [Netgear GS108Tv2 and GS110TP](#netgear-gs108tv2), firmware 5.4: VLANs and ports |
 | `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, [the firewall](#the-firewall) |
 | `type=linux` | [a Linux host with nftables](#linux-hosts), its firewall only |
 
@@ -425,6 +426,29 @@ would deploy it again.
 An Omada switch probably puts in its file what it has **saved**, not what it
 runs. What was not saved is named with the backup, as far as it is known.
 
+## Netgear GS108Tv2
+
+In `switches.conf` it has `type=netgear-gs`. Groups, stacks, the grid, deploying
+and saving are as for the other switches.
+
+- It has no user, only a password. The password goes over the network as it is,
+  like from a browser: use a [jump host](#the-way-to-a-device) where others can
+  listen.
+- It takes 64 VLANs, with ids up to 4093.
+- VLAN 1, 2 and 3 are there from the factory (Default, Voice VLAN, Auto-Video)
+  and keep their names, whatever the group calls them. A space in a name is shown
+  as `_`.
+- A backup is the text file of its web page. When it gives none, the backup has
+  only what netconfig reads: VLANs, PVIDs and port settings. That is told.
+  netconfig cannot restore it: export it, and use the web page of the switch.
+- Ingress filtering is off on a new one: a port then takes in tagged frames of
+  VLANs it is not in. netconfig leaves that as it is, it is under Port PVID
+  Configuration on the web page of the switch.
+
+The v3 of the GS108T and the GS108E are other switches, and do not work with it.
+What the forms of its pages want was found out by
+[Netquor/netgear](https://github.com/Netquor/netgear).
+
 ## The web page
 
 The same as the text UI, in a browser: the overview, ports, VLANs and groups,
@@ -605,7 +629,7 @@ where that is still to do, also after a change on the web page of the switch:
 | `NO` | it runs something else; the notes say what is different |
 | `?` | it was never saved from here, so it is not known |
 
-An Omada switch does not tell this itself: netconfig compares. A change that was
+Omada and Netgear switches do not tell this themselves: netconfig compares. A change that was
 made and saved on the web page shows `NO` too, until `s` here. Compared are
 VLANs, PVIDs, the management VLAN, LAGs, port settings, IGMP snooping,
 mirroring, loop prevention and the description of the device, each time the
@@ -627,7 +651,12 @@ switch is asked. The address, QoS and the other settings are not.
 - On OpenWrt: fixed addresses for clients, preshared keys of WireGuard (one
   that is there stays), WiFi with a RADIUS server or as a client, PPPoE, the
   VLANs of swconfig. All of that is left alone.
-- Tried on real switches: reading. Changing has run against a stand-in only.
+- Tried on real switches: reading, of Omada. Changing has run against a stand-in
+  only.
+- The Netgear driver has not been used on a real switch, not even for reading. It
+  was written after pages of a real GS108Tv2 with firmware 5.4.2.30. Not known
+  from there, so least sure: another name for a VLAN, the ports of a LAG, and the
+  file for a backup.
 - A restore has not been tried on any real device. For Omada switches it was
   worked out from the web pages of the firmware and has run against a stand-in;
   for OpenWrt it has also run with the programs of a 25.12 image, without a
@@ -648,6 +677,7 @@ python3 tests/test_all.py
 python3 tests/test_backups.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
+python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py

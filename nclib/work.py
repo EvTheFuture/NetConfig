@@ -283,7 +283,8 @@ class Work:
 
         if saved is None and login not in self.passwords:
             hint = "" if self.logins.usable else " (install py3-cryptography to save it)"
-            typed = self.ask(f"Login of {name}", f"{name}: password for the user {user}{hint}")
+            whose = "" if getattr(driver, "NO_USER", False) else f" for the user {user}"
+            typed = self.ask(f"Login of {name}", f"{name}: password{whose}{hint}")
 
             if not typed:
                 raise Cancelled()
@@ -783,6 +784,9 @@ class Work:
 
         say(f"{name}: backup in {made.path}" + ("" if made.encrypted else ", NOT encrypted: there is no master password"))
 
+        if getattr(driver, "backup_note", ""):
+            say(f"{name}: {driver.backup_note}")
+
         try:
             gone = self.backups.prune(name, (made.id, *spare))
         except ConfigError as error:
@@ -1093,11 +1097,14 @@ class Work:
         vlans = []
 
         for vid, vlan in sorted(state.vlans.items()):
-            if vid == 1:
+            builtin = vid in state.facts.get("builtin", ())
+
+            # Every switch has the first one, some come with others too
+            if vid == 1 or builtin and not vlan.ports:
                 continue
 
             # An OpenWrt device has no names for VLANs
-            if vid in known and known[vid].name != vlan.name and not state.uci:
+            if vid in known and known[vid].name != vlan.name and not state.uci and not builtin:
                 raise ConfigError(f"VLAN {vid} is {known[vid].name or '-'} in the group {group} and {vlan.name or '-'} on {name}: make them the same first")
 
             if vid not in known:
