@@ -12,6 +12,7 @@ import ipaddress
 import re
 
 from .model import ConfigError
+from .times import read_item
 
 WORD = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 WORD_RE = re.compile(rf"^{WORD}$")
@@ -28,6 +29,7 @@ BANDS = ("2g", "5g", "6g")
 POLICIES = ("accept", "reject", "drop")
 NATS = ("masquerade", "snat", "keep")
 YES = ("yes",)
+ICMPS = ("icmp", "icmpv6", "ipv6-icmp")
 
 # The kinds of devices that the lines are for
 ROUTERS = ("openwrt", "linux")
@@ -35,6 +37,9 @@ ROUTERS = ("openwrt", "linux")
 # The kinds of lines that make a firewall, and those that have an order
 FIREWALL = ("zone", "forward", "rule", "redirect", "nat", "mark")
 ORDERED = ("rule", "nat", "mark")
+
+# The kinds of names, and the fields of the firewall that have them as @NAME
+NAMES = {"address": ("src", "dst", "host"), "service": ("service",), "time": ("time",)}
 
 # What a device does with a rule that is for all of its zones, or for itself
 ANY = "any"
@@ -103,6 +108,53 @@ def is_places(text):
         return "networks like 10.0.30.0/24, or names like @admins, with commas between them"
 
     return ""
+
+
+def is_members(check):
+    """Return a check for what a name stands for: other names, or what CHECK is for."""
+
+    def members(text):
+        """Return what is wrong with it, or an empty text."""
+        parts = split_list(text)
+        plain = [part for part in parts if not part.startswith("@")]
+
+        if any(not WORD_RE.match(part[1:]) for part in parts if part.startswith("@")):
+            return "a name is like @admins"
+
+        return check(",".join(plain)) if plain or not parts else ""
+
+    return members
+
+
+def is_services(text):
+    """The same for services: a protocol, and a port or a type of ICMP."""
+    for part in split_list(text) or [""]:
+        proto, slash, what = part.partition("/")
+        good = re.fullmatch(r"[a-z0-9-]+", proto) and proto not in ("any", "all", "tcpudp") and not proto.isdigit()
+
+        if good and slash:
+            good = not is_ports(what) and "!" not in what if proto in ("tcp", "udp") else proto in ICMPS and not is_icmp(what)
+
+        if not good:
+            return "services like tcp/443, udp/8000-8010, icmp/echo-request or esp, with commas between them"
+
+    return ""
+
+
+def is_times(text):
+    """The same for times of the week."""
+    try:
+        for part in split_list(text) or [""]:
+            read_item(part.removeprefix("!"))
+    except ValueError:
+        return "times like mon-fri/08:00-17:00, sat or 22:00-06:00, with commas between them"
+
+    return ""
+
+
+def is_time_use(text):
+    """The same where a ! before a time or a name takes it away."""
+    return is_members(is_times)(",".join(part.removeprefix("!") for part in split_list(text)))
 
 
 def is_place(text):
@@ -351,12 +403,15 @@ KINDS = {
         Field("to", "To zone", "router for the device itself, any for every zone", is_words, needed=True),
         Field("proto", "Protocol", "empty for tcp,udp; any for all of them", is_protocols),
         Field("port", "Port", "like 443 or 80,443,8000-8010", is_ports),
+        Field("service", "Services", "instead of protocol and port: names like @web, or tcp/443,udp/443", is_members(is_services)),
         Field("src", "From address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("sport", "From port", "mostly empty", is_ports),
         Field("icmp", "ICMP types", "like echo-request", is_icmp),
         Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff; ! before it for all others", is_mark_match),
         Field("family", "IP version", "empty for both", choices=("ipv4", "ipv6")),
+        Field("time", "Time", "only then: a name like @worktime, or mon-fri/08:00-17:00; ! before it for all other times. Empty for always", is_time_use),
+        Field("cut", "Cut off", "only on a Linux host: connections that are open end too when the time is over. Else it is only for new ones", choices=YES),
         Field("limit", "Limit", "like 1000/sec", is_limit),
         Field("log", "Write to the log", "yes, or the words that stand before each packet there", is_label),
         Field("name", "Name there", "when it is not NAME", is_label),
@@ -366,12 +421,14 @@ KINDS = {
         Field("from", "From zone", "mostly wan; on a Linux host router is for what it asks itself", is_word, needed=True),
         Field("proto", "Protocol", "empty for tcp,udp", is_protocols),
         Field("port", "Port", "outside, like 443 or 8000-8010", is_ports),
+        Field("service", "Services", "instead of protocol and port: names like @web, or tcp/443,udp/443", is_members(is_services)),
         Field("to", "To zone", "where the host is", is_word),
         Field("host", "Host", "its address inside, or its @name", is_place, needed=True),
         Field("toport", "Port there", "empty for the same", is_ports),
         Field("src", "From address", "only this host or network outside, or a @name", is_places),
         Field("dst", "To address", "only for this address of the router", is_places),
         Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff", is_mark_match),
+        Field("time", "Time", "only then: a name like @worktime, or mon-fri/08:00-17:00; ! before it for all other times. Empty for always", is_time_use),
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
@@ -383,6 +440,7 @@ KINDS = {
         Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("proto", "Protocol", "empty for all of them", is_protocols),
         Field("port", "Port", "that they go to", is_ports),
+        Field("service", "Services", "instead of protocol and port: names like @web, or tcp/443,udp/443", is_members(is_services)),
         Field("toport", "New port", "for snat: the port they come from then, mostly empty", is_ports),
         Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff", is_mark_match),
         Field("family", "IP version", "empty for IPv4, or that of the addresses", choices=("ipv4", "ipv6")),
@@ -395,6 +453,7 @@ KINDS = {
         Field("to", "To zone", "empty: before the way is chosen, so that a route can depend on it. With a zone it is after that", is_words),
         Field("proto", "Protocol", "empty for all of them", is_protocols),
         Field("port", "Port", "like 443 or 80,443,8000-8010", is_ports),
+        Field("service", "Services", "instead of protocol and port: names like @web, or tcp/443,udp/443", is_members(is_services)),
         Field("src", "From address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("sport", "From port", "mostly empty", is_ports),
@@ -402,11 +461,18 @@ KINDS = {
         Field("user", "Of the user", "only on a Linux host, from router: what programs of this user send", is_user),
         Field("cgroup", "Of the cgroup", "only on a Linux host, from router: what programs in this cgroup send", is_cgroup),
         Field("family", "IP version", "empty for both", choices=("ipv4", "ipv6")),
+        Field("time", "Time", "only then: a name like @worktime, or mon-fri/08:00-17:00; ! before it for all other times. Empty for always", is_time_use),
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
     "address": Kind("Addresses", "name for addresses", "addresses.conf", "NAME", [
-        Field("is", "Addresses", "hosts and networks, with commas", is_nets, needed=True),
+        Field("is", "Addresses", "hosts, networks and other names like @servers, with commas", is_members(is_nets), needed=True),
+    ]),
+    "service": Kind("Services", "name for services", "services.conf", "NAME", [
+        Field("is", "Services", "like tcp/80,tcp/443,udp/443, icmp/echo-request, esp, and other names like @web", is_members(is_services), needed=True),
+    ]),
+    "time": Kind("Times", "name for times", "times.conf", "NAME", [
+        Field("is", "Times", "like mon-fri/08:00-17:00, sat, 22:00-06:00, and other names like @holidays; the clock is that of the device", is_members(is_times), needed=True),
     ]),
 }
 
@@ -415,13 +481,18 @@ INTRO = {
     "wifi.conf": "The WiFi networks, and the radios of the access points. Passwords are not here,\n# they are kept encrypted.",
     "wireguard.conf": "The members of WireGuard tunnels: devices of switches.conf, and others by their\n# public key. The devices of a tunnel are peers of each other.",
     "addresses.conf": "Names for hosts and networks: @NAME in src=, dst= and host= of firewall.conf.\n# The name of a device of switches.conf is one too.",
+    "services.conf": "Names for services: @NAME in service= of firewall.conf.",
+    "times.conf": "Names for times: @NAME in time= of firewall.conf. A time over midnight, like\n# fri/22:00-06:00, belongs to the day it begins on.",
     "firewall.conf": "The firewalls. The first rule that fits decides, from the top to the bottom.\n# Of the marks all that fit are set, the last one stays.\n#\n# Lines under a heading [GROUP] have no DEVICE/ in front, like rule/ssh. Every\n# device with fw=GROUP in switches.conf gets them, after its own lines. Its own\n# line with the same name takes the place of that of the group.",
 }
 
 
+NAME_FILES = {KINDS[kind].file: kind for kind in NAMES}
+
+
 def head_of(file):
     """Return the comment that a new file starts with."""
-    text = f"# {INTRO[file]}\n" + ("" if file == "addresses.conf" else "# What is on a device and not here is left alone.\n") + "#\n"
+    text = f"# {INTRO[file]}\n" + ("" if file in NAME_FILES else "# What is on a device and not here is left alone.\n") + "#\n"
 
     for kind in KINDS.values():
         if kind.file == file:
@@ -431,7 +502,7 @@ def head_of(file):
                 values = " (" + ", ".join(field.choices) + ")" if field.choices else ""
                 text += f"#     {field.key + '=':<11} {field.label}{': ' if field.help else ''}{field.help}{values}\n"
 
-            text += "#\n" if kind.name == "NAME" and file == "addresses.conf" else "#     remove=yes  it goes from the device, also when netconfig did not make it\n#\n"
+            text += "#\n" if file in NAME_FILES else "#     remove=yes  it goes from the device, also when netconfig did not make it\n#\n"
 
     return text
 
@@ -463,7 +534,7 @@ class Line:
     @property
     def device(self):
         """The device it is for, empty for a WiFi network or a group."""
-        return {"ssid": "", "address": "", "tunnel": self.parts[-1]}.get(self.kind, "" if self.group else self.parts[0])
+        return {"ssid": "", **dict.fromkeys(NAMES, ""), "tunnel": self.parts[-1]}.get(self.kind, "" if self.group else self.parts[0])
 
     @property
     def group(self):
@@ -521,8 +592,8 @@ def kind_of(file, key):
     if not all(WORD_RE.match(part) for part in [first] + parts[1:]):
         return None
 
-    if file == "addresses.conf" and len(parts) == 1:
-        return "address"
+    if file in NAME_FILES and len(parts) == 1:
+        return NAME_FILES[file]
 
     if file == "networks.conf" and len(parts) == 2:
         return "network"
@@ -612,7 +683,7 @@ def check_line(line, where):
     if line.kind == "tunnel" and is_section(line["interface"] or line.parts[0]):
         raise ConfigError(f"{where}: the tunnel {line.parts[0]!r}: {is_section(line.parts[0])}, or use interface=")
 
-    if line.kind == "address" and (line.removed or "!" in line["is"]):
+    if line.kind in NAMES and (line.removed or "!" in line["is"]):
         raise ConfigError(f"{where}: " + ("remove= is for what is on a device" if line.removed else "a ! stands before the @name, where it is used"))
 
     if line.removed:
@@ -660,7 +731,13 @@ def check_firewall(line, where):
     if line.kind == "nat" and line["to"] in (ANY, ROUTER) or line["to"] == ROUTER and line.kind == "redirect":
         raise ConfigError(f"{where}: to= is a zone")
 
-    if line["port"] or line["sport"] or line["toport"]:
+    if line["service"] and any(line[key] for key in ("proto", "port", "icmp", "sport")):
+        raise ConfigError(f"{where}: service= has the protocol and the port, so proto=, port=, sport= and icmp= go without it")
+
+    if line["cut"] and not line["time"]:
+        raise ConfigError(f"{where}: cut= goes with time=")
+
+    if not line["service"] and (line["port"] or line["sport"] or line["toport"]):
         # Rules and port forwards without a protocol are for tcp and udp
         if set(line.list("proto")) - {"tcp", "udp"} or (line.kind in ("nat", "mark") and not line["proto"]):
             raise ConfigError(f"{where}: only tcp and udp have ports" + ("" if line["proto"] else ", so proto=tcp or proto=tcp,udp is needed"))

@@ -8,9 +8,10 @@ names of all of them.
 import ipaddress
 import re
 
-from .firewall import fit, port_range, protocols_of
+from .firewall import fit, hook, parts, port_range, protocols_of
 from .lines import ANY, ROUTER, mark_of
 from .model import ConfigError
+from .times import DAY, clock, pieces, rest
 
 TABLE = "inet netconfig"
 
@@ -33,6 +34,8 @@ ICMP = {
 
 # Without these IPv6 does not work: neighbours, routers, and who listens
 NEEDED_ICMP6 = "130-136, 143"
+
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 UNITS = {"s": "second", "m": "minute", "h": "hour", "d": "day"}
 
@@ -172,6 +175,27 @@ def mark_set(text):
     return f"meta mark set meta mark & {left:#x} | {mark:#x}" if left else f"meta mark set {mark:#x}"
 
 
+def time_words(spans, shift):
+    """Return the conditions for a time, each of its pieces has its own.
+
+    The hours are those of the time zone that nft runs in: it turns them into
+    UTC when it loads them. The days are those of the kernel, which may begin
+    SHIFT minutes after midnight.
+    """
+    found = []
+
+    for days, start, end in pieces(spans, shift):
+        words = [f"meta day {one_of([quoted(WEEKDAYS[day]) for day in days])}"] if days else []
+
+        # The last second still counts for nft
+        if (start, end) != (0, DAY):
+            words.append(f'meta hour "{clock(start)}:00"-"{clock((end - 1) % DAY)}:59"')
+
+        found.append(" ".join(words))
+
+    return found
+
+
 def protocol_words(line, version):
     """Return the conditions for the protocols of one IP version, or both."""
     protos = protocols_of(line)
@@ -229,9 +253,13 @@ def icmp_words(line, place, word):
 class Table:
     """The table for one host."""
 
-    def __init__(self, config, lines):
-        """LINES has the lines of the host by kind, without those to remove."""
+    def __init__(self, config, lines, shift=0):
+        """LINES has the lines of the host by kind, without those to remove.
+
+        SHIFT is how many minutes after midnight the days of its kernel begin.
+        """
         self.config = config
+        self.shift = shift
         self.lines = lines
         self.zones = Zones(lines["zone"])
         self.chains = {name: [] for name in HOOKS}
@@ -247,22 +275,28 @@ class Table:
         """Return the zones that names stand for."""
         return self.zones.names if names == [ANY] else [name for name in names if name != ROUTER]
 
-    def conditions(self, line, family=0):
-        """Return what a packet has to be for a line, in one or more ways."""
-        found = fit(self.config, line)
-        versions = [found.family or family] if found.family or family else [4, 6] if found.src or found.dst else [0]
+    def conditions(self, line, family=0, spans=None):
+        """Return what a packet has to be for a line, in one or more ways.
+
+        SPANS is another time than that of the line.
+        """
         words = []
 
-        for version in versions:
-            where = [addresses("saddr", found.src, version), addresses("daddr", found.dst, version)] if version else []
+        for part in parts(self.config, line):
+            found = fit(self.config, part)
+            versions = [found.family or family] if found.family or family else [4, 6] if found.src or found.dst else [0]
 
-            # Without an address the version has to be said
-            if version and not any(where):
-                where = [f"meta nfproto ipv{version}"]
+            for version in versions:
+                where = [addresses("saddr", found.src, version), addresses("daddr", found.dst, version)] if version else []
 
-            words += [" ".join(filter(None, [*where, proto, mark_match(line["mark"])])) for proto in protocol_words(line, version)]
+                # Without an address the version has to be said
+                if version and not any(where):
+                    where = [f"meta nfproto ipv{version}"]
 
-        return found, words
+                words += [" ".join(filter(None, [*where, proto, mark_match(line["mark"])])) for proto in protocol_words(part, version)]
+
+        times = time_words(self.config.times(line) if spans is None else spans, self.shift)
+        return found, [" ".join(filter(None, [word, when])) for word in words for when in times]
 
     @staticmethod
     def comment(line):
@@ -313,40 +347,70 @@ class Table:
         for name in self.zones.names:
             self.zone_chains(name)
 
-            for hook, way in (("input", "iifname"), ("forward", "iifname"), ("output", "oifname")):
-                self.chains[hook] += [f"{way} jump {hook}_{name}".strip() for way in self.zones.match(way, [name])]
+            for chain, way in (("input", "iifname"), ("forward", "iifname"), ("output", "oifname")):
+                self.chains[chain] += [f"{way} jump {chain}_{name}".strip() for way in self.zones.match(way, [name])]
+
+        for line in self.lines["rule"]:
+            if line["cut"] and not line["off"]:
+                self.cut(line)
+
+    def cut(self, line):
+        """Let open connections of a rule be looked at anew out of its time.
+
+        What does that is before the rule that accepts all that is open. For
+        them it is as if they were new: the first rule that fits decides.
+        """
+        chain = hook(line)
+        accepts = "ct state established,related counter accept"
+        again = f"again_{chain}"
+        rules = self.chains[chain]
+        place = rules.index(accepts)
+
+        if again not in self.chains:
+            self.chains[again] = rules[place + 1:]
+
+        spans = self.config.times(line)
+        words = self.conditions(line, spans=rest(spans) if line["do"] == "accept" else spans)[1]
+        own, far = ("to", "from") if chain == "output" else ("from", "to")
+        ways = self.zones.match("oifname" if chain == "output" else "iifname", self.some(line.list(own)))
+
+        if chain == "forward" and line[far] != ANY:
+            ways = [f"{way} {out}".strip() for way in ways for out in self.zones.match("oifname", self.some(line.list(far)))]
+
+        # Only what the one who opened it sends: without that it ends
+        rules[place:place] = [" ".join(filter(None, [way, "ct state established ct direction original", word, "counter goto", again, self.comment(line)])) for way in ways for word in words]
 
     def zone_chains(self, name):
         """The rules for one zone, those for all zones are in every one."""
         zone = self.zones.lines[name]
 
-        for hook in ("input", "forward", "output"):
-            self.chains[f"{hook}_{name}"] = []
+        for chain in ("input", "forward", "output"):
+            self.chains[f"{chain}_{name}"] = []
 
         for line in self.lines["rule"]:
             if line["off"]:
                 continue
 
             out = line["from"] == ROUTER
-            hook = "output" if out else "input" if line["to"] == ROUTER else "forward"
+            chain = hook(line)
             own, far = (line.list("to"), []) if out else (line.list("from"), line.list("to"))
 
             if name not in self.some(own):
                 continue
 
             # To any zone is wherever it goes, also where no zone is
-            ways = self.zones.match("oifname", self.some(far)) if hook == "forward" and far != [ANY] else [""]
+            ways = self.zones.match("oifname", self.some(far)) if chain == "forward" and far != [ANY] else [""]
             limit = f"limit rate {self.limit(line['limit'])}" if line["limit"] else ""
             log = f"log prefix {quoted(self.log_words(line))}" if line["log"] else ""
-            self.action(f"{hook}_{name}", line["do"], ways, line, self.conditions(line)[1], log, limit)
+            self.action(f"{chain}_{name}", line["do"], ways, line, self.conditions(line)[1], log, limit)
 
         for line in self.lines["forward"]:
             if line["from"] == name:
                 self.action(f"forward_{name}", "accept", self.zones.match("oifname", [line["to"]]), line)
 
         if any(name in self.some(line.list("from")) and not line["off"] for line in self.lines["redirect"]):
-            for hook in ("input", "forward"):
-                self.chains[f"{hook}_{name}"].append("ct status dnat counter accept")
+            for chain in ("input", "forward"):
+                self.chains[f"{chain}_{name}"].append("ct status dnat counter accept")
 
         # Between two interfaces of a zone its policy holds. To another zone
         # nothing goes that no line lets through

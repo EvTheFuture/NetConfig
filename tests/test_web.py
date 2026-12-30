@@ -492,6 +492,16 @@ class Routers(Web, unittest.TestCase):
         self.assertEqual([(one["label"], one["mark"]) for one in rows], [("ssh [servers]", "waits")])
         self.assertEqual(self.good("/api/lines?name=vm&kind=address")["rows"][0]["mark"], "used")
 
+        # Names for services and times
+        self.good("/api/line", {"kind": "service", "name": "vm", "short": "web", "options": {"is": "tcp/80,tcp/443"}})
+        self.good("/api/line", {"kind": "time", "name": "vm", "short": "work", "options": {"is": "mon-fri/08:00-17:00"}})
+        form = self.good("/api/form?name=vm&kind=rule")
+        known = {field["key"]: [one["value"] for one in field["known"]] for field in form["fields"]}
+        self.assertEqual((known["service"][0], known["time"][0]), ("@web", "@work"))
+        self.good("/api/line", {"kind": "rule", "name": "vm", "short": "web", "options": {"do": "accept", "from": "lan", "to": "router", "service": "@web", "time": "@work", "cut": "yes"}})
+        self.assertEqual(self.good("/api/lines?name=vm&kind=time")["rows"][0]["mark"], "used")
+        self.bad(409, "no @work", "/api/remove", {"kind": "time", "key": "work"})
+
     def test_wifi_and_a_phone(self):
         self.job("/api/refresh", {"names": ["gw"]})
         body = {"kind": "ssid", "name": "gw", "short": "guest", "options": {"ssid": "Our guests", "vlan": "30", "security": "wpa2", "on": "gw"}}

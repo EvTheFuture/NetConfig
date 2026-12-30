@@ -17,9 +17,12 @@ from fake_linux import FakeLinux  # noqa: E402
 
 from nclib import uci  # noqa: E402
 from nclib.drivers.linux import Linux  # noqa: E402
+from nclib.drivers.openwrt import OpenWrt  # noqa: E402
+from nclib.firewall import clock_facts  # noqa: E402
 from nclib.lines import Line, read_line  # noqa: E402
 from nclib.model import ConfigError, SwitchError  # noqa: E402
 from nclib.nft import chains_that_drop  # noqa: E402
+from nclib.times import DAY, WEEK, pieces, read_item, rest, text_of, week_of  # noqa: E402
 
 
 class Common(test_openwrt.Case):
@@ -116,6 +119,87 @@ rule/ping   do=accept from=any to=router proto=icmp icmp=echo-request
         ):
             with self.subTest(text), self.assertRaisesRegex(ConfigError, wrong):
                 read_line("firewall.conf", text, "test")
+
+
+    def test_names_in_names(self):
+        self.config.put_switch("ap", "10.0.20.2", {"type": "openwrt"})
+        self.put("addresses.conf", "servers is=10.0.20.10,@ap")
+        self.put("addresses.conf", "all is=10.0.99.0/24,@servers,10.0.20.10")
+        self.assertEqual(self.config.addresses("all", ""), ["10.0.99.0/24", "10.0.20.10", "10.0.20.2"])
+
+        with self.assertRaisesRegex(ConfigError, "@servers has itself in it, by @servers and @all"):
+            self.put("addresses.conf", "servers is=10.0.20.10,@all")
+
+        # Nothing is written of what is refused
+        self.assertEqual(self.config.addresses("servers", ""), ["10.0.20.10", "10.0.20.2"])
+
+        with self.assertRaisesRegex(ConfigError, "no @web, in services.conf$"):
+            self.put("services.conf", "base is=udp/53,@web")
+
+        self.put("services.conf", "web is=tcp/80,tcp/443")
+        self.put("services.conf", "base is=udp/53,@web")
+        self.put("times.conf", "work is=mon-fri/08:00-17:00")
+        self.put_line("gw/rule/x do=accept from=lan to=router src=!@all service=@base time=!@work")
+
+        for file, name in (("services.conf", "base"), ("services.conf", "web"), ("times.conf", "work"), ("addresses.conf", "all")):
+            with self.assertRaisesRegex(ConfigError, f"no @{name}"):
+                self.config.drop(self.config.lines_of[file][name])
+
+    def test_bad_names(self):
+        for file, text, wrong in (
+            ("services.conf", "x is=80", "services like"),
+            ("services.conf", "x is=tcp/http", "services like"),
+            ("services.conf", "x is=tcp/!80", "services like"),
+            ("services.conf", "x is=esp/1", "services like"),
+            ("services.conf", "x is=any", "services like"),
+            ("services.conf", "x is=!@web", "services like"),
+            ("times.conf", "x is=mon-fri/8-17", "times like"),
+            ("times.conf", "x is=mon-fri/08:00-25:00", "times like"),
+            ("times.conf", "x is=08:00-08:00", "times like"),
+            ("times.conf", "x is=foo", "times like"),
+            ("addresses.conf", "x is=@", "a name is like"),
+            ("firewall.conf", "gw/rule/x do=accept from=lan to=router service=tcp/80 port=80", "go without it"),
+            ("firewall.conf", "gw/rule/x do=accept from=lan to=router cut=yes", "goes with time="),
+        ):
+            with self.subTest(text), self.assertRaisesRegex(ConfigError, wrong):
+                read_line(file, text, "test")
+
+        with self.assertRaisesRegex(ConfigError, "nothing is left of the week"):
+            self.put_line("gw/rule/x do=accept from=lan to=router time=mon,!mon-fri")
+
+
+class Times(unittest.TestCase):
+    """Times of the week."""
+
+    def test_words(self):
+        for text, same in (
+            ("mon-fri/08:00-17:00", None), ("22:00-06:00", None), ("sat-sun", None), ("00:00-24:00", "mon-sun"),
+            ("fri/22:00-06:00", "fri/22:00-24:00,sat/00:00-06:00"), ("sun/22:00-06:00", "mon/00:00-06:00,sun/22:00-24:00"),
+            ("!mon-fri", "sat-sun"), ("mon-fri,!wed/12:00-13:00", "mon-tue,wed/00:00-12:00,wed/13:00-24:00,thu-fri"), ("sat-mon", "mon,sat-sun"),
+        ):
+            with self.subTest(text):
+                spans = week_of(text.split(","))
+                self.assertEqual(week_of(text_of(spans).split(",")), spans)
+                self.assertEqual(rest(rest(spans)), spans)
+
+                if same or "!" not in text:
+                    self.assertEqual(sorted(text_of(spans).split(",")), sorted((same or text).split(",")))
+
+        for text in ("mon/", "/08:00-09:00", "08:00", "mon-", "24:00-01:00", "08:60-09:00", "", "mon08:00-09:00"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                read_item(text)
+
+    def test_days_of_another_clock(self):
+        """Whatever the days of the kernel are, it is the same time."""
+        spans = week_of(["mon-fri/00:30-08:00", "sat/22:00-03:00", "sun/12:00-24:00"])
+
+        for shift in (0, 60, 420, -300):
+            found = pieces(spans, shift)
+
+            for minute in range(0, WEEK, 15):
+                day, hour = (minute - shift) // DAY % 7, minute % DAY
+                holds = any((not days or day in days) and (start <= hour < end if start < end else hour >= start or hour < end) for days, start, end in found)
+                self.assertEqual(holds, any(start <= minute < end for start, end in spans), (shift, minute))
 
 
 class OnOpenWrt(Common):
@@ -235,6 +319,73 @@ class OnOpenWrt(Common):
         self.assertIn("for Linux hosts", self.plan().errors[0])
         self.config.drop(self.config.lines_of["firewall.conf"]["gw/mark/user"])
         self.comes_back("mark")
+
+    def test_services_and_times(self):
+        self.put("services.conf", "web is=tcp/80,tcp/443,udp/443")
+        self.put("services.conf", "base is=@web,udp/53,icmp/echo-request,esp")
+        self.put("times.conf", "nights is=sun-thu/22:00-06:00")
+        self.put_line("gw/rule/kids do=drop from=lan to=wan service=@web time=@nights")
+        self.put_line("gw/rule/base do=accept from=lan to=router service=@base")
+        self.put_line("gw/rule/late do=drop from=lan,wan to=router proto=tcp port=22 time=22:00-06:00")
+        self.put_line("gw/redirect/web from=wan service=@web to=lan host=10.0.20.5 time=mon-fri/08:00-17:00")
+        self.put_line("gw/mark/vpn set=1 from=lan service=tcp/22 time=sat")
+        self.apply()
+        found = {one["name"]: one for one in self.rules()}
+        self.assertEqual([name for name in found if "kids" in name], ["kids", "kids (2)", "kids (3)", "kids (4)"])
+        self.assertEqual([(found[name]["proto"], found[name]["dest_port"], found[name]["weekdays"], found[name]["start_time"], found[name]["stop_time"]) for name in ("kids", "kids (2)", "kids (3)")], [
+            ("tcp", ["80", "443"], "Mon Tue Wed Thu Fri", "00:00:00", "06:00:00"),
+            ("tcp", ["80", "443"], "Mon Tue Wed Thu Sun", "22:00:00", "23:59:59"),
+            ("udp", "443", "Mon Tue Wed Thu Fri", "00:00:00", "06:00:00"),
+        ])
+        self.assertEqual([one.get("icmp_type") for name, one in found.items() if "base" in name and one["proto"] == "icmp"], ["echo-request"])
+        self.assertEqual((found["late (lan)"]["start_time"], found["late (lan)"]["stop_time"], found["late (lan)"].get("weekdays")), ("22:00:00", "06:00:00", None))
+        self.assertEqual((found["vpn"]["weekdays"], found["vpn"].get("start_time")), ("Sat", None))
+        self.assertEqual([(one["proto"], one["src_dport"], one["start_time"]) for one in self.rules("redirect")], [("tcp", "80", "08:00:00"), ("tcp", "443", "08:00:00"), ("udp", "443", "08:00:00")])
+        self.assertEqual(self.texts(), [])
+
+        # One name changes all that use it
+        self.put("times.conf", "nights is=21:00-06:00")
+        self.assertTrue(any("kids" in text and "start_time" in text for text in self.texts()))
+        self.apply()
+        self.assertEqual([name for name in self.names() if "kids" in name], ["kids", "kids (2)"])
+        self.assertEqual(self.texts(), [])
+
+    def test_times_come_back(self):
+        """What LuCI made is understood, also in its own way of writing."""
+        for name, options, time_ in (
+            ("a", "option start_time '8:00'\n\toption stop_time '17:00:00'\n\toption weekdays 'Mon Tue Wed'", "mon-wed/08:00-17:00"),
+            ("b", "option start_time '22:00:00'\n\toption stop_time '06:00:00'\n\tlist weekdays 'fri'", "fri/00:00-06:00,fri/22:00-24:00"),
+            ("c", "option weekdays '!sat sun'", "mon-fri"),
+            ("d", "option start_time '18:00:00'", "18:00-24:00"),
+        ):
+            self.router.write("etc/config/firewall", self.router.read("etc/config/firewall") + f"\nconfig rule\n\toption name '{name}'\n\toption src 'lan'\n\toption target 'DROP'\n\t{options}\n")
+            self.work.refresh("gw")
+            self.work.import_switch("gw", "")
+            self.assertEqual(self.config.lines_of["firewall.conf"][f"gw/rule/{name}"]["time"], time_)
+
+        # Without an end nftables takes the one of UTC, so it gets one
+        self.assertEqual([text for text in self.texts() if "_time" in text or "weekdays" in text], ["rule d: stop_time - to 23:59:59"])
+
+        for options in ("option start_time '08:00:30'", "option utc_time '1'\n\toption start_time '08:00'", "option start_date '2027-01-01'"):
+            self.router.write("etc/config/firewall", self.router.read("etc/config/firewall") + f"\nconfig rule\n\toption name 'odd'\n\toption src 'lan'\n\toption target 'DROP'\n\t{options}\n")
+            self.work.refresh("gw")
+            self.assertTrue(any("odd" in text for text in self.work.there("gw").odd))
+
+    def test_clock(self):
+        self.put_line("gw/rule/late do=drop from=lan to=wan proto=tcp time=22:00-06:00 cut=yes")
+        self.apply()
+        facts = self.work.states["gw"].facts
+        self.assertEqual([text for text in self.work.plan("gw").warnings if "clock" in text or "time zone" in text], [])
+        self.assertTrue(any("cut= is for Linux" in text for text in self.work.plan("gw").warnings))
+        facts["clock"] = {"wrong": -90000, "zone": time.localtime().tm_gmtoff // 60 + 60}
+        self.assertTrue(any("1 d 1 h behind" in text for text in self.work.plan("gw").warnings))
+        self.assertTrue(any("its time zone is" in text for text in self.work.plan("gw").warnings))
+        line = '\t\tmeta l4proto tcp meta hour "{}"-"{}" counter jump drop_to_wan comment "!fw4: late"'
+        facts["hours"] = OpenWrt.hours(line.format("22:00", "06:00"))
+        self.assertFalse(any("was changed since" in text for text in self.work.plan("gw").warnings))
+        facts["hours"] = OpenWrt.hours(line.format("23:00", "07:00"))
+        self.assertTrue(any("was changed since" in text for text in self.work.plan("gw").warnings))
+        self.assertEqual((clock_facts("1000 -0330", 990), clock_facts("", 0)), ({"wrong": 10, "zone": -210}, {}))
 
     def test_interfaces(self):
         self.put_line("gw/zone/vpn interfaces=wg*,tun0 input=accept output=accept forward=reject")
@@ -373,6 +524,87 @@ class OnLinux(Common):
         self.assertEqual(self.texts("vm"), [])
         self.put("addresses.conf", "admins is=10.0.20.5,10.0.20.6")
         self.assertEqual(self.texts("vm"), ["@admins: 10.0.20.5 to 10.0.20.5,10.0.20.6"])
+
+    def test_names_come_back(self):
+        self.zones()
+        self.put("addresses.conf", "servers is=10.0.20.10")
+        self.put("addresses.conf", "all is=10.0.99.0/24,@servers")
+        self.put("services.conf", "web is=tcp/80")
+        self.put("services.conf", "base is=udp/53,@web")
+        self.put("times.conf", "work is=mon-fri/08:00-17:00")
+        self.put_line("vm/rule/x do=accept from=lan to=router src=@all service=@base time=@work")
+        self.apply("vm")
+        self.assertEqual(self.texts("vm"), [])
+        kept = {file: dict(self.config.lines_of[file]) for file in ("addresses.conf", "services.conf", "times.conf")}
+
+        for file in ("firewall.conf", *kept):
+            self.write(file, "")
+
+        # One line alone has its names with it, and those in them
+        self.work.import_router("vm", self.work.states["vm"], "vm/rule/x")
+        self.assertEqual(self.keys("rule", "vm"), ["vm/rule/x"])
+        self.assertEqual({file: self.config.lines_of[file] for file in kept}, kept)
+        self.assertEqual(self.work.import_switch("vm", ""), [])
+        self.assertEqual(self.texts("vm"), [])
+        self.put("services.conf", "web is=tcp/80,tcp/443")
+        self.assertEqual(self.texts("vm"), ["@web of the services: tcp/80 to tcp/80,tcp/443"])
+
+    def test_services_and_times(self):
+        self.zones()
+        self.put("services.conf", "base is=tcp/80,tcp/443,udp/443,icmp/echo-request,esp")
+        self.put_line("vm/rule/x do=accept from=lan to=router src=10.0.0.0/8 service=@base")
+        self.put_line("vm/rule/work do=accept from=lan to=wan proto=tcp port=25 time=mon-fri/08:00-17:00")
+        self.put_line("vm/rule/night do=drop from=lan to=wan proto=udp time=22:00-06:00")
+        text = self.text()
+        self.assertIn("ip saddr 10.0.0.0/8 meta l4proto 6 th dport { 80, 443 } counter accept", text)
+        self.assertIn("ip saddr 10.0.0.0/8 meta l4proto 17 th dport 443 counter accept", text)
+        self.assertIn("ip saddr 10.0.0.0/8 icmp type 8 counter accept", text)
+        self.assertIn("ip saddr 10.0.0.0/8 meta l4proto 50 counter accept", text)
+        self.assertIn('th dport 25 meta day { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday" } meta hour "08:00:00"-"16:59:59" counter accept', text)
+        self.assertIn('meta l4proto 17 meta hour "22:00:00"-"05:59:59" counter drop', text)
+        self.assertNotIn("again_", text)
+
+    def test_days_of_the_kernel(self):
+        """Its days may begin at midnight UTC, which is another moment."""
+        self.zones()
+        self.put_line("vm/rule/x do=drop from=lan to=wan proto=udp time=mon/00:00-06:00")
+        self.work.refresh("vm")
+        facts = self.work.states["vm"].facts
+        facts["clock"] = {"wrong": 0, "zone": 120, "kernel": 120}
+        self.assertIn('meta day "Monday" meta hour "00:00:00"-"05:59:59"', self.work.plan("vm").text)
+        facts["clock"] = {"wrong": 0, "zone": 120, "kernel": 0}
+        text = self.work.plan("vm").text
+        self.assertIn('meta day "Sunday" meta hour "00:00:00"-"01:59:59"', text)
+        self.assertIn('meta day "Monday" meta hour "02:00:00"-"05:59:59"', text)
+        self.takes(text)
+
+    def test_summer(self):
+        """The hours are loaded in UTC, so they have to be loaded again."""
+        self.zones()
+        self.put_line("vm/rule/x do=drop from=lan to=wan proto=udp time=22:00-06:00")
+        self.apply("vm")
+        self.assertEqual(self.texts("vm"), [])
+        self.work.states["vm"].facts["clock"]["zone"] += 60
+        steps = [step.text for step in self.work.plan("vm").steps]
+        self.assertEqual(len(steps), 1)
+        self.assertRegex(steps[0], r"its clock went from UTC.* to UTC.*: the times are loaded again")
+
+    def test_cut(self):
+        self.zones()
+        self.put_line("vm/rule/work do=accept from=lan to=wan proto=tcp time=08:00-17:00 cut=yes")
+        self.put_line("vm/rule/night do=reject from=lan to=wan proto=udp time=22:00-06:00 cut=yes")
+        self.put_line("vm/rule/out do=drop from=router to=wan proto=udp time=sat cut=yes")
+        text = self.text()
+        forward = text[text.index("chain forward {"):]
+        forward = forward[:forward.index("}\n\n") if "}\n\n" in forward else None]
+
+        # Outside of its time for what is let in, inside for what is not
+        self.assertRegex(forward, r'ct state established ct direction original meta l4proto 6 meta hour "17:00:00"-"07:59:59" counter goto again_forward')
+        self.assertRegex(forward, r'ct state established ct direction original meta l4proto 17 meta hour "22:00:00"-"05:59:59" counter goto again_forward')
+        self.assertLess(forward.rindex("goto again_forward"), forward.index("ct state established,related"))
+        self.assertIn('jump forward_lan', text[text.index("chain again_forward {"):text.index("chain input {")])
+        self.assertIn('meta day "Saturday" counter goto again_output', text[text.index("chain output {"):])
+        self.assertNotIn("again_input", text)
 
     def test_filter(self):
         self.zones()

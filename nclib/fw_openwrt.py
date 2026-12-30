@@ -9,12 +9,15 @@ import itertools
 import re
 
 from . import uci
-from .firewall import fit, nets, pairs, ports, protocols, protocols_of, spread
+from .firewall import clock_warnings, fit, nets, pairs, parts, ports, protocols, protocols_of, spread
 from .lines import ANY, ROUTER, mark_of
 from .model import ConfigError
+from .times import DAY, DAYS, clock, pieces
 
 # What a line is called in the steps of a plan
 WORDS = {"rule": "rule", "mark": "mark", "redirect": "port forward", "nat": "NAT rule"}
+
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 NAT = {"masquerade": "MASQUERADE", "snat": "SNAT", "keep": "ACCEPT"}
 
@@ -35,6 +38,30 @@ def is_marking(section):
 def for_every_zone(source, target):
     """Tell whether the device looks at a rule before those of its zones."""
     return source == ANY or (source == ROUTER and target == ANY)
+
+
+def time_options(piece):
+    """Return a piece of a time as the options of a rule."""
+    days, start, end = piece
+    whole = (start, end) == (0, DAY)
+
+    # Midnight has no hour of its own at the end of a day
+    return {
+        "weekdays": " ".join(WEEKDAYS[day] for day in days) or None,
+        "start_time": None if whole else f"{clock(start)}:00",
+        "stop_time": None if whole else "23:59:59" if end == DAY else f"{clock(end)}:00",
+    }
+
+
+def full_time(text):
+    """Return a time of the day with its seconds."""
+    return ":".join((part.zfill(2) for part in (text.split(":") + ["00", "00"])[:3])) if text else ""
+
+
+def weekdays(text):
+    """Return the days of a text, without one for every day."""
+    days = {word[:3].lower() for word in text.replace("!", " ").split()}
+    return set(DAYS) - days if text.lstrip().startswith("!") else days
 
 
 def base_label(label, known):
@@ -63,6 +90,25 @@ class Firewall:
                 self.want("firewall", "forwarding", section, f"forward_{line.name}", {"src": line["from"], "dest": line["to"]}, f"forward {line['from']} to {line['to']}", line.key)
 
         self.order([self.rules(), self.marks(), self.redirects(), self.nats()])
+        timed = [line for kind in ("rule", "mark", "redirect") for line in self.lines(kind) if line["time"] and not line.removed]
+        self.plan.warnings += clock_warnings(self.state.facts, timed)
+
+        if timed and self.stale():
+            self.plan.warnings.append("its clock was changed since the firewall was loaded, so all time= are off by as much: service system reload; service firewall restart, or a restart of the device, makes them right")
+
+    def stale(self):
+        """Tell whether the hours that are loaded are not those of the settings.
+
+        They are loaded in UTC, so they move when summer begins or ends.
+        """
+        loaded = self.state.facts.get("hours", {})
+        found = {}
+
+        for one in self.sections("firewall"):
+            if one.get("start_time") and one.get("stop_time") and one.get("enabled") != "0":
+                found.setdefault(one.get("name"), set()).add(f"{full_time(one.get('start_time'))}-{full_time(one.get('stop_time'))}")
+
+        return any(name in loaded and not hours & set(loaded[name]) for name, hours in found.items())
 
     def zone(self, line):
         """One zone."""
@@ -124,20 +170,20 @@ class Firewall:
 
         return fits[:1] + more
 
-    def write(self, line, parts):
+    def write(self, line, sections):
         """Write a line as one section, or as many; returns their names.
 
-        PARTS has the options of each one, and the words that make its name
+        SECTIONS has the options of each one, and the words that make its name
         different from the others.
         """
         kind = "rule" if line.kind == "mark" else line.kind
         there = self.labelled(line)
         by_label = {one.get("name"): one for one in there}
-        labels = [f"{line.label} ({words})" if words else line.label for _, words in parts]
+        labels = [f"{line.label} ({words})" if words else line.label for _, words in sections]
         free = [one for one in there if one.get("name") not in labels]
         names = []
 
-        for (options, words), label in zip(parts, labels):
+        for (options, words), label in zip(sections, labels):
             # A rule that is written in another number of parts keeps its first
             section = by_label.get(label) or (free.pop(0) if free else None)
             name = "_".join(filter(None, [line.kind, line.name, words.replace(" to ", "_")]))
@@ -152,7 +198,7 @@ class Firewall:
         words = lambda option: options.get(option) if isinstance(options.get(option), list) else [options[option]] if options.get(option) else []
         none = {"all"} if line.kind == "nat" else {"tcp", "udp"}
         same = {
-            "proto": lambda one: (protocols(one.words("proto")) if one.words("proto") else none) == protocols_of(line),
+            "proto": lambda one: (protocols(one.words("proto")) if one.words("proto") else none) == protocols(options["proto"] or []),
             "enabled": lambda one: (one.get("enabled") != "0") == (not line["off"]),
             "family": lambda one: one.get("family").replace("any", "") == (options.get("family") or ""),
             "target": lambda one: (one.get("target").upper() or {"redirect": "DNAT", "nat": "MASQUERADE"}.get(line.kind, "")) == options["target"],
@@ -160,24 +206,41 @@ class Firewall:
         }
         same.update({option: lambda one, option=option: nets(one.words(option)) == nets(words(option)) for option in ("src_ip", "src_dip", "dest_ip", "snat_ip")})
         same.update({option: lambda one, option=option: ports(one.words(option)) == ports(words(option)) for option in ("src_port", "src_dport", "dest_port", "snat_port")})
+        same.update({option: lambda one, option=option: full_time(one.get(option)) == (options.get(option) or "") for option in ("start_time", "stop_time")})
+        same["weekdays"] = lambda one: weekdays(" ".join(one.words("weekdays"))) == weekdays(options.get("weekdays") or "")
         same.update({option: lambda one, option=option: same_mark(one.get(option), options.get(option) or "") for option in ("mark", "set_mark")})
         return same
 
     def ready(self, line):
-        """Return the addresses of a line, None when there is nothing to write."""
+        """Return what a line has to be written for, an empty list for nothing.
+
+        Each is (line, addresses, time, number): one rule there has the same
+        ports for all of its protocols, and one time of the day. NUMBER is
+        empty for the first one.
+        """
         if self.gone_or_wanted(line, self.labelled(line), f"{WORDS[line.kind]} {line.label}") or not self.zones_there(line):
-            return None
+            return []
 
         try:
-            return fit(self.config, line)
+            found = [(part, fit(self.config, part)) for part in parts(self.config, line)]
         except ConfigError as error:
             self.wrong(line, str(error))
-            return None
+            return []
+
+        if line["cut"] and not line["off"]:
+            self.plan.warnings.append(f"rule {line.label}: cut= is for Linux hosts. Here a connection that is open goes on when the time is over")
+
+        every = [(part, its, time_options(piece)) for part, its in found for piece in pieces(self.config.times(line))]
+        return [(*one, str(number) if number > 1 else "") for number, one in enumerate(every, 1)]
 
     @staticmethod
     def zone_option(name):
         """Return a zone of the files as the firewall names it."""
         return {ROUTER: None, ANY: "*", "": None}.get(name, name)
+
+    def for_ways(self, ways, every):
+        """Return the options of a line for each way between zones."""
+        return [({"src": self.zone_option(source), "dest": self.zone_option(target), **options}, f"{words} {number}".strip()) for source, target, words in ways for options, number in every]
 
     @staticmethod
     def proto_option(line):
@@ -190,22 +253,22 @@ class Firewall:
         names = []
 
         for line, ways in spread(self.config, [line for line in self.lines("rule") if line.key in ready], self.zones):
-            found = ready[line.key]
-            options = {
+            every = [({
                 "family": line["family"] or None,
-                "proto": self.proto_option(line),
+                "proto": self.proto_option(part),
                 "src_ip": found.src or None,
-                "src_port": line.list("sport") or None,
+                "src_port": part.list("sport") or None,
                 "dest_ip": found.dst or None,
-                "dest_port": line.list("port") or None,
-                "icmp_type": line.list("icmp") or None,
+                "dest_port": part.list("port") or None,
+                "icmp_type": part.list("icmp") or None,
+                **when,
                 "mark": line["mark"] or None,
                 "limit": line["limit"] or None,
                 "log": "1" if line["log"] == "yes" else line["log"] or None,
                 "target": line["do"].upper(),
                 "enabled": "0" if line["off"] else None,
-            }
-            made = self.write(line, [({"src": self.zone_option(source), "dest": self.zone_option(target), **options}, words) for source, target, words in ways])
+            }, number) for part, found, when, number in ready[line.key]]
+            made = self.write(line, self.for_ways(ways, every))
             names += made
 
             if any(for_every_zone(source, target) for source, target, _ in ways):
@@ -218,9 +281,9 @@ class Firewall:
         names = []
 
         for line in self.lines("mark"):
-            found = self.ready(line)
+            ready = self.ready(line)
 
-            if not found:
+            if not ready:
                 continue
 
             if line["user"] or line["cgroup"]:
@@ -230,73 +293,85 @@ class Firewall:
             # The device marks before it chooses the way only for one zone each
             sources = self.zones if line["from"] == ANY else line.list("from")
             targets = line.list("to") or [ROUTER if line["from"] == ROUTER else ANY]
-            options = {
+            every = [({
                 "family": line["family"] or None,
-                "proto": self.proto_option(line),
+                "proto": self.proto_option(part),
                 "src_ip": found.src or None,
-                "src_port": line.list("sport") or None,
+                "src_port": part.list("sport") or None,
                 "dest_ip": found.dst or None,
-                "dest_port": line.list("port") or None,
+                "dest_port": part.list("port") or None,
+                "icmp_type": part.list("icmp") or None,
+                **when,
                 "mark": line["mark"] or None,
                 "target": "MARK",
                 "set_mark": line["set"],
                 "enabled": "0" if line["off"] else None,
-            }
-            names += self.write(line, [({"src": self.zone_option(source), "dest": self.zone_option(target), **options}, words) for source, target, words in pairs(sources, targets)])
+            }, number) for part, found, when, number in ready]
+            names += self.write(line, self.for_ways(pairs(sources, targets), every))
 
         return names
 
-    def single(self, line, options):
-        """Return the options once for every value, where one may have only one.
+    def single(self, line, every):
+        """Return options once for every value, where one may have only one.
 
-        Returns None when that cannot be written.
+        EVERY has the options of each part of a line. Returns none when that
+        cannot be written.
         """
+        found = []
+
+        for options in every:
+            some = self.alone(line, options)
+
+            if not some:
+                return []
+
+            found += some
+
+        return [(options, str(number) if number > 1 else "") for number, options in enumerate(found, 1)]
+
+    def alone(self, line, options):
+        """Return the options of one part once for every value."""
         several = {option: value for option, value in options.items() if isinstance(value, list) and option != "proto"}
 
         if any(len(value) > 1 and any(one.startswith("!") for one in value) for value in several.values()):
             self.wrong(line, f"{WORDS[line.kind]} {line.label}: of what has a ! OpenWrt takes only one here")
-            return None
+            return []
 
-        found = []
-
-        for number, values in enumerate(itertools.product(*[value or [None] for value in several.values()]), 1):
-            found.append((dict(options, **dict(zip(several, values))), str(number) if number > 1 else ""))
-
-        return found
+        return [dict(options, **dict(zip(several, values))) for values in itertools.product(*[value or [None] for value in several.values()])]
 
     def redirects(self):
         """The port forwards; returns their sections in the order of the file."""
         names = []
 
         for line in self.lines("redirect"):
-            found = self.ready(line)
+            ready = self.ready(line)
 
-            if not found:
+            if not ready:
                 continue
 
             if line["from"] == ROUTER:
                 self.wrong(line, f"port forward {line.label}: from=router is for Linux hosts, the firewall of OpenWrt does not have it")
                 continue
 
-            options = {
+            sections = self.single(line, [{
                 "target": "DNAT",
                 "dest": self.zone_option(line["to"]),
-                "proto": self.proto_option(line),
+                "proto": self.proto_option(part),
                 "src_ip": found.src,
                 "src_dip": found.dst,
-                "src_dport": line.list("port"),
+                "src_dport": part.list("port"),
                 "dest_ip": found.host,
                 "dest_port": line["toport"] or None,
+                **when,
                 "mark": line["mark"] or None,
                 "enabled": "0" if line["off"] else None,
-            }
-            parts = self.single(line, options)
+            } for part, found, when, _ in ready])
 
             # A port forward for all zones is refused there
             zones = self.zones if line["from"] == ANY else [line["from"]]
 
-            if parts:
-                names += self.write(line, [({"src": zone, **part}, " ".join(filter(None, [zone if len(zones) > 1 else "", words]))) for zone in zones for part, words in parts])
+            if sections:
+                names += self.write(line, [({"src": zone, **options}, " ".join(filter(None, [zone if len(zones) > 1 else "", words]))) for zone in zones for options, words in sections])
 
         return names
 
@@ -305,28 +380,27 @@ class Firewall:
         names = []
 
         for line in self.lines("nat"):
-            found = self.ready(line)
+            ready = self.ready(line)
 
-            if not found:
+            if not ready:
                 continue
 
-            options = {
+            sections = self.single(line, [{
                 "target": NAT[line["do"]],
                 "src": line["to"],
                 "family": line["family"] or ("ipv6" if found.family == 6 else None),
-                "proto": self.proto_option(line),
+                "proto": self.proto_option(part),
                 "src_ip": found.src,
                 "dest_ip": found.dst,
-                "dest_port": line.list("port"),
+                "dest_port": part.list("port"),
                 "snat_ip": line["address"] or None,
                 "snat_port": line["toport"] or None,
                 "mark": line["mark"] or None,
                 "enabled": "0" if line["off"] else None,
-            }
-            parts = self.single(line, options)
+            } for part, found, _, _ in ready])
 
-            if parts:
-                names += self.write(line, parts)
+            if sections:
+                names += self.write(line, sections)
 
         return names
 

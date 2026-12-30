@@ -26,7 +26,7 @@ from collections import Counter
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
 from ..grid import Grid
-from ..lines import FIREWALL, KINDS, ORDERED, ROUTERS, WORD_RE, Line, check_line
+from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
 from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
@@ -1274,7 +1274,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(400, f"{name} is not in the group {group}")
 
         # A tunnel keeps its name, and a line of a device its device
-        if kind in ("ssid", "address"):
+        if kind == "ssid" or kind in NAMES:
             key = short
         elif old:
             key = old.key.rpartition("/")[0] + "/" + short

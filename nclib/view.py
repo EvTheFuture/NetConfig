@@ -4,6 +4,7 @@ import time
 import unicodedata
 
 from .config import number_list
+from .lines import NAMES
 from .model import ConfigError
 from .plan import port_after, port_error, port_now
 
@@ -313,10 +314,13 @@ def line_words(line):
     return ", ".join(words)
 
 
-def address_facts(work, line):
-    """Return the same for a name for addresses, which is on no device."""
-    users = [one.key for one in work.config.lines_of["firewall.conf"].values() if any(part.removeprefix("!") == f"@{line.name}" for field in ("src", "dst", "host") for part in one.list(field))]
-    return line, True, line.name, "used" if users else "not used", GOOD if users else PLAIN, (f"used by {', '.join(users)}" if users else f"@{line.name} can be used as src=, dst= or host= of the firewall")
+def name_facts(work, line):
+    """Return the same for a name, which is on no device."""
+    fields = NAMES[line.kind]
+    users = [one.key for one in work.config.lines_of["firewall.conf"].values() if any(part.removeprefix("!") == f"@{line.name}" for field in fields for part in one.list(field))]
+    users += [f"@{one.name}" for one in work.config.of_kind(line.kind) if f"@{line.name}" in one.list("is")]
+    where = " or ".join(filter(None, [", ".join(f"{field}=" for field in fields[:-1]), f"{fields[-1]}="]))
+    return line, True, line.name, "used" if users else "not used", GOOD if users else PLAIN, (f"used by {', '.join(users)}" if users else f"@{line.name} can be used as {where} of the firewall")
 
 
 def line_facts(work, name, kind):
@@ -327,8 +331,8 @@ def line_facts(work, name, kind):
     lines = work.config.of_kind(kind, name)
     state = work.states.get(name)
 
-    if kind == "address":
-        return [address_facts(work, line) for line in lines]
+    if kind in NAMES:
+        return [name_facts(work, line) for line in lines]
 
     plan = work.plan(name) if state else None
     others = [line for line in work.there(name).lines if line.kind == kind] if state else []

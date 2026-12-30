@@ -6,16 +6,18 @@ different can be said line by line, and an import can take them back.
 
 import ipaddress
 
-from .firewall import places
+from .firewall import clock_warnings, places
 from .imports import Import
-from .lines import FIREWALL, Line, check_line, read_line
+from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
 from .nft import Table, chains_that_drop
 from .plan import Plan, Step
+from .times import zone
 
 HEAD = "# Made by netconfig from its files. A change here is gone with its next deploy.\n"
 LINE = "#: "
 NAME = "#@ "
+CLOCK = "#+ "
 
 WORDS = {"zone": "zone", "forward": "forward", "rule": "rule", "redirect": "port forward", "nat": "NAT rule", "mark": "mark"}
 
@@ -44,8 +46,19 @@ def lines_of(text):
 
 
 def names_of(text):
-    """Return the names for addresses in a file on a host."""
+    """Return the names in a file on a host: NAME, service/NAME or time/NAME."""
     return dict(row.removeprefix(NAME).split(None, 1) for row in text.splitlines() if row.startswith(NAME) and len(row.split()) == 3)
+
+
+def name_words(name):
+    """Return one of these names as it is shown."""
+    kind, _, short = name.rpartition("/")
+    return f"@{short}" + (f" of the {kind}s" if kind else "")
+
+
+def clock_of(text):
+    """Return the time zone that a file on a host was made for."""
+    return next((row.removeprefix(CLOCK) for row in text.splitlines() if row.startswith(CLOCK)), "")
 
 
 class LinuxPlan:
@@ -97,6 +110,11 @@ class LinuxPlan:
         self.plan.errors.append(text)
         self.plan.wrong[line.key] = text
 
+    def table(self):
+        """Return the table that the lines make."""
+        clock = self.state.facts.get("clock", {})
+        return Table(self.config, self.wanted, clock.get("zone", 0) - clock.get("kernel", 0))
+
     def check(self):
         """Look at each line alone, so that every error has its line."""
         for line in self.wanted["zone"]:
@@ -105,7 +123,7 @@ class LinuxPlan:
                 self.wrong(line, f"zone {line.name}: networks= are those of OpenWrt, a Linux host needs interfaces=")
 
         try:
-            table = Table(self.config, self.wanted)
+            table = self.table()
         except ConfigError as error:
             self.plan.errors.append(str(error))
             return
@@ -121,20 +139,17 @@ class LinuxPlan:
 
     def text(self):
         """Return the file for the host."""
-        used = {}
+        lines = [line for lines in self.wanted.values() for line in lines]
+        names = self.config.names_in(lines)
+        text = HEAD
 
-        for lines in self.wanted.values():
-            for line in lines:
-                for field in ("src", "dst", "host"):
-                    for part in line.list(field):
-                        name = part.removeprefix("!")
+        # The hours are loaded for this zone, in summer it is another one
+        if any(line["time"] and not line["off"] for line in lines):
+            text += f"{CLOCK}{zone(self.state.facts.get('clock', {}).get('zone', 0))}\n"
 
-                        if name.startswith("@"):
-                            used[name[1:]] = self.config.addresses(name[1:], line.key)
-
-        text = HEAD + "".join(f"{NAME}{name} {','.join(values)}\n" for name, values in used.items())
-        text += "".join(f"{LINE}{without_device(line)}\n" for lines in self.wanted.values() for line in lines)
-        return text + Table(self.config, self.wanted).make()
+        text += "".join(f"{NAME}{'' if kind == 'address' else f'{kind}/'}{name} {','.join(values)}\n" for (kind, name), values in names.items())
+        text += "".join(f"{LINE}{without_device(line)}\n" for line in lines)
+        return text + self.table().make()
 
     def step(self, text, about=""):
         """Add a change; ABOUT is the line of the files it comes from."""
@@ -163,10 +178,15 @@ class LinuxPlan:
 
         for name in names[1]:
             if name in names[0] and names[0][name] != names[1][name]:
-                self.step(f"@{name}: {names[0][name]} to {names[1][name]}")
+                self.step(f"{name_words(name)}: {names[0][name]} to {names[1][name]}")
 
         if [name for name in before if name in after] != [name for name in after if name in before]:
             self.step("the order of the rules of the firewall")
+
+        clocks = clock_of(old), clock_of(new)
+
+        if not self.plan.steps and all(clocks) and clocks[0] != clocks[1]:
+            self.step(f"its clock went from {clocks[0]} to {clocks[1]}: the times are loaded again")
 
         if not self.plan.steps and old != new:
             self.step("the same rules, written in another way")
@@ -177,7 +197,8 @@ class LinuxPlan:
     def look_around(self):
         """Warn about what else decides on the host."""
         facts, warnings = self.state.facts, self.plan.warnings
-        zones = Table(self.config, self.wanted).zones
+        zones = self.table().zones
+        warnings += clock_warnings(facts, [line for lines in self.wanted.values() for line in lines])
         there = facts.get("interfaces", {})
 
         for name, zone in zones.interfaces.items():
@@ -215,7 +236,8 @@ class LinuxImport(Import):
     def make(self):
         """Collect all lines."""
         text = self.state.facts.get("text", "")
-        used = set()
+        names = names_of(text)
+        left = []
 
         for line in lines_of(text).values():
             if any(line.name == mine.name for mine in self.config.of_kind(line.kind, self.switch.name)):
@@ -224,12 +246,23 @@ class LinuxImport(Import):
             line = Line(line.kind, f"{self.switch.name}/{line.kind}/{line.name}", line.options)
             check_line(line, line.key)
             self.lines.append(line)
-            used |= {part.removeprefix("!")[1:] for field in ("src", "dst", "host") for part in line.list(field) if part.removeprefix("!").startswith("@")}
+            left += [(kind, part.removeprefix("!")[1:]) for kind, fields in NAMES.items() for field in fields for part in line.list(field) if part.removeprefix("!").startswith("@")]
 
-        for name, values in names_of(text).items():
-            if name in used and name not in self.config.lines_of["addresses.conf"] and name not in self.config.switches:
-                # What the rules lean on comes first
-                self.lines.insert(0, Line("address", name, {"is": values}))
+        done = set()
+
+        while left:
+            kind, name = left.pop(0)
+            values = names.get(name if kind == "address" else f"{kind}/{name}")
+
+            if (kind, name) in done or not values or any(line.name == name for line in self.config.of_kind(kind)) or (kind == "address" and name in self.config.switches):
+                continue
+
+            # What the rules lean on comes first, and what a name has in it
+            done.add((kind, name))
+            line = Line(kind, name, {"is": values})
+            check_line(line, line.key)
+            self.lines.insert(0, line)
+            left += [(kind, part[1:]) for part in line.list("is") if part.startswith("@")]
 
         return self
 

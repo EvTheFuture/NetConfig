@@ -7,9 +7,12 @@ which addresses a name stands for, and which rules are in the way of others.
 import dataclasses
 import ipaddress
 import itertools
+import time
 
-from .lines import ANY, ROUTER
+from .lines import ANY, ICMPS, ROUTER, check_firewall
 from .model import ConfigError
+from .ssh import running
+from .times import common, zone
 
 # What uci has for every protocol
 EVERY = {"all", "any", "*", "0"}
@@ -65,14 +68,38 @@ def version(address):
 
 def places(config, line, field):
     """Return the addresses of a field, with those that its names stand for."""
+    return config.values(line, field)
+
+
+def parts(config, line):
+    """Return a line once for all services that have the same ports.
+
+    Each has its protocols and ports in the fields for them.
+    """
+    if not line["service"]:
+        return [line]
+
+    ports_of = {}
+
+    for service in config.values(line, "service"):
+        proto, _, what = service.partition("/")
+        ports_of.setdefault(proto, []).append(what)
+
+    protos_of = {}
+
+    for proto, those in ports_of.items():
+        # All of a protocol has each of its ports in it
+        protos_of.setdefault(() if "" in those else tuple(those), {}).setdefault(proto in ICMPS, []).append(proto)
+
     found = []
 
-    for part in line.list(field):
-        no = "!" if part.startswith("!") else ""
-        name = part.removeprefix("!")
-        found += [no + one for one in config.addresses(name[1:], line.key)] if name.startswith("@") else [part]
+    for those, protos in protos_of.items():
+        for icmp, names in protos.items():
+            options = {**line.options, "service": "", "proto": ",".join(names), "icmp" if icmp else "port": ",".join(those)}
+            found.append(dataclasses.replace(line, options=options))
+            check_firewall(found[-1], f"{line.kind} {line.label}")
 
-    return list(dict.fromkeys(found))
+    return found
 
 
 @dataclasses.dataclass
@@ -137,6 +164,14 @@ def ports_apart(ours, theirs):
 
 def meet(config, one, other):
     """Tell whether a packet may be there that two rules both fit."""
+    if not common(config.times(one), config.times(other)):
+        return False
+
+    return any(parts_meet(config, mine, its) for mine in parts(config, one) for its in parts(config, other))
+
+
+def parts_meet(config, one, other):
+    """The same for lines without names of services."""
     protos = protocols_of(one), protocols_of(other)
 
     if "all" not in protos[0] | protos[1] and not protos[0] & protos[1]:
@@ -149,6 +184,36 @@ def meet(config, one, other):
         return False
 
     return not any(apart(places(config, one, field), places(config, other, field)) for field in ("src", "dst"))
+
+
+def clock_facts(text, now):
+    """Return what a device says about its clock: seconds and zone of date."""
+    words = text.split()
+
+    if len(words) < 2 or not words[0].isdigit() or len(words[1]) != 5:
+        return {}
+
+    minutes = int(words[1][1:3]) * 60 + int(words[1][3:])
+    return {"wrong": int(words[0]) - int(now), "zone": -minutes if words[1][0] == "-" else minutes}
+
+
+def clock_warnings(facts, lines):
+    """Return what is odd with the clock of a device, when lines need it."""
+    clock = facts.get("clock")
+
+    if not clock or not any(line["time"] and not line["off"] for line in lines):
+        return []
+
+    found = []
+    here = time.localtime().tm_gmtoff // 60
+
+    if abs(clock["wrong"]) > 120:
+        found.append(f"its clock is {running(abs(clock['wrong']))} {'ahead' if clock['wrong'] > 0 else 'behind'}, and time= goes by it")
+
+    if clock["zone"] != here:
+        found.append(f"its time zone is {zone(clock['zone'])}, here it is {zone(here)}: time= goes by that of the device")
+
+    return found
 
 
 def hook(line):

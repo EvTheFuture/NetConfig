@@ -16,6 +16,8 @@ import time
 
 from .. import uci
 from ..config import natural
+from ..firewall import clock_facts
+from ..fw_openwrt import full_time
 from ..model import TAGGED, UNTAGGED, LoginError, State, SwitchError, Vlan
 from ..router import Router, addresses, vlan_of
 from ..ssh import HostKeyError, SshDevice, running
@@ -47,6 +49,8 @@ for p in network wireless dhcp firewall netconfig; do
     [ -f "/etc/config/$p" ] && uci -c /etc/config -q -X show "$p"
 done
 part uptime; cut -d . -f 1 /proc/uptime
+part clock; date '+%s %z'
+part hours; command -v nft >/dev/null && nft -s list table inet fw4 2>/dev/null | grep "meta hour"
 part macs; for d in /sys/class/net/*; do [ -e "$d/address" ] && echo "${d##*/} $(cat "$d/address")"; done
 part addresses; ip -o addr show scope global 2>/dev/null
 part sum; sum
@@ -355,6 +359,8 @@ class OpenWrt(SshDevice):
             "wg": ["wg", "installed"] in keys,
             "keys": {name: key for name, key in keys if key != "installed"},
             "reached": reached[2] if len(reached) == 4 else "",
+            "clock": clock_facts(parts.get("clock", ""), time.time()),
+            "hours": self.hours(parts.get("hours", "")),
             "switch": sorted({int(vid) for one in uci.sections(state, "network", "switch_vlan") for vid in [one.get("vid") or one.get("vlan")] if vid.isdigit()}),
         }
         state.unsaved = [name for name in saved if name != "@mounted"]
@@ -371,6 +377,19 @@ class OpenWrt(SshDevice):
         state.links = {port: self.link(ports.get(port)) for port in state.ports}
         state.management_vlan = self.management(state)
         return state
+
+    @staticmethod
+    def hours(text):
+        """Return the hours that are loaded in the firewall, by the rule."""
+        found = {}
+
+        for line in text.splitlines():
+            match = re.search(r'meta hour "([0-9:]+)"-"([0-9:]+)".* comment "!fw4: (.*)"', line)
+
+            if match:
+                found.setdefault(match.group(3), []).append(f"{full_time(match.group(1))}-{full_time(match.group(2))}")
+
+        return found
 
     @staticmethod
     def about(state, board, parts):

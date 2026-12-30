@@ -7,15 +7,19 @@ import re
 from . import uci
 from .config import split_unique
 from .firewall import EVERY, nets, ports, protocols
-from .fw_openwrt import base_label, for_every_zone, is_marking
+from .fw_openwrt import base_label, for_every_zone, full_time, is_marking, weekdays
 from .lines import ANY, KINDS, ROUTER, Line, check_line, is_section
 from .model import ConfigError
 from .router import OWN, addresses, radio_band, security_of, tunnel_interface, vlan_of
+from .times import DAY, DAYS, WEEK, common, joined, text_of
+
+# When a rule is for some time only
+TIMED = {"start_time", "stop_time", "weekdays"}
 
 # The options of a rule that the files know; a rule with others is left alone
-RULE = {"name", "src", "dest", "family", "proto", "src_ip", "src_port", "dest_ip", "dest_port", "icmp_type", "limit", "target", "enabled", "mark", "log"}
+RULE = {"name", "src", "dest", "family", "proto", "src_ip", "src_port", "dest_ip", "dest_port", "icmp_type", "limit", "target", "enabled", "mark", "log"} | TIMED
 MARK = RULE - {"limit", "log", "icmp_type"} | {"set_mark"}
-REDIRECT = {"name", "src", "dest", "proto", "src_ip", "src_dip", "src_dport", "dest_ip", "dest_port", "target", "enabled", "family", "mark"}
+REDIRECT = {"name", "src", "dest", "proto", "src_ip", "src_dip", "src_dport", "dest_ip", "dest_port", "target", "enabled", "family", "mark"} | TIMED
 NAT = {"name", "src", "proto", "src_ip", "dest_ip", "dest_port", "snat_ip", "snat_port", "target", "enabled", "family", "mark"}
 
 
@@ -28,6 +32,25 @@ def word(text, fallback):
 def yes(value):
     """Return a switch as the files have it."""
     return "yes" if value else ""
+
+
+def time_of(one):
+    """Return when a rule holds, None when the files cannot say it.
+
+    A time over midnight goes with both ends of each of its days there.
+    """
+    start, stop = (full_time(one.get(option)) or usual for option, usual in (("start_time", "00:00:00"), ("stop_time", "23:59:59")))
+    days = weekdays(" ".join(one.words("weekdays")))
+
+    if not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d:00", text) or text == "23:59:59" for text in (start, stop)) or start == stop or start == "23:59:59" or days - set(DAYS):
+        return None
+
+    begin, end = (DAY if text == "23:59:59" else int(text[:2]) * 60 + int(text[3:5]) for text in (start, stop))
+    hours = [(begin, end)] if begin < end else [(0, end), (begin, DAY)]
+    spans = joined((day * DAY + first, day * DAY + last) for day in range(7) for first, last in hours if first < last)
+    chosen = joined((DAYS.index(day) * DAY, (DAYS.index(day) + 1) * DAY) for day in days) or [(0, WEEK)]
+    spans = common(spans, chosen)
+    return None if not spans else "" if spans == [(0, WEEK)] else text_of(spans)
 
 
 def hosts(values):
@@ -385,8 +408,9 @@ class Import:
     def rule(self, one):
         """Return a rule, None when it does something else than the files."""
         target = one.get("target").lower()
+        when = time_of(one)
 
-        if set(one.options) - RULE or target not in ("accept", "reject", "drop") or not (one.get("src") or one.get("dest")):
+        if when is None or set(one.options) - RULE or target not in ("accept", "reject", "drop") or not (one.get("src") or one.get("dest")):
             return None
 
         source, target_zone = self.ways(one)
@@ -403,13 +427,15 @@ class Import:
             "sport": ",".join(sorted(ports(one.words("src_port")))),
             "icmp": ",".join(split_unique(one.words("icmp_type"))),
             "limit": one.get("limit"),
+            "time": when,
         }
 
     def mark(self, one):
         """Return a mark, None when it is made at another moment."""
         source, target = self.ways(one)
+        when = time_of(one)
 
-        if set(one.options) - MARK or source == ANY or target == ROUTER and source != ROUTER or source == ROUTER and target == ANY:
+        if when is None or set(one.options) - MARK or source == ANY or target == ROUTER and source != ROUTER or source == ROUTER and target == ANY:
             return None
 
         shared = self.shared(one)
@@ -424,6 +450,7 @@ class Import:
             "dst": hosts(one.words("dest_ip")),
             "sport": ",".join(sorted(ports(one.words("src_port")))),
             "mark": one.get("mark").replace(" ", ""),
+            "time": when,
         }
 
     def nat(self, one):
@@ -449,7 +476,9 @@ class Import:
 
     def redirect(self, one):
         """Return a port forward, None when it is another kind."""
-        if set(one.options) - REDIRECT or one.get("target").upper() not in ("", "DNAT") or not one.get("src") or not one.get("dest_ip") or one.get("family") not in ("", "ipv4", "any"):
+        when = time_of(one)
+
+        if when is None or set(one.options) - REDIRECT or one.get("target").upper() not in ("", "DNAT") or not one.get("src") or not one.get("dest_ip") or one.get("family") not in ("", "ipv4", "any"):
             return None
 
         options = self.shared(one)
@@ -464,6 +493,7 @@ class Import:
             "src": hosts(one.words("src_ip")),
             "dst": hosts(one.words("src_dip")),
             "mark": one.get("mark").replace(" ", ""),
+            "time": when,
         }
 
 

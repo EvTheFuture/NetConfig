@@ -933,6 +933,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             ("g  WireGuard", "wireguard.conf", head_of("wireguard.conf")),
             ("f  the firewall", "firewall.conf", head_of("firewall.conf")),
             ("a  the names for addresses", "addresses.conf", head_of("addresses.conf")),
+            ("r  the names for services", "services.conf", head_of("services.conf")),
+            ("t  the names for times", "times.conf", head_of("times.conf")),
         ]
         chosen = self.choose("Edit", [text for text, _, _ in files], keys="".join(text[0] for text, _, _ in files))
 

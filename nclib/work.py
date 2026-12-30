@@ -12,7 +12,7 @@ from .backups import KEEP, Backups, Locked, compare, file_name
 from .config import GroupVlan, Port, locked, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
-from .lines import KINDS, ORDERED, ROUTERS, Line
+from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, SwitchError
 from .plan import make_plan
@@ -1051,7 +1051,7 @@ class Work:
         found.make()
 
         if only:
-            found.lines = [line for line in found.lines if line.key == only or (line.kind == "address" and f"@{line.name}" in str(next((one.options for one in found.lines if one.key == only), "")))]
+            found.lines = leaning(found.lines, only)
             found.changed = {key: line for key, line in found.changed.items() if key == only}
             found.secrets = {key: value for key, value in found.secrets.items() if key == f"wifi:{only}"}
             found.dropped = []
@@ -1129,6 +1129,24 @@ class Work:
                 odd.append(port)
 
         return odd
+
+
+def leaning(lines, key):
+    """Return one of the lines, with those of the names that it uses."""
+    found = [line for line in lines if line.key == key and line.kind not in NAMES]
+    left = list(found)
+
+    while left:
+        line = left.pop()
+
+        # A name has only names of its own kind in it
+        for kind, fields in {line.kind: ("is",)}.items() if line.kind in NAMES else NAMES.items():
+            used = {part.removeprefix("!") for field in fields for part in line.list(field)}
+            more = [one for one in lines if one.kind == kind and f"@{one.name}" in used and one not in found]
+            found += more
+            left += more
+
+    return [line for line in lines if line in found]
 
 
 def client_text(work, line):

@@ -6,7 +6,7 @@ import subprocess
 from . import view
 from .imports import kinds_text
 from .known import closed, radios, suggest, takes_many
-from .lines import FIREWALL, KINDS, ORDERED, YES, Line, check_line
+from .lines import FIREWALL, KINDS, NAMES, ORDERED, YES, Line, check_line
 from .model import ConfigError
 from .work import client_text
 
@@ -34,11 +34,13 @@ MENU = (
     ("nat", "Firewall: NAT rules", "which address the others see, where masquerading is not enough"),
     ("mark", "Firewall: marks", "packets get a number, for a route or another rule"),
     ("address", "Names for addresses", "@NAME in the firewalls, the same for all devices"),
+    ("service", "Names for services", "protocols and ports, @NAME in the firewalls of all devices"),
+    ("time", "Names for times", "days and hours, @NAME in the firewalls of all devices"),
     ("fwgroups", "Firewall: groups", "lines that more than one device gets"),
 )
 
 # What a Linux host has of it, and what the kinds are called
-LINUX = (*FIREWALL, "address", "fwgroups")
+LINUX = (*FIREWALL, *NAMES, "fwgroups")
 KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 
 FEET = {
@@ -60,7 +62,7 @@ def front_of(name, line, group=""):
     if line.kind in FIREWALL:
         return f"[{group}]/{line.kind}/" if group else f"{name}/{line.kind}/"
 
-    return {"ssid": "", "address": "", "tunnel": f"{line.parts[0]}/"}.get(line.kind, f"{name}/")
+    return {"ssid": "", **dict.fromkeys(NAMES, ""), "tunnel": f"{line.parts[0]}/"}.get(line.kind, f"{name}/")
 
 
 def fw_entries(config):
@@ -168,7 +170,7 @@ class RouterPages:
         if kind == "fwgroups":
             return ",".join(self.work.config.switches[name].fw) or "-"
 
-        if kind == "address":
+        if kind in NAMES:
             return str(len(self.work.config.of_kind(kind)))
 
         if name not in self.work.states:

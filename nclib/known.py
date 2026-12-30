@@ -42,6 +42,18 @@ SERVICES = (
     "547  DHCPv6, to the router", "853  DNS over TLS", "1883  MQTT", "5353  mDNS", "8123  Home Assistant", "51820  WireGuard",
 )
 
+# The same as protocol and port, for service= and services.conf
+NAMED_SERVICES = (
+    "tcp/22  ssh", "tcp/53  DNS", "udp/53  DNS", "udp/67  DHCP, to the router", "tcp/80  http", "udp/123  time", "tcp/443  https",
+    "udp/443  https with QUIC", "tcp/853  DNS over TLS", "tcp/1883  MQTT", "udp/5353  mDNS", "tcp/8123  Home Assistant", "udp/51820  WireGuard",
+    "icmp/echo-request  ping", "esp  IPsec", "gre  tunnels",
+)
+
+TIMES = (
+    "mon-fri/08:00-17:00  working hours", "sun-thu/22:00-06:00  the nights before a working day", "22:00-06:00  every night", "mon-fri  whole days", "sat-sun  the weekend",
+    "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+)
+
 CHANNELS = {
     "2g": ("1", "6", "11", "2", "3", "4", "5", "7", "8", "9", "10", "12", "13"),
     "5g": tuple(f"{number}" for number in (36, 40, 44, 48)) + tuple(f"{number}  shared with radar" for number in (52, 56, 60, 64, *range(100, 145, 4))) + ("149", "153", "157", "161", "165"),
@@ -49,7 +61,7 @@ CHANNELS = {
 }
 
 # The fields that take more than one value, with commas
-MANY = ("bands", "dns", "dst", "icmp", "interfaces", "is", "networks", "on", "port", "proto", "routes", "src", "via")
+MANY = ("bands", "dns", "dst", "icmp", "interfaces", "is", "networks", "on", "port", "proto", "routes", "service", "src", "time", "via")
 
 # These say all by themselves, so nothing goes with them
 ALONE = ("all", ANY, ROUTER, "*")
@@ -160,8 +172,13 @@ def address_entries(config, name, there, alone):
 
     ALONE is for a field that takes one host only.
     """
-    names = [f"@{line.name}  {line['is']}" for line in config.of_kind("address") if not (alone and ("," in line["is"] or "/" in line["is"]))]
+    names = [entry for entry in name_entries(config, "address") if not (alone and any(mark in entry.split("  ")[1] for mark in (",", "/")))]
     return once(names + ([] if alone else networks_of(config.of_kind("network", name) + there("network"))))
+
+
+def name_entries(config, kind, without=""):
+    """Return the names of a kind, but not the one that is being changed."""
+    return [f"@{line.name}  {line['is']}" for line in config.of_kind(kind) if line.name != without]
 
 
 def own_addresses(config, name, state):
@@ -237,7 +254,14 @@ def suggest(work, name, line, field, there):
 
     if key == "is":
         hosts = [f"{split_address(switch.address)[0]}  {switch.name}" for switch in config.switches.values() if not is_ip(split_address(switch.address)[0])]
-        return once(networks_of(config.of_kind("network")) + hosts)
+        names = name_entries(config, line.kind, line.name)
+        return once(names + {"service": list(NAMED_SERVICES), "time": list(TIMES)}.get(line.kind, networks_of(config.of_kind("network")) + hosts))
+
+    if key == "service":
+        return name_entries(config, "service") + list(NAMED_SERVICES)
+
+    if key == "time":
+        return name_entries(config, "time") + list(TIMES)
 
     if key in ("set", "mark"):
         return mark_entries(config)

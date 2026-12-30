@@ -4,7 +4,7 @@ import ipaddress
 
 from . import uci
 from .config import number_list
-from .firewall import nets
+from .firewall import nets, parts
 from .fw_openwrt import Firewall
 from .model import TAGGED, UNTAGGED
 from .plan import Plan, Step, check_management, describe, port_error, wanted_mark
@@ -709,7 +709,7 @@ class Router(Firewall):
     def open_port(self, line):
         """Tell when the firewall does not let the others in."""
         rules = [one for one in self.lines("rule") if not one.removed]
-        done = any(one["do"] == "accept" and one["to"] == "router" and line["port"] in one.list("port") for one in rules)
+        done = any(one["do"] == "accept" and one["to"] == "router" and line["port"] in part.list("port") for one in rules for part in parts(self.config, one))
         there = any(one.get("target").upper() == "ACCEPT" and not one.get("dest") and line["port"] in one.words("dest_port") for one in self.sections("firewall", "rule"))
 
         if self.sections("firewall", "zone") and not done and not there:

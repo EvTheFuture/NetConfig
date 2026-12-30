@@ -129,8 +129,26 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(line.key, "web")
 
     def test_menus(self):
-        self.assertEqual([kind for kind, _, _ in menu_of("linux")], ["zone", "forward", "rule", "redirect", "nat", "mark", "address", "fwgroups"])
+        self.assertEqual([kind for kind, _, _ in menu_of("linux")], ["zone", "forward", "rule", "redirect", "nat", "mark", "address", "service", "time", "fwgroups"])
         self.assertIn("ssid", [kind for kind, _, _ in menu_of("openwrt")])
+
+    def test_names_for_the_firewall(self):
+        self.work.config.put(read_line("services.conf", "web is=tcp/80,tcp/443", "test"))
+        self.work.config.put(read_line("times.conf", "worktime is=mon-fri/08:00-17:00", "test"))
+
+        for key, name in (("service", "@web"), ("time", "@worktime")):
+            field = KINDS["rule"].field(key)
+            line = Line("rule", "gw/rule/x", {})
+            self.assertTrue(takes_many(line, field))
+            known = [value_of(entry) for entry in suggest(self.work, "gw", line, field, lambda kind: [])]
+            self.assertEqual(known[0], name)
+            self.assertEqual([value for value in known if field.wrong(value)], [])
+
+            # A name is not offered for itself
+            line = Line(key, name[1:], {})
+            known = [value_of(entry) for entry in suggest(self.work, "gw", line, KINDS[key].field("is"), lambda kind: [])]
+            self.assertNotIn(name, known)
+            self.assertEqual([value for value in known if KINDS[key].field("is").wrong(value)], [])
 
     def test_stack(self):
         self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["enter"]), "")

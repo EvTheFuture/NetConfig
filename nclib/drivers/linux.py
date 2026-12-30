@@ -12,7 +12,9 @@ reaches the host, the host takes the change back by itself.
 """
 
 import shlex
+import time
 
+from ..firewall import clock_facts
 from ..fw_linux import LinuxImport, LinuxPlan
 from ..model import State, SwitchError
 from ..ssh import SshDevice, running
@@ -31,7 +33,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 part() { printf '\n@@nc %s\n' "$1"; }
 fail() { part "failed $*"; exit 0; }
 listing() { nft -s list table inet netconfig 2>/dev/null; }
-sum() { listing | md5sum | cut -d ' ' -f 1; }
+# Without a time zone, else the hours in it look changed in summer
+sum() { ( TZ=UTC0; export TZ; listing ) | md5sum | cut -d ' ' -f 1; }
 busy() { [ -d /run/netconfig/try ] && [ ! -d /run/netconfig/try/decided ]; }
 """
 
@@ -42,6 +45,16 @@ part kernel; uname -sr
 part name; cat /proc/sys/kernel/hostname
 part model; cat /sys/class/dmi/id/product_name 2>/dev/null || tr -d '\0' </proc/device-tree/model 2>/dev/null
 part uptime; cut -d . -f 1 /proc/uptime
+part clock; date '+%s %z'
+# The days of nftables are those of the kernel, which has a time zone of its
+# own: with systemd mostly UTC, else what hwclock set. Only perl can ask for it
+part kernelzone
+perl -e '
+    $call = {x86_64 => 96, aarch64 => 169, riscv64 => 169, i686 => 78, armv6l => 78, armv7l => 78}->{$ARGV[0]} or exit;
+    $zone = pack("l2", 0, 0);
+    syscall($call, 0, $zone) == 0 and print "is ", -(unpack("l2", $zone))[0];
+' "$(uname -m)" 2>/dev/null
+[ -e /run/openrc/started/hwclock ] && echo " hwclock"
 part nft; have nft && nft --version
 part sum; have nft && sum
 part loaded; have nft && listing >/dev/null && cat /run/netconfig/firewall.nft 2>/dev/null
@@ -156,7 +169,7 @@ if ! nft -f /etc/netconfig/firewall.nft; then
 fi
 
 cp /etc/netconfig/firewall.nft /run/netconfig/firewall.nft
-nft -s list table inet netconfig | md5sum | cut -d ' ' -f 1 >/run/netconfig/sum
+TZ=UTC0 nft -s list table inet netconfig | md5sum | cut -d ' ' -f 1 >/run/netconfig/sum
 """
 
 OPENRC = r"""#!/sbin/openrc-run
@@ -327,6 +340,7 @@ class Linux(SshDevice):
             "interfaces": interfaces,
             "forwarding": {"ipv4": four != "0", "ipv6": six != "0"},
             "legacy": parts["legacy"].split(),
+            "clock": self.clock(parts),
             "others": without(parts["others"], "inet netconfig"),
         }
         saved = parts["saved"] + "\n" if parts["saved"] else ""
@@ -340,6 +354,19 @@ class Linux(SshDevice):
         }
         state.info = {label: text for label, text in info.items() if text}
         return state
+
+    @staticmethod
+    def clock(parts):
+        """Return what is known about the clock, and the zone of the kernel."""
+        clock = clock_facts(parts["clock"], time.time())
+        words = parts["kernelzone"].split()
+
+        if words[:1] == ["is"]:
+            clock["kernel"] = int(words[1])
+        elif clock and "hwclock" in words:
+            clock["kernel"] = clock["zone"]
+
+        return clock
 
     def deploy(self, plan, say):
         """Load the new table, and come back to look at it.

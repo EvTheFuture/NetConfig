@@ -11,9 +11,10 @@ import ipaddress
 import os
 import re
 
-from .lines import FILES, FIREWALL, KINDS, ROUTERS, check_line, head_of, heading, key_of, quote, read_line, split_list
+from .lines import FILES, FIREWALL, KINDS, NAMES, ROUTERS, check_line, head_of, heading, key_of, quote, read_line, split_list
 from .model import ConfigError, port_key
 from .routes import ROUTES, WORDS, read_routes, split_address
+from .times import WEEK, week_of
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -412,21 +413,33 @@ class Config:
                 if group not in self.fw_groups:
                     raise ConfigError(f"switches.conf: {switch.name} has fw={group}, there is no [{group}] in firewall.conf")
 
-        for line in self.lines_of["firewall.conf"].values():
-            for field in ("src", "dst", "host"):
-                for part in line.list(field):
-                    if part.removeprefix("!").startswith("@"):
-                        self.addresses(part.removeprefix("!")[1:], line.key)
+        # Names may stand for other names, so those that nothing uses too
+        for kind in NAMES:
+            for line in self.of_kind(kind):
+                self.named(kind, line.name, f"{KINDS[kind].file}: {line.name}")
 
-    def addresses(self, name, where):
-        """Return the addresses of a @name, from addresses.conf or a device."""
-        line = self.lines_of["addresses.conf"].get(name)
+        for line in self.lines_of["firewall.conf"].values():
+            for kind, fields in NAMES.items():
+                for part in [part.removeprefix("!") for field in fields for part in line.list(field)]:
+                    if part.startswith("@"):
+                        self.named(kind, part[1:], line.key)
+
+            if line["time"] and not self.times(line):
+                raise ConfigError(f"{line.key}: time={line['time']}: nothing is left of the week")
+
+    def named(self, kind, name, where, inside=()):
+        """Return what a @name stands for, with that of the names in it."""
+        line = self.lines_of[KINDS[kind].file].get(name)
+
+        if name in inside:
+            raise ConfigError(f"{where}: @{name} has itself in it, by {' and '.join(f'@{one}' for one in inside[inside.index(name):])}")
 
         if line:
-            return line.list("is")
+            found = [one for part in line.list("is") for one in (self.named(kind, part[1:], where, (*inside, name)) if part.startswith("@") else [part])]
+            return list(dict.fromkeys(found))
 
-        if name not in self.switches:
-            raise ConfigError(f"{where}: there is no @{name}, in addresses.conf or as a device")
+        if kind != "address" or name not in self.switches:
+            raise ConfigError(f"{where}: there is no @{name}, in {KINDS[kind].file}" + (" or as a device" if kind == "address" else ""))
 
         address = split_address(self.switches[name].address)[0]
 
@@ -434,6 +447,48 @@ class Config:
             return [str(ipaddress.ip_address(address))]
         except ValueError as error:
             raise ConfigError(f"{where}: @{name} is reached by a name, {address}: give it an address in addresses.conf") from error
+
+    def addresses(self, name, where):
+        """Return the addresses of a @name, from addresses.conf or a device."""
+        return self.named("address", name, where)
+
+    def values(self, line, field):
+        """Return what a field of a line has, with that of its names."""
+        kind = next(kind for kind, fields in NAMES.items() if field in fields)
+        found = []
+
+        for part in line.list(field):
+            no = "!" if part.startswith("!") else ""
+            name = part.removeprefix("!")
+            found += [no + one for one in self.named(kind, name[1:], line.key)] if name.startswith("@") else [part]
+
+        return list(dict.fromkeys(found))
+
+    def times(self, line):
+        """Return when a line holds, as spans of the week; for always all of it."""
+        return week_of(self.values(line, "time")) if line["time"] else [(0, WEEK)]
+
+    def names_in(self, lines):
+        """Return the names that lines use, by kind, with those inside of them.
+
+        Each has what its line says; the name of a device has its address.
+        """
+        found = {}
+
+        for kind, fields in NAMES.items():
+            left = [(part.removeprefix("!")[1:], line.key) for line in lines for field in fields for part in line.list(field) if part.removeprefix("!").startswith("@")]
+
+            while left:
+                name, where = left.pop(0)
+
+                if (kind, name) in found:
+                    continue
+
+                line = self.lines_of[KINDS[kind].file].get(name)
+                found[kind, name] = line.list("is") if line else self.named(kind, name, where)
+                left += [(part[1:], where) for part in found[kind, name] if part.startswith("@")]
+
+        return found
 
     def load_lines(self, file):
         """Read one of the files about routers and access points."""
@@ -488,7 +543,7 @@ class Config:
             mine = {line.parts[0] for line in found if line.device == device and not line["key"]}
             return [line for line in found if line.parts[0] in mine]
 
-        if kind == "address":
+        if kind in NAMES:
             return found
 
         own = [line for line in found if line.device == device]

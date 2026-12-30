@@ -234,6 +234,21 @@ gw/nat/mail          do=snat to=wan src=10.0.20.25 address=198.51.100.25
 gw/mark/vpn          set=0x10/0xff from=lan src=10.0.20.40
 vm1/zone/lan         interfaces=eth0,wg* input=reject output=accept forward=reject
 
+# addresses.conf: a name may have other names in it
+staff         is=@admins,10.0.30.0/24
+
+# services.conf: protocol and port, for service=@NAME
+web           is=tcp/80,tcp/443,udp/443
+basics        is=@web,udp/53,icmp/echo-request
+
+# times.conf: days and hours, for time=@NAME
+worktime      is=mon-fri/08:00-17:00
+schoolnights  is=sun-thu/21:00-06:00
+
+# firewall.conf
+gw/rule/kids         do=reject from=kids to=wan service=@web time=@schoolnights
+gw/rule/office       do=accept from=guest to=lan service=@basics time=@worktime
+
 [servers]
 rule/web             do=accept from=any to=router proto=tcp port=80,443
 rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
@@ -242,6 +257,9 @@ rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
 - **Groups**: the lines under `[servers]` go to every device with `fw=servers`
   in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
   first, and one with the same name takes the place of that of the group.
+- **Names** stand for addresses, services or times, and are the same for all
+  devices. `service=` takes the place of `proto=`, `port=` and `icmp=`. Without
+  a name it works too, like `service=tcp/80,udp/443` or `time=sat-sun`.
 - **Order**: the first rule that fits decides. OpenWrt looks at rules for all
   zones before those of one zone; where that would change the result,
   netconfig writes such a rule once for every zone, like `ssh (guest)`.
@@ -260,6 +278,40 @@ On OpenWrt all of it is in the usual settings, so LuCI shows it: rules and
 marks under Traffic Rules, NAT rules under NAT Rules. Where OpenWrt takes one
 address or port only, a line becomes more than one, like `web (2)`.
 
+### Times
+
+`time=` is for rules, port forwards and marks. Outside of its time a rule is as
+if it was not there, so the next one that fits decides. `time=!@worktime` is all
+the other time.
+
+- A time over midnight belongs to the day it begins on: `fri/22:00-06:00` ends
+  on Saturday morning.
+- **It is for new connections.** One that is open goes on when the time is
+  over, like a film or a game. On a Linux host `cut=yes` ends those as well, a
+  few seconds later. OpenWrt cannot do that in its settings; a note says so.
+- **The clock is that of the device**, with its time zone. A note tells when it
+  is another one than here, or wrong by more than two minutes. OpenWrt and
+  Alpine have UTC until one is set.
+- **Summer time**: nftables gets the hours in UTC, once, when the rules are
+  loaded. After the clocks change all times are an hour off until they are
+  loaded again. netconfig says so when it asks the device (`u` does it on a
+  Linux host), a restart does it too. To have it done by itself, once a night:
+
+  ```
+  # OpenWrt: System, Scheduled Tasks
+  0 4 * * * service system reload; service firewall reload
+
+  # Linux host: crontab of root, after s. It loads what was saved
+  0 4 * * * sh /etc/netconfig/load
+  ```
+
+- A device without a battery for its clock, like most routers, starts with an
+  old time until it reaches a time server. Until then a rule with `time=` may
+  hold or not.
+- LuCI shows the times of rules and marks under Time Restrictions. It does not
+  show those of port forwards, but they are in the settings. A rule with more
+  than one service or time becomes more than one there, like `kids (2)`.
+
 ### Linux hosts
 
 `type=linux`, over ssh as root, or as `user=` with sudo or doas that ask for no
@@ -276,8 +328,8 @@ password. The host needs nftables, nothing else is installed.
 - `s` saves: `/etc/netconfig/firewall.nft`, and a service `netconfig-fw` that
   loads it when the host starts (OpenRC or systemd). Until then a restart
   leaves the host without these rules.
-- Only here: `from=router` for port forwards, and marks by `user=` or
-  `cgroup=` of the program that sends.
+- Only here: `from=router` for port forwards, marks by `user=` or `cgroup=` of
+  the program that sends, and `cut=` for rules with a time.
 - `I` takes back what netconfig made there, not the rules of others.
 - A port forward without `dst=` is for the addresses of the host only. OpenWrt
   takes everything that comes from the zone to that port. And what a zone with
@@ -567,7 +619,8 @@ switch is asked. The address, QoS and the other settings are not.
   use the marks.
 - The firewall of Linux hosts has not been used on a real host. Its rules were
   tried with real packets against those that OpenWrt 25.12 makes of the same
-  lines, over IPv4. The service that loads them at the start was not started
+  lines, over IPv4. Times were tried with real packets here, on OpenWrt only
+  that its firewall takes them. The service that loads them at the start was not started
   by a real OpenRC or systemd.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state.
