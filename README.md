@@ -25,6 +25,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
+| `w` | the [way to a switch](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
@@ -80,10 +81,42 @@ In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
 shows what it has now and what it gets, and `u` deploys it.
 
+## The way to a device
+
+As in the hosts file of AutoUpdate, for every kind of device. `w` in the
+overview sets it, jump hosts are chosen from a list there; or in
+`switches.conf`:
+
+```
+sw1    10.0.0.1    via=root@gw.example.org
+ap1    10.0.20.5   type=openwrt wait=1 alt=10.9.0.5 alt-wait=2 alt=10.0.20.5 alt-via=root@10.9.0.1
+deep   10.20.0.5   via=root@gw.example.org,admin@10.10.0.1:2222
+```
+
+| | |
+|---|---|
+| `via=[USER@]JUMP[:PORT]` | through this ssh jump host; several with commas, in the order they are passed |
+| `wait=S` | seconds to connect before the next way is tried, 5 when not given |
+| `alt=ADDRESS[:PORT]` | another way, tried when the usual one does not answer. Each further `alt=` starts one more |
+| `alt-via=`, `alt-wait=` | the same for that way. `alt-via=` without `alt=` goes to the usual address |
+
+- The way that worked last is tried first the next time, the notes in the
+  overview name it when it is not the usual one. `--route primary`, `--route
+  alt`, `--route alt2` take that one alone.
+- The web page of an Omada switch goes through the jump host too. The switch
+  then sees the address of the jump host, which has to be one that may manage
+  it.
+- A jump host needs an ssh key that fits (nothing asks for its password), and
+  has to allow forwarding (`AllowTcpForwarding yes`; Alpine has no there).
+- The ssh host key of a device with a jump host or more than one way is kept
+  under its name, as the same address can be another device elsewhere.
+- The user is that of `user=` on every way, and the port that of the usual
+  address unless `alt=` has its own.
+
 ## OpenWrt
 
 Reached over ssh as root (`user=` for another one), with a key when one fits,
-else with a password. What is in `~/.ssh/config` counts, jump hosts too. A
+else with a password. What is in `~/.ssh/config` counts too. A
 host key that is new is taken, one that changed is refused. Nothing is
 installed there.
 
@@ -238,4 +271,5 @@ has to have is in `nclib/drivers/__init__.py`.
 python3 tests/test_all.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
+python3 tests/test_routes.py
 ```

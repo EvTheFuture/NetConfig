@@ -1,5 +1,6 @@
 """What is done at the switches: ask, import, apply."""
 
+import dataclasses
 import ipaddress
 import json
 import os
@@ -7,13 +8,14 @@ import time
 
 from . import uci
 from .config import GroupVlan, Port, split_unique, state_dir, write_private
-from .drivers import driver_of, user_of
+from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, Line
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, SwitchError
 from .plan import make_plan
 from .router import LOCKED, tunnel_interface, vias, vlan_of
+from .routes import Tunnel
 
 # The title of every question for the master password
 MASTER = "Master password of netconfig"
@@ -42,6 +44,15 @@ class Work:
         self.asked = {}
         self.failed = {}
         self.imported = []
+
+        # Which route to take: auto for the first that answers, or its name
+        self.route = "auto"
+
+        # Gets a line when a route does not answer, or another one is taken
+        self.tell = lambda text: None
+
+        # The route that worked last, by switch
+        self.taken = {}
         self.load_cache()
 
     def cache_path(self, name):
@@ -59,17 +70,125 @@ class Work:
             except (OSError, KeyError, TypeError, ValueError):
                 continue
 
+        try:
+            with open(self.routes_path(), encoding="utf-8") as handle:
+                self.taken = {str(name): str(route) for name, route in json.load(handle).items()}
+        except (OSError, AttributeError, ValueError):
+            pass
+
+    @staticmethod
+    def routes_path():
+        """Return the file with the route that worked last for each switch."""
+        return os.path.join(state_dir(), "routes.json")
+
+    def other_way(self, name):
+        """Return the route a switch was last reached by, not the usual one."""
+        return next((route for route in self.config.switches[name].routes[1:] if route.name == self.taken.get(name)), None)
+
+    def reach(self, name):
+        """Find a way to a switch, and return its driver before the login.
+
+        With more than one route the first that answers is taken: the one that
+        worked last, then the others in the order of the line.
+        """
+        switch = self.config.switches[name]
+        routes = switch.routes
+        order = [route for route in routes if self.route in ("auto", route.name)]
+        failed = []
+
+        if not order:
+            raise SwitchError(f"{name} has no route {self.route} (its routes: {' '.join(route.name for route in routes)})")
+
+        order.sort(key=lambda route: route.name != self.taken.get(name))
+
+        for route in order:
+            tunnel = Tunnel(route, port_of(switch)) if route.via else None
+
+            # With one address and no jump host it is known by its address
+            alias = name if tunnel or len(routes) > 1 else ""
+            there = dataclasses.replace(switch, address=route.address, through=tunnel, alias=alias)
+
+            try:
+                if tunnel:
+                    tunnel.open()
+
+                driver = driver_of(switch)(there)
+                driver.through = tunnel
+
+                if len(order) > 1:
+                    driver.probe(route.wait)
+            except SwitchError as error:
+                why = (tunnel.why() if tunnel else "") or str(error)
+                failed.append(f"{route.text}: {why}")
+                self.close(tunnel)
+
+                if len(order) > 1:
+                    self.tell(f"{name}: {route.text} does not answer ({why})")
+
+                continue
+            except BaseException:
+                self.close(tunnel)
+                raise
+
+            if route.name != "primary":
+                self.tell(f"{name}: taking the alternative, {route.text}")
+
+            if len(routes) > 1:
+                self.remember_route(name, route)
+
+            return driver
+
+        if len(failed) == 1:
+            raise SwitchError(failed[0])
+
+        many = "neither route" if len(failed) == 2 else f"none of the {len(failed)} routes"
+        raise SwitchError(f"{many} answered: {'; '.join(failed)}")
+
+    def remember_route(self, name, route):
+        """Keep which route worked, it is tried first the next time."""
+        if self.taken.get(name) != route.name:
+            self.taken[name] = route.name
+            write_private(self.routes_path(), json.dumps(self.taken, indent=1))
+
+    @staticmethod
+    def close(tunnel):
+        """Close the way through jump hosts, when there is one."""
+        if tunnel:
+            tunnel.close()
+
     def connect(self, name):
         """Log in to a switch and return its driver."""
-        switch = self.config.switches[name]
-        driver = driver_of(switch)(switch)
-        user = user_of(switch)
+        driver = self.reach(name)
+
+        try:
+            self.log_in(name, driver)
+        except LoginError:
+            self.close(driver.through)
+            raise
+        except SwitchError as error:
+            # The jump host knows better why nothing came back
+            why = driver.through.why() if driver.through else ""
+            self.close(driver.through)
+
+            if why:
+                raise SwitchError(why) from error
+
+            raise
+        except BaseException:
+            self.close(driver.through)
+            raise
+
+        return driver
+
+    def log_in(self, name, driver):
+        """Log in with a key, or a saved or typed password."""
+        user = user_of(self.config.switches[name])
 
         # With a key of ssh nobody has to type anything
         if getattr(driver, "KEYS", False):
             try:
                 driver.login(None)
-                return driver
+                return
             except NeedPassword:
                 pass
 
@@ -110,8 +229,6 @@ class Work:
             except ConfigError as error:
                 self.leave(driver)
                 raise SwitchError(str(error)) from error
-
-        return driver
 
     def new_login(self, name, user):
         """Use another user on a switch, and ask for the password again."""
@@ -363,14 +480,15 @@ class Work:
         finally:
             self.leave(driver)
 
-    @staticmethod
-    def leave(driver):
+    def leave(self, driver):
         """Log out. A switch that is gone ends the session by itself."""
         if driver:
             try:
                 driver.logout()
             except SwitchError:
                 pass
+            finally:
+                self.close(driver.through)
 
     def plan(self, name, state=None):
         """Return the plan of a switch from what it last said."""

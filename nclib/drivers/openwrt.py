@@ -19,6 +19,7 @@ from .. import uci
 from ..config import natural
 from ..model import TAGGED, UNTAGGED, LoginError, NeedPassword, State, SwitchError, Vlan
 from ..router import Router, addresses, vlan_of
+from ..routes import ANSWER_S, split_address
 
 TIMEOUT_S = 60
 
@@ -206,12 +207,17 @@ part kept
 """
 
 
+class HostKeyError(SwitchError):
+    """It answers, with another host key than before."""
+
+
 class OpenWrt:
     """One device. Every script is a connection of its own."""
 
     TYPE = "openwrt"
     MAX_VLANS = 4094
     USER = "root"
+    PORT = 22
 
     # A key of ssh is tried before a password is asked for
     KEYS = True
@@ -242,16 +248,21 @@ class OpenWrt:
 
     # The connection
 
-    def command(self):
+    def command(self, wait=10):
         """Return the command that runs a script of its input there."""
-        host, colon, port = self.switch.address.partition(":")
-
-        # An IPv6 address has more than one
-        if ":" in port:
-            host, colon, port = self.switch.address.strip("[]"), "", ""
+        host, port = split_address(self.switch.address)
 
         # A new host key is taken, a changed one is refused
-        options = ["StrictHostKeyChecking=accept-new", "ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=4", "LogLevel=ERROR", "ClearAllForwardings=yes"]
+        options = ["StrictHostKeyChecking=accept-new", f"ConnectTimeout={wait}", "ServerAliveInterval=5", "ServerAliveCountMax=4", "LogLevel=ERROR", "ClearAllForwardings=yes"]
+
+        if self.switch.alias:
+            options += [f"HostKeyAlias={self.switch.alias}"]
+
+        if self.switch.through:
+            # What ~/.ssh/config has for the address counts, but not its way
+            # there. A shared connection could be one to another device
+            options += ["HostName=127.0.0.1", "ProxyJump=none", "ControlPath=none"]
+            port = self.switch.through.port
 
         if self.password is None:
             options += ["BatchMode=yes"]
@@ -263,10 +274,13 @@ class OpenWrt:
         for option in options:
             words += ["-o", option]
 
-        return words + (["-p", port] if colon else []) + ["-l", self.user, "--", host]
+        return words + (["-p", str(port)] if port else []) + ["-l", self.user, "--", host]
 
-    def run(self, script, command="sh -s", timeout=TIMEOUT_S):
+    def run(self, script, command="sh -s", timeout=TIMEOUT_S, wait=10):
         """Run a script there and return its output as bytes."""
+        if self.switch.through:
+            self.switch.through.ensure()
+
         environment = dict(os.environ)
 
         # Read as a whole first: a program in it could take the rest of it
@@ -285,7 +299,7 @@ class OpenWrt:
                 environment.update({"SSH_ASKPASS": helper, "SSH_ASKPASS_REQUIRE": "force", "NETCONFIG_ASKPASS": self.password})
 
             try:
-                done = subprocess.run([*self.command(), command], input=script.encode("utf-8"), capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
+                done = subprocess.run([*self.command(wait), command], input=script.encode("utf-8"), capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
             except FileNotFoundError as error:
                 raise SwitchError("ssh is not installed (apk add openssh-client)") from error
             except subprocess.TimeoutExpired as error:
@@ -311,8 +325,9 @@ class OpenWrt:
             return LoginError(f"wrong user or password, tried as {self.user} (l changes it)")
 
         if "HOST IDENTIFICATION HAS CHANGED" in text or "Host key verification failed" in text:
-            host = self.switch.address
-            return SwitchError(f"the ssh host key of {host} is another one than before. After a new installation that is right, then: ssh-keygen -R {host}")
+            host, port = split_address(self.switch.address)
+            name = self.switch.alias or (f"[{host}]:{port}" if port and port != self.PORT else host)
+            return HostKeyError(f"the ssh host key of {self.switch.name} is another one than before. After a new installation that is right, then: ssh-keygen -R '{name}'")
 
         return SwitchError(f"ssh: {last}")
 
@@ -333,6 +348,13 @@ class OpenWrt:
                 raise SwitchError(name[7:])
 
         return {name: "\n".join(lines).strip("\n") for name, lines in found.items()}
+
+    def probe(self, wait):
+        """Look if its ssh answers at all; a refused login is an answer."""
+        try:
+            self.run("exit 0\n", timeout=wait + ANSWER_S, wait=wait)
+        except (LoginError, HostKeyError):
+            pass
 
     def login(self, password):
         """Look if there is a way in, with a key when PASSWORD is None."""

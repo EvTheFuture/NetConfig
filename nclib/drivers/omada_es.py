@@ -5,14 +5,17 @@ Worked out from the web pages of the ES210X-M2 firmware 1.0.1 and 1.0.4.
 
 import base64
 import hashlib
+import http.client
 import json
 import re
 import secrets
+import socket
 import ssl
 import urllib.error
 import urllib.request
 
 from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
+from ..routes import ANSWER_S, split_address
 
 TIMEOUT_S = 20
 
@@ -54,6 +57,39 @@ class HttpError(SwitchError):
         self.raw = raw
 
 
+def through_tunnel(tunnel, context):
+    """Return the handlers that open every address through a tunnel.
+
+    The requests, and the certificate that is expected, stay those of the
+    address of the switch.
+    """
+    def connect(self):
+        self.sock = socket.create_connection(("127.0.0.1", tunnel.port), self.timeout)
+
+    def connect_tls(self):
+        connect(self)
+        self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
+
+    plain = type("Plain", (http.client.HTTPConnection,), {"connect": connect})
+    tls = type("Tls", (http.client.HTTPSConnection,), {"connect": connect_tls})
+
+    class Http(urllib.request.HTTPHandler):
+        """HTTP through the tunnel."""
+
+        def http_open(self, req):
+            """Open a request."""
+            return self.do_open(plain, req)
+
+    class Https(urllib.request.HTTPSHandler):
+        """HTTPS through the tunnel."""
+
+        def https_open(self, req):
+            """Open a request."""
+            return self.do_open(tls, req)
+
+    return [Http(), Https()]
+
+
 def rsa_encrypt(text, modulus_hex, exponent_hex):
     """Encrypt with RSA PKCS#1 v1.5, as firmware 1.0.4 wants it over HTTP."""
     modulus = int(modulus_hex, 16)
@@ -76,7 +112,13 @@ class OmadaEs:
     TYPE = "omada-es"
     MAX_VLANS = 32
 
+    @staticmethod
+    def PORT(switch):
+        """Return the port of the web page."""
+        return 443 if switch.options.get("https") == "yes" else 80
+
     def __init__(self, switch):
+        self.switch = switch
         self.user = switch.options.get("user") or "admin"
         self.https = switch.options.get("https") == "yes"
         self.base = f"{'https' if self.https else 'http'}://{switch.address}"
@@ -85,14 +127,18 @@ class OmadaEs:
         self.free_ports = []
         handlers = [urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor()]
 
-        if self.https:
-            context = ssl.create_default_context()
+        context = ssl.create_default_context() if self.https else None
 
+        if self.https:
             if switch.options.get("insecure") == "yes":
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
 
-            handlers.append(urllib.request.HTTPSHandler(context=context))
+            if not switch.through:
+                handlers.append(urllib.request.HTTPSHandler(context=context))
+
+        if switch.through:
+            handlers += through_tunnel(switch.through, context)
 
         self.opener = urllib.request.build_opener(*handlers)
 
@@ -104,8 +150,28 @@ class OmadaEs:
 
         return f"the name {name!r} does not fit: at most 10 letters, digits and _"
 
-    def fetch(self, path, body=None):
+    def probe(self, wait):
+        """Look if a web page answers at all."""
+        if not self.switch.through:
+            try:
+                socket.create_connection(split_address(self.switch.address, self.PORT(self.switch)), wait).close()
+            except OSError as error:
+                raise SwitchError(f"no answer: {error}") from error
+
+        try:
+            self.fetch("/", timeout=wait + ANSWER_S)
+        except HttpError:
+            pass
+        except SwitchError as error:
+            # A certificate that does not hold is an answer too
+            if not isinstance(getattr(error.__cause__, "reason", None), ssl.SSLCertVerificationError):
+                raise
+
+    def fetch(self, path, body=None, timeout=TIMEOUT_S):
         """Send one request and return the raw answer."""
+        if self.switch.through:
+            self.switch.through.ensure()
+
         data = None if body is None else json.dumps(body).encode("utf-8")
         headers = {
             "Content-Type": "application/json;charset=utf-8",
@@ -120,7 +186,7 @@ class OmadaEs:
         request = urllib.request.Request(self.base + path, data=data, headers=headers)
 
         try:
-            with self.opener.open(request, timeout=TIMEOUT_S) as reply:
+            with self.opener.open(request, timeout=timeout) as reply:
                 return reply.read()
         except urllib.error.HTTPError as error:
             try:

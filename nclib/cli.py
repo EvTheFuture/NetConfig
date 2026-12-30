@@ -3,6 +3,8 @@
 import argparse
 import getpass
 import os
+import re
+import signal
 import sys
 
 from . import view
@@ -162,7 +164,15 @@ def main():
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
     parser.add_argument("--save", action="store_true", help="save on the switches what they run now; or what --apply made")
     parser.add_argument("--group", help="the VLAN group for --import")
+    parser.add_argument("--route", default="auto", metavar="ROUTE", help="auto: the way that answers; or primary, alt, alt2...: this one alone, without trying the others")
     options = parser.parse_args()
+
+    if not re.fullmatch(r"auto|primary|alt([2-9]|[1-9][0-9])?", options.route):
+        parser.error("--route takes auto, primary, alt, or alt2, alt3... for a further route of the switch")
+
+    # Ended from outside, the ways through jump hosts are closed as well
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, lambda what, _: sys.exit(128 + what))
 
     if options.save and (options.status or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master):
         parser.error("--save goes alone or with --apply")
@@ -172,6 +182,8 @@ def main():
             print(f"netconfig: the files of switchctl are in {path} now", file=sys.stderr)
 
         work = Work(Config(), ask)
+        work.route = options.route
+        work.tell = lambda text: print(text, file=sys.stderr)
 
         if options.master:
             work.change_master()

@@ -11,7 +11,15 @@ check_name(name), and these methods, which raise SwitchError when it fails:
     apply(step)        make one plan.Step
     save()             keep the changes over a restart
 
-and these, where it is not like a switch with a web page:
+    probe(wait)        look if it answers at all, within WAIT seconds to connect;
+                       only asked of a switch with more than one route
+
+A driver gets a Switch of switches.conf. Its address is that of the route in
+use. When its through is set it connects to 127.0.0.1 and the port
+through.port instead, and calls through.ensure() before that. PORT is the port
+of the switch when the address has none, a number or a function of the switch.
+
+And these, where it is not like a switch with a web page:
 
     USER               the user it is logged in as when there is no user=
     KEYS               login(None) works with a key, a password is only asked
@@ -63,6 +71,12 @@ def find_drivers():
 def user_of(switch):
     """Return the user that a switch is logged in to with."""
     return switch.options.get("user") or getattr(driver_of(switch), "USER", "admin")
+
+
+def port_of(switch):
+    """Return the port that a switch is reached at when its address has none."""
+    port = driver_of(switch).PORT
+    return port(switch) if callable(port) else port
 
 
 def driver_of(switch):

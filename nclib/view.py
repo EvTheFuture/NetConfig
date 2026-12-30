@@ -97,6 +97,11 @@ def overview(work):
             ]
             text = " ".join(cells) + "  " + why
 
+            other = work.other_way(switch.name)
+
+            if state and other:
+                why += f"; reached by {other.text}"
+
             if state and work.saved(switch.name)[0] is None:
                 why += "; it is not known if the switch saved its settings (s saves)"
 

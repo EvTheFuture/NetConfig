@@ -14,6 +14,7 @@ from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
 from .pages import RouterPages
 from .plan import port_after
+from .routes import Route, split_address, write_routes
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -33,6 +34,8 @@ n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
 a       add a switch
+w       the way to the switch: through jump hosts, and other addresses that
+        are tried when the usual one does not answer
 l       logins: change or clear the password of the switch, and the
         master password
 e       edit the files
@@ -124,6 +127,7 @@ class Screen:
                 curses.init_pair(number, colour, -1)
                 self.colours[name] = curses.color_pair(number)
 
+        work.tell = self.say
         work.ask = lambda title, question: self.prompt(title, question, hidden=True)
 
     def put(self, row, column, text, style=0):
@@ -682,11 +686,13 @@ class Overview(RouterPages, Screen):
         name = self.prompt("Add a switch", "Its name")
         address = self.prompt("Add a switch", f"The address of {name}") if name else None
 
-        if not address:
+        via = self.jump_hosts(name, "") if address else None
+
+        if via is None:
             return
 
         if kind == 1:
-            self.work.config.put_switch(name, address, {"type": "openwrt"})
+            self.work.config.put_switch(name, address, {"type": "openwrt", "via": via})
 
             # A key of ssh may be enough, else the password is asked for
             self.refresh_all([name])
@@ -695,8 +701,96 @@ class Overview(RouterPages, Screen):
         stack = self.ask_stack(name)
 
         if stack is not None:
-            self.work.config.put_switch(name, address, {"stack": stack})
+            self.work.config.put_switch(name, address, {"stack": stack, "via": via})
             self.login(name)
+
+    def ways(self, name):
+        """The ways to a switch: change them, add one, remove one."""
+        chosen = 0
+
+        while True:
+            switch = self.work.config.switches[name]
+            routes = switch.routes
+            lines = [f"{'Another way' if number else 'The usual way':<14} {route.text}, waits {route.wait} s" for number, route in enumerate(routes)]
+            chosen = self.choose(f"The way to {name}", lines + ["Add another way, tried when these do not answer"], chosen)
+
+            if chosen is None:
+                return
+
+            if chosen < len(routes):
+                routes = self.way(name, routes, chosen)
+            else:
+                address = self.prompt(f"Another way to {name}", "Its address on that way", switch.address)
+                via = self.jump_hosts(name, "") if address else None
+                routes = None if via is None else routes + [Route("", address.strip(), via)]
+
+            if routes:
+                options = {**switch.options, **write_routes(routes)}
+                self.work.config.put_switch(name, routes[0].address, options)
+
+    def way(self, name, routes, number):
+        """Change one way to a switch; return all of them, None for Esc."""
+        route = routes[number]
+        options = [f"Address      {route.address}", f"Jump host    {route.via or 'none, it is reached directly'}", f"Wait         {route.wait} seconds to connect, then the next way is tried"]
+        kind = self.choose(f"The way to {name}: {route.text}", options + (["Remove this way"] if number else []))
+
+        if kind == 0:
+            address = self.prompt(f"The way to {name}", "The address", route.address)
+
+            if not address:
+                return None
+
+            route.address = address.strip()
+        elif kind == 1:
+            via = self.jump_hosts(name, route.via)
+
+            if via is None:
+                return None
+
+            route.via = via
+        elif kind == 2:
+            wait = self.prompt(f"The way to {name}", "Seconds to connect before the next way is tried", str(route.wait))
+
+            if not wait:
+                return None
+
+            if not wait.isascii() or not wait.isdigit() or int(wait) == 0:
+                raise ConfigError("the seconds are a number above 0")
+
+            route.wait = int(wait)
+        elif kind == 3:
+            routes.pop(number)
+        else:
+            return None
+
+        return routes
+
+    def jump_hosts(self, name, now):
+        """Let the jump hosts be chosen; return them, None for Esc."""
+        found = {"": "None, directly"}
+
+        # A device that is behind another one is passed after that one
+        for switch in self.work.config.switches.values():
+            if switch.kind == "openwrt" and switch.name != name:
+                host, port = split_address(switch.address)
+                hop = f"{user_of(switch)}@{f'[{host}]' if ':' in host else host}" + (f":{port}" if port else "")
+                via = switch.options.get("via")
+                hops = f"{via},{hop}" if via else hop
+                found.setdefault(hops, f"{switch.name:<14} {hops}")
+
+        # And those in use for other devices
+        for switch in self.work.config.switches.values():
+            for route in switch.routes:
+                found.setdefault(route.via, f"{'':<14} {route.via}")
+
+        values = list(found)
+        place = self.choose(f"Reach {name} through", list(found.values()) + ["Another one, or several: type it"], values.index(now) if now in values else 0)
+
+        if place is None or place < len(values):
+            return None if place is None else values[place]
+
+        typed = self.prompt(f"Reach {name} through", "[USER@]JUMP[:PORT], several with commas in the order they are passed", now)
+        return typed.strip() if typed else None
 
     def logins(self, name):
         """The menu of the passwords; NAME is None when the row is no switch."""
@@ -971,6 +1065,8 @@ class Overview(RouterPages, Screen):
             self.import_one(row[1])
         elif key == "a":
             self.add_switch()
+        elif key == "w" and row and row[0] == "switch":
+            self.ways(row[1])
         elif key == "l":
             self.logins(row[1] if row and row[0] == "switch" else None)
         elif key == "e":

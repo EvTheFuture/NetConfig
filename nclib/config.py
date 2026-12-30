@@ -10,6 +10,7 @@ import re
 
 from .lines import FILES, KINDS, check_line, head_of, read_line
 from .model import ConfigError, port_key
+from .routes import ROUTES, WORDS, read_routes
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -24,6 +25,14 @@ SWITCHES_HEAD = """\
 #          https=yes     omada-es: use HTTPS; with insecure=yes any
 #                        certificate goes
 #          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
+#
+# The way there, when it is not reached directly or not always:
+#          via=[USER@]JUMP[:PORT]   through this ssh jump host, or several with
+#                        commas, in the order they are passed
+#          wait=S        seconds to connect before the next way is tried (5)
+#          alt=ADDRESS   another way, for when the usual one does not answer,
+#                        with alt-via= and alt-wait= of its own. Each further
+#                        alt= starts one more
 #
 # NAME       ADDRESS            OPTIONS
 """
@@ -53,7 +62,7 @@ PORTS_HEAD = """\
 """
 
 # What a line of switches.conf can have
-OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge")
+OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge") + WORDS
 
 
 @dataclasses.dataclass
@@ -63,6 +72,17 @@ class Switch:
     name: str
     address: str
     options: dict
+
+    # Only while it is asked: the routes.Tunnel that leads to it, and the
+    # name that ssh keeps its host key under when its address can vary
+    through: object = None
+    alias: str = ""
+
+    @property
+    def routes(self):
+        """The ways to it, the usual one first."""
+        words = [f"{key}={self.options[key]}" for key in ("via", "wait") if self.options.get(key)]
+        return read_routes(self.address, words + self.options.get(ROUTES, "").split(), self.name)
 
     @property
     def groups(self):
@@ -354,7 +374,12 @@ class Config:
                 if not equals or key not in OPTIONS:
                     raise ConfigError(f"{where}: unknown option {word!r}")
 
-                options[key] = value
+                if key.startswith("alt"):
+                    options[ROUTES] = f"{options.get(ROUTES, '')} {word}".strip()
+                else:
+                    options[key] = value
+
+            read_routes(words[1], [word for word in words[2:] if word.partition("=")[0] in WORDS], where)
 
             if "stack" in options and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[1-9]", options["stack"]):
                 raise ConfigError(f"{where}: expected stack=NAME/NUMBER, the number from 1 to 9")
@@ -524,7 +549,7 @@ class Config:
 
     def put_switch(self, name, address, options):
         """Add a switch, or change its line."""
-        words = " ".join(f"{key}={value}" for key, value in options.items() if value)
+        words = " ".join(value if key == ROUTES else f"{key}={value}" for key, value in options.items() if value)
         self.put_line("switches.conf", SWITCHES_HEAD, name, f"{name:<12} {address:<18} {words}".rstrip())
 
     def put_port(self, name, port, use, description):
