@@ -12,7 +12,7 @@ from .backups import KEEP, Backups, Locked, compare, file_name
 from .config import GroupVlan, Port, locked, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
-from .lines import KINDS, Line
+from .lines import KINDS, ORDERED, ROUTERS, Line
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, SwitchError
 from .plan import make_plan
@@ -345,13 +345,19 @@ class Work:
         else:
             self.secrets[name] = value
 
-    def sort_rule(self, name, state, key):
+    def sort_rule(self, name, found, key):
         """Put a rule that was taken alone where it is on the device."""
-        lines = self.config.of_kind("rule", name)
-        labels = [one.get("name") for one in uci.sections(state, "firewall", "rule")]
-        place = next((index for index, line in enumerate(lines) if line.key == key), 0)
+        line = next((line for line in found.lines if line.key == key), None)
 
-        while place > 0 and lines[place - 1].label in labels and labels.index(lines[place - 1].label) > labels.index(lines[place].label):
+        if not line or line.kind not in ORDERED:
+            return
+
+        # Those of its groups come after its own
+        lines = [one for one in self.config.of_kind(line.kind, name) if not one.group]
+        labels = found.labels(line.kind)
+        place = next((index for index, one in enumerate(lines) if one.key == key), 0)
+
+        while place > 0 and lines[place - 1].label in labels and labels.index(lines[place - 1].label) > labels.index(line.label):
             self.config.swap(lines[place - 1], lines[place])
             lines[place - 1:place + 1] = [lines[place], lines[place - 1]]
             place -= 1
@@ -661,7 +667,7 @@ class Work:
 
     def places(self, line):
         """Return the devices that a line of the files is about."""
-        return [name for name, switch in self.config.switches.items() if switch.kind == "openwrt" and any(one.key == line.key for one in self.config.of_kind(line.kind, name))]
+        return [name for name, switch in self.config.switches.items() if switch.kind in ROUTERS and any(one.key == line.key for one in self.config.of_kind(line.kind, name))]
 
     def on_devices(self, line):
         """Return where it is, by device: "own" or "there"."""
@@ -683,9 +689,14 @@ class Work:
                 if line.removed and not self.on_devices(line) and all(place in self.states for place in self.places(line)):
                     self.config.drop(line)
 
+    def importer(self, name, state, states):
+        """Return what makes lines of what a device has."""
+        switch = self.config.switches[name]
+        return getattr(driver_of(switch), "IMPORT", Import)(switch, self.config, state, states)
+
     def there(self, name):
         """Return the lines for what a device has and the files do not."""
-        found = Import(self.config.switches[name], self.config, self.states[name], self.states)
+        found = self.importer(name, self.states[name], self.states)
         found.secret = lambda key: self.secret(key) if self.logins.is_open else None
         return found.make()
 
@@ -1021,7 +1032,7 @@ class Work:
         state = self.refresh(name)
         odd = self.import_vlans(name, group, state) if group else []
 
-        if state.uci:
+        if state.uci or self.config.switches[name].kind in ROUTERS:
             odd = [f"port {port}" for port in odd] + self.import_router(name, state)
 
         return odd
@@ -1035,12 +1046,12 @@ class Work:
         if any(section[1] == "wifi-iface" and section[2].get("key") for section in state.uci.get("wireless", [])):
             self.unlock()
 
-        found = Import(self.config.switches[name], self.config, state, {**self.states, name: state})
+        found = self.importer(name, state, {**self.states, name: state})
         found.secret = self.secret
         found.make()
 
         if only:
-            found.lines = [line for line in found.lines if line.key == only]
+            found.lines = [line for line in found.lines if line.key == only or (line.kind == "address" and f"@{line.name}" in str(next((one.options for one in found.lines if one.key == only), "")))]
             found.changed = {key: line for key, line in found.changed.items() if key == only}
             found.secrets = {key: value for key, value in found.secrets.items() if key == f"wifi:{only}"}
             found.dropped = []
@@ -1053,7 +1064,7 @@ class Work:
             self.config.put(line)
 
         if only:
-            self.sort_rule(name, state, only)
+            self.sort_rule(name, found, only)
 
         for key, value in found.secrets.items():
             # After a restart only that there is one is known

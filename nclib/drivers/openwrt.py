@@ -10,23 +10,15 @@ reaches the device, the device takes the change back by itself.
 
 import hashlib
 import json
-import os
 import re
 import shlex
-import subprocess
-import tempfile
 import time
 
 from .. import uci
 from ..config import natural
-from ..model import TAGGED, UNTAGGED, LoginError, NeedPassword, State, SwitchError, Vlan
+from ..model import TAGGED, UNTAGGED, LoginError, State, SwitchError, Vlan
 from ..router import Router, addresses, vlan_of
-from ..routes import ANSWER_S, split_address
-
-TIMEOUT_S = 60
-
-# So many seconds the device waits for netconfig before it takes a change back
-UNDO_S = 120
+from ..ssh import HostKeyError, SshDevice, running
 
 PACKAGES = ("network", "wireless", "dhcp", "firewall", "netconfig")
 
@@ -242,12 +234,6 @@ part restored
 """
 
 
-def running(seconds):
-    """Return how long a device runs, in words."""
-    days, hours, minutes = seconds // 86400, seconds // 3600 % 24, seconds // 60 % 60
-    return f"{days} d {hours} h" if days else f"{hours} h {minutes} min"
-
-
 def mark_vlans(ports, state):
     """Give VLAN devices their kind, also when the device does not tell it."""
     named = {one.get("name") for one in uci.sections(state, "network", "device") if one.get("type") in ("8021q", "8021ad")}
@@ -293,38 +279,28 @@ def sockets(ports, parts):
     return found
 
 
-class HostKeyError(SwitchError):
-    """It answers, with another host key than before."""
-
-
-class OpenWrt:
+class OpenWrt(SshDevice):
     """One device. Every script is a connection of its own."""
 
     TYPE = "openwrt"
     MAX_VLANS = 4094
     USER = "root"
-    PORT = 22
-
-    # A key of ssh is tried before a password is asked for
-    KEYS = True
-
     # The changes are made all at once, by deploy
     AT_ONCE = True
 
     # How long the device gets to load the settings, and waits to be reached
     settle_s = 6
-    undo_s = UNDO_S
+    undo_s = 120
+
+    LOOK, KEEP, GIVE_UP = LOOK, KEEP, GIVE_UP
 
     # How long a restart may take, and how often to look
     restart_s = 300
     look_s = 5
 
     def __init__(self, switch):
-        self.switch = switch
-        self.user = switch.options.get("user") or self.USER
-        self.password = None
+        super().__init__(switch)
         self.sum = ""
-        self.trying = False
 
     @staticmethod
     def check_name(_):
@@ -335,127 +311,6 @@ class OpenWrt:
     def make_plan(switch, config, state, states, secret):
         """Return the plan of a device."""
         return Router(switch, config, state, states, secret).make()
-
-    # The connection
-
-    def command(self, wait=10):
-        """Return the command that runs a script of its input there."""
-        host, port = split_address(self.switch.address)
-
-        # A new host key is taken, a changed one is refused
-        options = ["StrictHostKeyChecking=accept-new", f"ConnectTimeout={wait}", "ServerAliveInterval=5", "ServerAliveCountMax=4", "LogLevel=ERROR", "ClearAllForwardings=yes"]
-
-        if self.switch.alias:
-            options += [f"HostKeyAlias={self.switch.alias}"]
-
-        if self.switch.through:
-            # What ~/.ssh/config has for the address counts, but not its way
-            # there. A shared connection could be one to another device
-            options += ["HostName=127.0.0.1", "ProxyJump=none", "ControlPath=none"]
-            port = self.switch.through.port
-
-        if self.password is None:
-            options += ["BatchMode=yes"]
-        else:
-            options += ["PreferredAuthentications=password,keyboard-interactive", "PubkeyAuthentication=no", "NumberOfPasswordPrompts=1"]
-
-        words = [os.environ.get("NETCONFIG_SSH") or "ssh", "-T"]
-
-        for option in options:
-            words += ["-o", option]
-
-        return words + (["-p", str(port)] if port else []) + ["-l", self.user, "--", host]
-
-    def run(self, script, command="sh -s", timeout=TIMEOUT_S, wait=10, data=b""):
-        """Run a script there and return its output as bytes.
-
-        Without a script COMMAND gets DATA as its input.
-        """
-        if self.switch.through:
-            self.switch.through.ensure()
-
-        environment = dict(os.environ)
-
-        # Read as a whole first: a program in it could take the rest of it
-        if script:
-            script = "main() {\n" + script + "\n}\nmain </dev/null\n"
-
-        with tempfile.TemporaryDirectory(prefix="netconfig-") as directory:
-            if self.password is not None:
-                # ssh asks this program for the password: it is not on a
-                # command line, where others could see it
-                helper = os.path.join(directory, "askpass")
-
-                with open(os.open(helper, os.O_WRONLY | os.O_CREAT, 0o700), "w", encoding="ascii") as handle:
-                    handle.write("#!/bin/sh\nprintf '%s\\n' \"$NETCONFIG_ASKPASS\"\n")
-
-                environment.update({"SSH_ASKPASS": helper, "SSH_ASKPASS_REQUIRE": "force", "NETCONFIG_ASKPASS": self.password})
-
-            try:
-                done = subprocess.run([*self.command(wait), command], input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
-            except FileNotFoundError as error:
-                raise SwitchError("ssh is not installed (apk add openssh-client)") from error
-            except subprocess.TimeoutExpired as error:
-                raise SwitchError("no answer in time") from error
-
-        if done.returncode == 255:
-            raise self.refused(done.stderr.decode("utf-8", "replace"))
-
-        if done.returncode:
-            words = done.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise SwitchError(f"a script failed there: {words[-1] if words else done.returncode}")
-
-        return done.stdout
-
-    def refused(self, text):
-        """Return the error for what ssh said."""
-        last = (text.strip().splitlines() or ["ssh ended without a word"])[-1]
-
-        if "Permission denied" in text:
-            if self.password is None:
-                return NeedPassword("no ssh key fits, a password is needed")
-
-            return LoginError(f"wrong user or password, tried as {self.user} (l changes it)")
-
-        if "HOST IDENTIFICATION HAS CHANGED" in text or "Host key verification failed" in text:
-            host, port = split_address(self.switch.address)
-            name = self.switch.alias or (f"[{host}]:{port}" if port and port != self.PORT else host)
-            return HostKeyError(f"the ssh host key of {self.switch.name} is another one than before. After a new installation that is right, then: ssh-keygen -R '{name}'")
-
-        return SwitchError(f"ssh: {last}")
-
-    def parts(self, script, timeout=TIMEOUT_S):
-        """Run a script and return its output by the name of each part."""
-        found = {}
-        name = None
-
-        for line in self.run(script, timeout=timeout).decode("utf-8", "replace").split("\n"):
-            if line.startswith("@@nc "):
-                name = line[5:]
-                found[name] = []
-            elif name:
-                found[name].append(line)
-
-        for name in found:
-            if name.startswith("failed "):
-                raise SwitchError(name[7:])
-
-        return {name: "\n".join(lines).strip("\n") for name, lines in found.items()}
-
-    def probe(self, wait):
-        """Look if its ssh answers at all; a refused login is an answer."""
-        try:
-            self.run("exit 0\n", timeout=wait + ANSWER_S, wait=wait)
-        except (LoginError, HostKeyError):
-            pass
-
-    def login(self, password):
-        """Look if there is a way in, with a key when PASSWORD is None."""
-        self.password = password
-        self.run("exit 0\n", timeout=25)
-
-    def logout(self):
-        """Nothing stays open."""
 
     # Reading
 
@@ -665,43 +520,6 @@ class OpenWrt:
         self.trying = True
         say(f"made, looking if it is still reached (if not, it undoes them after {self.undo_s} seconds)")
         self.wait(self.settle_s + self.undo_s)
-
-    def wait(self, seconds):
-        """Wait until the changes are active and the device is reached."""
-        end = time.monotonic() + seconds
-        why = "no answer"
-
-        while time.monotonic() < end:
-            time.sleep(min(2, self.settle_s))
-
-            try:
-                parts = self.parts(LOOK, timeout=20)
-            except SwitchError as error:
-                why = str(error)
-                continue
-
-            reason = next((name[4:] for name in parts if name.startswith("why ")), "")
-
-            if "undone" in parts:
-                self.trying = False
-                raise SwitchError(f"{reason or 'the device was not reached in time'}. It is as it was before")
-
-            if "applied" in parts:
-                return
-
-        self.trying = False
-        raise SwitchError(f"not reached after the change ({why}). The device undoes it by itself, it is as before in a minute")
-
-    def keep(self):
-        """Tell the device that the changes are good."""
-        self.parts(KEEP)
-        self.trying = False
-
-    def give_up(self):
-        """Let the device take the changes back now."""
-        if self.trying:
-            self.trying = False
-            self.parts(GIVE_UP)
 
     def save(self):
         """Write what it runs to the flash."""

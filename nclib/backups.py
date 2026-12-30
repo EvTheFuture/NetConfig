@@ -74,9 +74,14 @@ def is_archive(data):
     return data[:2] == b"\x1f\x8b"
 
 
+def is_rules(data):
+    """Tell whether a backup is a rule set of nftables."""
+    return data.startswith(b"# nftables")
+
+
 def file_name(backup, data):
     """Return the name for a backup as the web page of the device takes it."""
-    return backup.id + (".tar.gz" if is_archive(data) else ".cfg")
+    return backup.id + (".tar.gz" if is_archive(data) else ".nft" if is_rules(data) else ".cfg")
 
 
 class Backups:
@@ -464,6 +469,10 @@ def compare(old, new):
     """
     if is_archive(old[1]) and is_archive(new[1]):
         return compare_files(files_of(old[1]), files_of(new[1]))
+
+    if is_rules(old[1]) and is_rules(new[1]):
+        found = difflib.unified_diff(*(one[1].decode("utf-8", "replace").splitlines() for one in (old, new)), n=3, lineterm="")
+        return ["..." if line.startswith("@@") else line for line in found][2:]
 
     if not old[0] or not new[0]:
         raise ConfigError("nothing is known of what is in one of them")

@@ -330,10 +330,7 @@ class Import:
             ways.add(way)
             self.add("forward", self.free_key("forward", f"{device}/forward/{way[0]}-{way[1]}"), {"from": way[0], "to": way[1]})
 
-        found = [(one, "mark" if is_marking(one) else one.kind) for kind in ("rule", "redirect", "nat") for one in uci.sections(self.state, "firewall", kind)]
-
-        # The rules for all zones first: that is how the device does it
-        found.sort(key=lambda pair: pair[1] == "rule" and not for_every_zone(*self.ways(pair[0])))
+        found = self.found_rules()
         labels = [(kind, one.get("name")) for one, kind in found]
 
         for one, kind in found:
@@ -360,6 +357,18 @@ class Import:
             name = word(label, one.name)
             options.update({"name": label if name != label else "", "off": yes(one.get("enabled") == "0")})
             self.add(kind, self.free_key(kind, f"{device}/{kind}/{name}"), options)
+
+    def found_rules(self):
+        """Return the rules of all kinds, each with its kind."""
+        found = [(one, "mark" if is_marking(one) else one.kind) for kind in ("rule", "redirect", "nat") for one in uci.sections(self.state, "firewall", kind)]
+
+        # The rules for all zones first: that is how the device does it
+        return sorted(found, key=lambda pair: pair[1] == "rule" and not for_every_zone(*self.ways(pair[0])))
+
+    def labels(self, kind):
+        """Return the names of the rules of a kind in their order there."""
+        known = {line.label for line in self.config.of_kind(kind, self.switch.name)}
+        return [base_label(one.get("name"), known) for one, its in self.found_rules() if its == kind]
 
     @staticmethod
     def ways(one):

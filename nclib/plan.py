@@ -39,6 +39,9 @@ class Plan:
     # The errors that are about a line of the files, by its name
     wrong: dict = dataclasses.field(default_factory=dict)
 
+    # The file with the firewall of a Linux host, empty for none
+    text: str = ""
+
     # Tunnels that have to be started again
     restart: list = dataclasses.field(default_factory=list)
 
