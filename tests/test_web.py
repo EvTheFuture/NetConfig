@@ -356,6 +356,18 @@ class Switches(Web, unittest.TestCase):
         self.assertEqual(self.good("/api/ways?name=sw3")["ways"], ways)
         self.assertEqual(Config().switches["sw3"].options["stack"], "st1/3")
 
+    def test_rename_a_stack(self):
+        self.page.login()
+        self.good("/api/add", {"name": "sw3", "address": "10.0.0.3", "kind": "omada-es"})
+        self.bad(404, "no such stack", "/api/stackname", {"stack": "st9", "name": "attic"})
+        self.bad(400, "no spaces", "/api/stackname", {"stack": "st1", "name": "my attic"})
+        self.bad(409, "letters", "/api/stackname", {"stack": "st1", "name": "attic/1"})
+        self.bad(409, "name of a switch", "/api/stackname", {"stack": "st1", "name": "sw3"})
+        self.bad(409, "on its own", "/api/stackname", {"stack": "sw3", "name": "attic"})
+        self.good("/api/stackname", {"stack": "st1", "name": "attic"})
+        self.assertEqual([one["name"] for one in self.good("/api/state")["stacks"]], ["attic", "sw3"])
+        self.assertEqual([switch.options["stack"] for switch in Config().stacks()["attic"]], ["attic/1", "attic/2"])
+
     def test_a_file_as_text(self):
         self.page.login()
         file = self.good("/api/file?name=vlans.conf")

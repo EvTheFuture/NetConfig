@@ -776,8 +776,47 @@ class Config:
 
     def put_switch(self, name, address, options):
         """Add a switch, or change its line."""
+        self.put_line("switches.conf", SWITCHES_HEAD, name, self.switch_line(name, address, options))
+
+    @staticmethod
+    def switch_line(name, address, options):
+        """Return the line of a switch."""
         words = " ".join(value if key == ROUTES else f"{key}={quote(value)}" for key, value in options.items() if value)
-        self.put_line("switches.conf", SWITCHES_HEAD, name, f"{name:<12} {address:<18} {words}".rstrip())
+        return f"{name:<12} {address:<18} {words}".rstrip()
+
+    def wrong_stack_name(self, stack, name):
+        """Return why a stack cannot get a name, or an empty text."""
+        if not NAME_RE.fullmatch(name):
+            return "The name of a stack has letters, digits and _ . - only"
+
+        if name == stack:
+            return ""
+
+        # Two stacks with one name would be one stack, and a command for a
+        # name that a switch has too would be for that switch only
+        if name in self.switches:
+            return f"{name} is the name of a switch"
+
+        return f"There is a stack {name} already" if name in self.stacks() else ""
+
+    def rename_stack(self, stack, name):
+        """Give a stack another name, on the lines of all its members at once."""
+        members = self.stacks().get(stack)
+
+        if not members:
+            raise ConfigError(f"there is no stack {stack} any more")
+
+        if not any(switch.options.get("stack") for switch in members):
+            raise ConfigError(f"{stack} is a switch on its own, not a stack")
+
+        wrong = self.wrong_stack_name(stack, name)
+
+        if wrong:
+            raise ConfigError(wrong)
+
+        if name != stack:
+            lines = {switch.name: self.switch_line(switch.name, switch.address, dict(switch.options, stack=f"{name}/{switch.member}")) for switch in members}
+            self.put_lines("switches.conf", SWITCHES_HEAD, lines)
 
     def put_location(self, name, location):
         """Set where a switch is; an empty text removes it."""

@@ -1132,6 +1132,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             switch = config.switches[name]
             config.put_switch(name, switch.address, dict(switch.options, groups=",".join(groups)))
 
+    def post_stackname(self, session, body):
+        """Give a stack another name."""
+        stack, name = self.stack(session, body.get("stack")), word_of(body, "name")
+        session.desk.work.config.rename_stack(stack, name)
+        self.audit(session, f"renamed the stack {stack} to {name}")
+
     def post_group(self, session, body):
         """Make a VLAN group."""
         config = session.desk.work.config

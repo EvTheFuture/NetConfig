@@ -35,6 +35,7 @@ b  B    the backups of the switch: make one, compare, restore, export; on a
         VLAN group those of all. B makes a backup of every switch now
 t       the grid: which port of the stack is in which VLAN, and change it
 g       the VLAN groups of the switch or the stack
+N       another name for the stack, on all its switches at once
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
@@ -683,6 +684,33 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         good = all(NAME_RE.match(name) for name in text.split(","))
         return "" if good else "The name of a group has letters, digits and _ . - only"
 
+    def rename_stack(self, stack):
+        """Ask for another name of a stack, until it is right."""
+        config = self.work.config
+
+        if not any(switch.options.get("stack") for switch in config.stacks()[stack]):
+            raise ConfigError(f"{stack} is a switch on its own, not a stack")
+
+        name = stack
+        wrong = ""
+
+        while True:
+            name = self.prompt(f"Rename the stack {stack}", wrong or "Its new name, kept here only", name)
+
+            if name is None:
+                return
+
+            name = name.strip()
+            wrong = config.wrong_stack_name(stack, name)
+
+            if not wrong:
+                break
+
+        config.rename_stack(stack, name)
+
+        if name != stack:
+            self.note = f"the stack {stack} is {name} now"
+
     def ask_stack(self, name):
         """Ask for the stack of a new switch, like st1/2; None for Esc."""
         free = []
@@ -1101,6 +1129,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             self.grid(stack)
         elif key == "g" and stack:
             self.groups(stack)
+        elif key == "N" and stack:
+            self.rename_stack(stack)
         elif key == "n":
             name = self.prompt("New VLAN group", "Its name")
 

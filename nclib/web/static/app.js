@@ -70,6 +70,7 @@
             [["s"], "save on the switch what it runs now"],
             [["i"], "about the switch: its place, model, addresses"],
             [["g"], "its VLAN groups"],
+            [["N"], "another name for its stack"],
             [["I"], "take its VLANs and ports into the files"],
             [["w"], "the way to it"],
             [["t"], "the grid: which port is in which VLAN, and change it"],
@@ -948,7 +949,37 @@
 
     // --- what the server tells -----------------------------------------------------
 
+    // A stack that got another name, here or elsewhere: what is shown and
+    // what is marked in its grid go on under the new one
+    function followStacks(before, after) {
+        const now = new Map(after.switches.map((one) => [one.name, one.stack]));
+        const there = new Set(now.values());
+
+        for (const { name, members: were } of before.stacks) {
+            const names = new Set(were.map((one) => now.get(one)));
+            const [other] = names;
+
+            if (there.has(name) || names.size !== 1 || !other) {
+                continue;
+            }
+
+            if (state.drafts.has(name)) {
+                state.drafts.set(other, state.drafts.get(name));
+                state.drafts.delete(name);
+            }
+
+            if (state.view.type === "device" && state.view.stack === name) {
+                state.view = { ...state.view, stack: other };
+                history.replaceState(null, "", placeHash(other, state.view.tab));
+            }
+        }
+    }
+
     function take(data) {
+        if (state.data) {
+            followStacks(state.data, data);
+        }
+
         state.data = data;
         state.skew = data.clock - Date.now() / 1000;
         const names = new Set(data.switches.map((one) => one.name));
@@ -1196,8 +1227,12 @@
     // --- one device or stack -----------------------------------------------------------
 
     // The place is in the address of the page, so that Back works
+    function placeHash(stack, tab) {
+        return `#/at/${encodeURIComponent(stack)}/${tab || "ports"}`;
+    }
+
     function go(stack, tab) {
-        location.hash = stack ? `#/at/${encodeURIComponent(stack)}/${tab || "ports"}` : "";
+        location.hash = stack ? placeHash(stack, tab) : "";
     }
 
     function goBackups(name) {
@@ -1254,6 +1289,7 @@
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
                 button("Save", () => act("s", names), "", "Save on the switch what it runs now (s)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
+                ...(isStack(all[0].stack) ? [button("Rename", () => act("N", names), "", "Another name for the stack (N)")] : []),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
                 ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
@@ -2010,6 +2046,8 @@
             saveSwitches(names);
         } else if (key === "g") {
             editGroups(one.stack);
+        } else if (key === "N") {
+            renameStack(one.stack);
         } else if (key === "i") {
             openPanel({ type: "about", name: one.name });
         } else if (key === "I") {
@@ -2080,6 +2118,22 @@
         const self = box(`VLAN groups of ${stack}`, [group("It gets the VLANs of these groups", input, "Several with commas. A new name makes a new group")], [
             ["Set", "primary", async () => await send("/api/groups", { stack, groups: input.values() }, self.wrong) ? undefined : false],
         ]);
+    }
+
+    // Not a switch on its own, which is listed under its own name
+    const isStack = (name) => state.data.stacks.some((one) => one.name === name && !one.alone);
+
+    function renameStack(stack) {
+        if (!isStack(stack)) {
+            toast(`${stack} is a switch on its own, not a stack`, true);
+            return;
+        }
+
+        const name = textInput(stack);
+        const self = box(`Rename the stack ${stack}`, [field("Its new name", name, "Kept here only, nothing changes on the switches")], [
+            ["Rename", "primary", async () => await send("/api/stackname", { stack, name: name.value.trim() }, self.wrong) ? undefined : false],
+        ]);
+        name.select();
     }
 
     function editFwGroups(name, fw) {
@@ -2909,7 +2963,7 @@
             newGroup();
         } else if (fleet && key === "/") {
             $("search").focus();
-        } else if ("rpusgiIwtb".includes(key)) {
+        } else if ("rpusgNiIwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {

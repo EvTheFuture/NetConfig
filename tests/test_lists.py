@@ -138,6 +138,40 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["end", "enter", "st2"]), "st2/1")
         self.assertIsNone(self.run_keys(self.screen.ask_stack, "sw2", keys=["esc"]))
 
+    def test_rename_a_stack(self):
+        rename = self.screen.rename_stack
+        self.config.put_switch("sw2", "10.0.0.2", {"stack": "st1/2", "location": "Attic, rack 2"})
+        self.config.put_switch("sw3", "10.0.0.3", {"stack": "st2/1"})
+        before = "\n".join(self.config.lines("switches.conf"))
+
+        # Esc and the same name change nothing
+        self.run_keys(rename, "st1", keys=[None])
+        self.run_keys(rename, "st1", keys=["st1"])
+        self.assertEqual("\n".join(self.config.lines("switches.conf")), before)
+
+        # What is wrong or taken is asked for again: a stack, a switch in it,
+        # and a switch on its own
+        self.run_keys(rename, "st1", keys=["my stack", "", "st2", "sw1", "ap1", " attic "])
+        self.assertEqual([lines[0] for _, lines in self.screen.boxes[-5:]], [
+            "The name of a stack has letters, digits and _ . - only", "The name of a stack has letters, digits and _ . - only",
+            "There is a stack st2 already", "sw1 is the name of a switch", "ap1 is the name of a switch"])
+
+        # Only the name is another one, on every member
+        self.assertEqual("\n".join(self.config.lines("switches.conf")), before.replace("st1/", "attic/"))
+        self.assertEqual([switch.name for switch in Config().stacks()["attic"]], ["sw1", "sw2"])
+        self.assertIn("attic", self.screen.note)
+
+        # The key is for the row of the stack and those of its members
+        self.run_keys(self.screen.command, "N", ("switch", "sw2"), keys=["st1"])
+        self.assertIn("st1", self.config.stacks())
+
+        # A switch on its own has no stack to rename
+        with self.assertRaisesRegex(ConfigError, "on its own"):
+            rename("ap1")
+
+        with self.assertRaisesRegex(ConfigError, "on its own"):
+            self.config.rename_stack("ap1", "new")
+
     def test_location(self):
         about = self.screen.about
 

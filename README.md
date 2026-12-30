@@ -31,6 +31,7 @@ cd NetConfig
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
+| `N` | another name for a stack, on all its switches at once; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
