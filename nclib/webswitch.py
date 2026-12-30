@@ -28,6 +28,67 @@ class NoAnswer(SwitchError):
     """Nothing came back, or nothing that can be read."""
 
 
+class QuickSocket(socket.socket):
+    """A socket that tells at once what has arrived.
+
+    A small web server waits for that before it sends the next few kB, and the
+    system would rather wait a little, to tell it together with something else.
+    """
+
+    def recv_into(self, *args):
+        """Receive, and do not wait with the answer."""
+        # The system forgets it again, so it is set each time. Only Linux has it
+        if hasattr(socket, "TCP_QUICKACK"):
+            self.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+
+        return super().recv_into(*args)
+
+
+class QuickConnection(http.client.HTTPConnection):
+    """A connection that does not make a small web server wait."""
+
+    # What is not sent yet, None when everything goes out at once
+    held = None
+
+    def connect(self):
+        """Connect with a socket of the other kind."""
+        super().connect()
+        timeout = self.sock.gettimeout()
+        self.sock = QuickSocket(fileno=self.sock.detach())
+        self.sock.settimeout(timeout)
+
+    def request(self, *args, **options):
+        """Send the headers and the form in one piece, like a browser.
+
+        A switch that finds no form after the headers can sleep for a second
+        before it looks again.
+        """
+        self.held = []
+
+        try:
+            super().request(*args, **options)
+            whole = b"".join(self.held)
+        finally:
+            self.held = None
+
+        self.send(whole)
+
+    def send(self, data):
+        """Send, or keep it until the request is complete."""
+        if self.held is None:
+            super().send(data)
+        else:
+            self.held.append(data)
+
+
+class QuickHandler(urllib.request.HTTPHandler):
+    """Requests over such connections."""
+
+    def http_open(self, req):
+        """Open a request."""
+        return self.do_open(QuickConnection, req)
+
+
 def through_tunnel(tunnel, context):
     """Return the handlers that open every address through a tunnel.
 
@@ -41,7 +102,7 @@ def through_tunnel(tunnel, context):
         connect(self)
         self.sock = context.wrap_socket(self.sock, server_hostname=self.host)
 
-    plain = type("Plain", (http.client.HTTPConnection,), {"connect": connect})
+    plain = type("Plain", (QuickConnection,), {"connect": connect})
     tls = type("Tls", (http.client.HTTPSConnection,), {"connect": connect_tls})
 
     class Http(urllib.request.HTTPHandler):
@@ -97,6 +158,8 @@ class WebSwitch:
 
         if switch.through:
             handlers += through_tunnel(switch.through, context)
+        else:
+            handlers.append(QuickHandler())
 
         self.opener = urllib.request.build_opener(*handlers)
 

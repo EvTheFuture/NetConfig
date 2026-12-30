@@ -353,6 +353,21 @@ class Case(unittest.TestCase):
         self.switch.answer = type(self.switch).answer.__get__(self.switch)
         self.assertEqual(sorted(self.work.refresh("gs1").vlans), [1, 2, 3])
 
+    def test_a_form_goes_out_in_one_piece(self):
+        sent = []
+        real = webswitch.QuickSocket.sendall
+
+        def sendall(sock, data, *rest):
+            sent.append(bytes(data))
+            return real(sock, data, *rest)
+
+        with mock.patch.object(webswitch.QuickSocket, "sendall", sendall):
+            self.work.refresh("gs1")
+
+        # One piece for each request, with the form after the headers
+        self.assertTrue(all(one.startswith((b"GET ", b"POST ")) for one in sent))
+        self.assertTrue(all(one.partition(b"\r\n\r\n")[2] for one in sent if one.startswith(b"POST ")))
+
     def test_silent(self):
         self.slow("/switching/dot1q/vlan_port_cfg_rw.html", 3)
         self.work.patience = lambda *_: None
