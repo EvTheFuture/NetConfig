@@ -25,6 +25,7 @@ import urllib.parse
 from collections import Counter
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
+from ..drivers import labels
 from ..grid import Grid
 from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
@@ -33,7 +34,7 @@ from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
-from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, open_logins, rename_secret, restore, show_client, take, wifi_password
+from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, look_at, open_logins, rename_secret, restore, show_client, take, wifi_password
 
 STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
 PORT = 8481
@@ -944,6 +945,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Ask switches."""
         return self.started(session.desk.refresh(self.names(session, body)))
 
+    def post_look(self, session, body):
+        """Look what kind of device a new one is."""
+        address = word_of(body, "address")
+        return self.started(session.desk.start("look", f"Look what {address} is", look_at, address, word_of(body, "via", False), word_of(body, "user", False)))
+
     def post_changes(self, session, body):
         """Show what would change."""
         return self.started(session.desk.changes(self.names(session, body)))
@@ -1095,11 +1101,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name in config.switches or name in config.stacks():
             raise Refused(409, f"{name} is there already")
 
-        if kind not in data.find_drivers():
+        if kind not in labels():
             raise Refused(400, "no such kind")
 
         user, stack = word_of(body, "user", False), word_of(body, "stack", False)
-        options = {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": word_of(body, "via", False), "user": user, "location": text_of(body, "location")}
+        web = {key: "yes" for key in ("https", "insecure") if body.get(key) is True and kind not in ROUTERS}
+        options = {"type": "" if kind == "omada-es" else kind, **web, "stack": stack, "via": word_of(body, "via", False), "user": user, "location": text_of(body, "location")}
         config.put_switch(name, address, options)
         self.audit(session, f"added {name} {address}")
 

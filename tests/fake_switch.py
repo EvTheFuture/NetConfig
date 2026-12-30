@@ -164,6 +164,9 @@ class FakeSwitch:
         if path == "/get_rsa_key":
             return None
 
+        if path == "/":
+            return b'<!doctype html><html><head><title>Easy Managed Switch</title><script defer="defer" src="js/main.js"></script></head><body><div id="app"></div></body></html>'
+
         if path == "/login/status":
             self.logins += 1
             good = hashlib.md5(self.password.encode()).hexdigest().upper()

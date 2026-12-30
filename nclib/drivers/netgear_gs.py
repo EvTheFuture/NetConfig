@@ -12,6 +12,7 @@ import os
 import re
 import urllib.parse
 
+from .. import detect
 from ..config import state_dir, write_private
 from ..model import TAGGED, UNTAGGED, Cancelled, LoginError, LoginUnclear, State, SwitchError, Vlan
 from ..webswitch import HttpError, NoAnswer, WebSwitch
@@ -210,6 +211,7 @@ class NetgearGs(WebSwitch):
     """One switch and its login session."""
 
     TYPE = "netgear-gs"
+    LABEL = "Netgear GS108Tv2 or GS110TP switch"
 
     # From the data sheet
     MAX_VLANS = 64
@@ -223,6 +225,20 @@ class NetgearGs(WebSwitch):
 
         # What the user has to know about the last backup
         self.backup_note = ""
+
+    @staticmethod
+    def recognise(seen):
+        """Tell if it is one, by its login page.
+
+        Others of Netgear ask for a pwd too, but send it to another page.
+        """
+        for path in ("/", LOGIN):
+            raw = seen.page(path)
+
+            if LOGIN.rpartition("/")[2].encode("ascii") in raw and Page(raw).has("pwd"):
+                return detect.SURE
+
+        return 0
 
     @staticmethod
     def check_name(name):

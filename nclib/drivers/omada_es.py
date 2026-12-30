@@ -10,6 +10,7 @@ import re
 import secrets
 import time
 
+from .. import detect
 from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
 from ..webswitch import HttpError, NoAnswer, WebSwitch
 
@@ -77,6 +78,7 @@ class OmadaEs(WebSwitch):
     """One switch and its login session."""
 
     TYPE = "omada-es"
+    LABEL = "TP-Link Omada ES switch"
     MAX_VLANS = 32
 
     # How long a restore may take, as on the web page, and how often to look
@@ -88,6 +90,12 @@ class OmadaEs(WebSwitch):
         self.token = ""
         self.lag_ids = []
         self.free_ports = []
+
+    @staticmethod
+    def recognise(seen):
+        """Tell if it is one: the first page of all of them is the same."""
+        page = seen.page()
+        return detect.SURE if b"<title>Easy Managed Switch</title>" in page and b"js/main.js" in page else 0
 
     @staticmethod
     def check_name(name):

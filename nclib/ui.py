@@ -10,7 +10,8 @@ import time
 from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
-from .drivers import driver_of, user_of
+from .detect import ODD_CERTIFICATE, detect
+from .drivers import driver_of, labels, user_of
 from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
@@ -44,7 +45,8 @@ I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
 C       copy: give this switch the VLANs and the ports of another one, in the
         files. Change there what has to be different, u deploys it
-a       add a switch
+a       add a switch, by its name and address. netconfig finds out what kind
+        it is, and asks only when that is not clear
 i       about the switch: where it is, its model, firmware, addresses and
         more, as it said the last time. l there sets the location
 m       move an Omada switch: another address and another management VLAN in
@@ -841,27 +843,20 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         return f"{text.strip()}{'' if '/' in text else '/1'}" if text and text.strip() else None
 
     def add_switch(self):
-        """Ask for a new switch."""
-        kinds = {
-            "omada-es": "TP-Link Omada ES switch",
-            "netgear-gs": "Netgear GS108Tv2 or GS110TP switch",
-            "openwrt": "OpenWrt router or access point, over ssh",
-            "linux": "Linux host with nftables, its firewall only, over ssh",
-        }
-        chosen = self.choose("Add a switch", list(kinds.values()))
-
-        if chosen is None:
-            return
-
-        kind = list(kinds)[chosen]
-
+        """Ask for a new switch, and find out what kind it is."""
         name = self.prompt("Add a switch", "Its name")
-        address = self.prompt("Add a switch", f"The address of {name}") if name else None
-
+        address = (self.prompt("Add a switch", f"The address of {name}") or "").strip() if name else ""
         via = self.jump_hosts(name, "") if address else None
 
         if via is None:
             return
+
+        found = self.find_kind(name, address, via)
+
+        if found is None:
+            return
+
+        kind, options = found
 
         if kind in ROUTERS:
             self.work.config.put_switch(name, address, {"type": kind, "via": via})
@@ -873,8 +868,40 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         stack = self.ask_stack(name)
 
         if stack is not None:
-            self.work.config.put_switch(name, address, {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": via})
+            self.work.config.put_switch(name, address, {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": via, **options})
             self.login(name)
+
+    def find_kind(self, name, address, via):
+        """Look what a new switch is; ask only when that is not clear.
+
+        Return its kind and what else its line needs, None for Esc.
+        """
+        self.say(f"looking what {name} is...")
+        found = detect(name, address, via)
+        kinds = labels()
+
+        if not found.sure:
+            chosen = self.choose(f"What is {name}?", list(kinds.values()), list(kinds).index(found.kind) if found.kind else 0, notes=found.notes)
+            self.note = ""
+
+            if chosen is None:
+                return None
+
+            kind = list(kinds)[chosen]
+
+            # What was seen fits the kind that was offered only
+            return kind, found.options if kind == found.kind else {}
+
+        self.say(f"{name}: {kinds[found.kind]}")
+
+        if found.odd_certificate:
+            if not self.show(f"Trust the certificate of {name}?", ODD_CERTIFICATE, confirm=True):
+                self.note = f"{name} was not added"
+                return None
+
+            return found.kind, {**found.options, "insecure": "yes"}
+
+        return found.kind, found.options
 
     def about(self, names):
         """Show what is known of switches, and set where they are."""

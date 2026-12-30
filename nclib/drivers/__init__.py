@@ -28,6 +28,13 @@ use. When its through is set it connects to 127.0.0.1 and the port
 through.port instead, and calls through.ensure() before that. PORT is the port
 of the switch when the address has none, a number or a function of the switch.
 
+And these, for when a device is added:
+
+    LABEL              what it is called in the list of kinds
+    recognise(seen)    a function of the class: tell if what a device shows
+                       before a login is one of these. It gets a detect.Seen
+                       and returns detect.SURE, detect.MAYBE or 0
+
 And these, where it is not like a switch with a web page:
 
     tick, doing        while it is only read, tick is set to what is called ten
@@ -85,6 +92,17 @@ def find_drivers():
                 drivers[driver.TYPE] = driver
 
     return drivers
+
+
+def label_of(kind):
+    """Return what a kind of device is called."""
+    return getattr(find_drivers()[kind], "LABEL", kind)
+
+
+def labels():
+    """Return what each kind is called, by type: the switches first."""
+    drivers = find_drivers()
+    return {kind: label_of(kind) for kind in sorted(drivers, key=lambda kind: (getattr(drivers[kind], "KEYS", False), label_of(kind)))}
 
 
 def user_of(switch):

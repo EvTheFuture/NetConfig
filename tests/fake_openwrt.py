@@ -168,6 +168,7 @@ class FakeOpenWrt:
             os.makedirs(os.path.join(self.root, path))
 
         self.write("proc/mounts", "")
+        self.write("etc/os-release", 'NAME="OpenWrt"\nID="openwrt"\nID_LIKE="lede openwrt"\nPRETTY_NAME="OpenWrt 25.12.7"\n')
         self.write("proc/sys/kernel/random/boot_id", "first")
         self.write("board.json", json.dumps(dict(BOARD, hostname=name)))
 
@@ -280,7 +281,7 @@ def ssh(words):
     # The paths of the device become those of the directory. A path inside of
     # another one, like flash/etc/config, is not touched
     script = sys.stdin.read()
-    script = re.sub(r"(?<![\w/.}])/(etc/config|etc/board.json|tmp/netconfig|proc/mounts|proc/sys|sys/class/net)", root + r"/\1", script)
+    script = re.sub(r"(?<![\w/.}])/(etc/config|etc/board.json|etc/os-release|tmp/netconfig|proc/mounts|proc/sys|sys/class/net)", root + r"/\1", script)
     script = script.replace("mount --bind / ", f"mount --bind {root}/ ")
     path = os.path.join(HERE, "openwrt-bin") + ":" + os.environ["PATH"]
     environment = dict(os.environ, FAKE_ROOT=root, PATH=path, SSH_CONNECTION=f"10.0.20.9 50000 {how['server']} 22")

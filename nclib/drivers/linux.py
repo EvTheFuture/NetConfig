@@ -14,6 +14,7 @@ reaches the host, the host takes the change back by itself.
 import shlex
 import time
 
+from .. import detect
 from ..firewall import clock_facts
 from ..fw_linux import LinuxImport, LinuxPlan
 from ..model import State, SwitchError
@@ -278,6 +279,7 @@ class Linux(SshDevice):
     """One host. Every script is a connection of its own."""
 
     TYPE = "linux"
+    LABEL = "Linux host with nftables, its firewall only, over ssh"
 
     # It has no VLANs that netconfig sets
     MAX_VLANS = 4094
@@ -294,6 +296,14 @@ class Linux(SshDevice):
 
         if self.user != "root":
             self.shell = f"sh -c {shlex.quote(AS_ROOT)}"
+
+    @staticmethod
+    def recognise(seen):
+        """Tell if it is one. OpenWrt is Linux too, but has its own driver."""
+        if seen.system == "Linux":
+            return 0 if detect.is_openwrt(seen) else detect.SURE
+
+        return detect.MAYBE if not seen.system and "openssh" in seen.banner.lower() else 0
 
     @staticmethod
     def check_name(_):
