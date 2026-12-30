@@ -19,6 +19,7 @@ from .. import view
 from ..config import Config
 from ..lines import ROUTERS
 from ..model import Cancelled, ConfigError, SwitchError
+from ..move import Move
 from ..pages import client_lines, import_lines
 from ..work import Work
 
@@ -54,6 +55,9 @@ class Job:
         # Of a job that showed changes: the steps of each switch
         self.steps = {}
         self.ready = False
+
+        # The same of a job that showed a move
+        self.move = None
 
         # Of an export: the name and the content, for one download or more
         self.file = None
@@ -220,6 +224,10 @@ class Desk:
         """Show what would change."""
         return self.start("changes", f"Changes for {', '.join(names)}", show_changes, names)
 
+    def move(self, name, target):
+        """Show what another address and management VLAN would do."""
+        return self.start("changes", f"Move {name} to {target.host}", show_move, name, target)
+
     def deploy(self, number, save):
         """Make the changes that a job showed."""
         with self.lock:
@@ -227,6 +235,12 @@ class Desk:
 
             if not shown.ready:
                 raise ConfigError("there is nothing to deploy, look at the changes first")
+
+            if shown.move:
+                name, target = shown.move
+                job = self.start("move", f"Move {'and save ' if save else ''}{name} to {target.host}", move_switch, name, target, save)
+                shown.ready = False
+                return job
 
             names = ", ".join(name for name, steps in shown.steps.items() if steps)
             job = self.start("deploy", f"Deploy {'and save ' if save else ''}to {names}", deploy_all, shown.steps, save)
@@ -292,6 +306,27 @@ def deploy_all(work, job, steps, save):
         job.say(f"The tunnels need one more change, now that the keys are known: deploy {', '.join(waiting)}", view.WARN)
 
     return True
+
+
+def show_move(work, job, name, target):
+    """Ask a switch and show what a move to another place would do."""
+    if not ask_all(work, job, [name]):
+        return False
+
+    lines, errors = Move(work, name, target).check(work.states[name])
+
+    with job.desk.lock:
+        job.lines = [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}", view.BAD) for line in errors]
+        job.move = (name, target)
+        job.ready = not errors
+
+    return not errors
+
+
+def move_switch(work, job, name, target, save):
+    """Move a switch, as it was shown."""
+    Move(work, name, target).run(job.say, save)
+    job.say("Done", view.GOOD)
 
 
 def save_all(work, job, names):

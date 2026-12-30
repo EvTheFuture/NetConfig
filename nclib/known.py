@@ -8,6 +8,7 @@ import ipaddress
 from . import uci
 from .drivers import user_of
 from .lines import ANY, FIREWALL, ROUTER, ROUTERS, is_ip
+from .move import ports_text
 from .router import radio_band
 from .routes import split_address
 
@@ -90,6 +91,21 @@ def takes_many(line, field):
 
     # A tunnel listens on one port only
     return field.key in MANY and not (line.kind == "tunnel" and field.key == "port")
+
+
+def gateway_entries(work, network):
+    """Return the likely gateways of switches in a network."""
+    found = [f"{state.info['Gateway']}  as {name}" for name, state in work.states.items() if state.info.get("Gateway")]
+    first = str(network.network_address + 1)
+    found = [entry for entry in found if ipaddress.ip_address(value_of(entry)) in network]
+    return once(found + [f"{first}  the first address of {network}"])
+
+
+def management_entries(work, name, state):
+    """Return the VLANs that a switch can be managed from, with their ports."""
+    vlans = work.config.vlans_of(work.config.switches[name])
+    named = {vid: vlans[vid].name if vid in vlans else vlan.name for vid, vlan in state.vlans.items()}
+    return [f"{vid}  {named[vid]:<12} {ports_text(state, vid)}" for vid in sorted(state.vlans)]
 
 
 def group_entries(config):

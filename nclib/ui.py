@@ -4,15 +4,17 @@ import curses
 import os
 import shlex
 import subprocess
+import textwrap
 
 from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import driver_of, user_of
 from .grid_page import GridPage
-from .known import ALONE, group_entries, jump_entries, location_entries, value_of
+from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
+from .move import Move, place_now, read_target
 from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, write_routes
@@ -44,6 +46,8 @@ C       copy: give this switch the VLANs and the ports of another one, in the
 a       add a switch
 i       about the switch: where it is, its model, firmware, addresses and
         more, as it said the last time. l there sets the location
+m       move an Omada switch: another address and another management VLAN in
+        one go
 w       the way to the switch: through jump hosts, and other addresses that
         are tried when the usual one does not answer
 l       logins: change or clear the password of the switch, and the
@@ -635,6 +639,67 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
         self.show("Done" if view.BAD not in [colour for _, colour in said] else "Stopped", said)
 
+    def move_switch(self, name):
+        """Ask for another address and management VLAN, show it and do it."""
+        if not self.refresh_all([name]):
+            return
+
+        state = self.work.states[name]
+        now = place_now(state)
+        title = f"Move {name}"
+
+        if not now:
+            raise SwitchError(f"{name} did not tell which address it has")
+
+        address, gateway, vid = str(now.address), now.gateway, str(now.vid)
+        wrong = ""
+
+        while True:
+            address = self.prompt(title, wrong or "Its address and the length of the network, like 10.0.20.5/24", address)
+
+            if address is None:
+                return
+
+            try:
+                network = read_target(address, "", vid).address.network
+                break
+            except ConfigError as error:
+                wrong = str(error)
+
+        gateway = self.pick(title, "Its gateway", gateway_entries(self.work, network), gateway, empty=True, none="None, only this network reaches it")
+        known = management_entries(self.work, name, state)
+
+        # With 802.1Q off there is no VLAN to choose
+        if gateway is not None and known:
+            vid = self.pick(title, "The VLAN it is managed from", known, vid, only=True)
+
+        if gateway is None or vid is None:
+            return
+
+        move = Move(self.work, name, read_target(address, gateway, vid))
+        lines, errors = move.check(state)
+        shown = [(line, view.PLAIN) for line in lines] + ([("", view.PLAIN)] if lines and errors else []) + [(line, view.BAD) for line in errors]
+
+        if errors:
+            self.show(title, shown)
+            return
+
+        answer = self.show(f"{title}?", shown, answers="m move, s move and save on the switch")
+
+        if not answer:
+            return
+
+        said = []
+
+        try:
+            move.run(lambda text: (said.append((text, view.PLAIN)), self.say(text)), answer == "s")
+        except (ConfigError, SwitchError) as error:
+            # A line that is too long for the box would be cut
+            said += [(line, view.BAD) for line in textwrap.wrap(f"[FAIL] {name}: {error}", max(20, self.window.getmaxyx()[1] - 10))]
+
+        self.note = ""
+        self.show("Done" if said[-1][1] != view.BAD else "Stopped", said)
+
     def save(self, names):
         """Save the settings on switches, on a yes."""
         lines = [(name + ": " + {True: "saved already", False: "not saved, changed: " + ", ".join(differ), None: "not known if it is saved"}[saved], view.PLAIN) for name in names for saved, differ in [self.work.saved(name)]]
@@ -1177,6 +1242,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             self.add_switch()
         elif key == "i" and names:
             self.about(names)
+        elif key == "m" and row and row[0] == "switch":
+            self.move_switch(row[1])
         elif key == "w" and row and row[0] == "switch":
             self.ways(row[1])
         elif key == "l":

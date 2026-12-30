@@ -73,6 +73,7 @@
             [["N"], "another name for its stack"],
             [["I"], "take its VLANs and ports into the files"],
             [["C"], "copy the VLANs and ports of another switch to it, in the files"],
+            [["m"], "move an Omada switch: another address and management VLAN"],
             [["w"], "the way to it"],
             [["t"], "the grid: which port is in which VLAN, and change it"],
             [["b"], "its backups: make, compare, restore, download"],
@@ -688,7 +689,8 @@
 
                 return false;
             };
-            one.buttons([["Deploy", "primary", deploy(false)], ["Deploy and save", "", deploy(true)]], "Cancel");
+            const verb = job.move ? "Move" : "Deploy";
+            one.buttons([[verb, "primary", deploy(false)], [`${verb} and save`, "", deploy(true)]], "Cancel");
             one.foot.title = "Without saving, a restart of the switch goes back to how it was";
         } else if (job.file) {
             one.buttons([["Download", "primary", async () => {
@@ -1987,6 +1989,7 @@
             button("Ask", () => act("r", [one.name])),
             button("Location", () => editLocation([one.name])),
             button("The way to it", () => editWays(one.name)),
+            ...(one.moves ? [button("Move", () => moveSwitch(one.name), "", "Another address and another management VLAN, in one go (m)")] : []),
             button("Backups", () => goBackups(one.name)),
             button("Import", () => importOne(one.name)),
             button("Change the login", () => editLogin(one)),
@@ -2055,6 +2058,8 @@
             importOne(one.name);
         } else if (key === "C") {
             copyFrom(one.name);
+        } else if (key === "m") {
+            moveSwitch(one.name);
         } else if (key === "w") {
             editWays(one.name);
         } else if (key === "t") {
@@ -2242,6 +2247,26 @@
             }],
         ], { wide: true });
         name.focus();
+    }
+
+    async function moveSwitch(name) {
+        const found = await get("/api/place" + query({ name }));
+
+        if (!found) {
+            return;
+        }
+
+        const address = textInput(found.address);
+        const gateway = combo("Gateway", found.gateway, found.gateways);
+        const vlan = combo("VLAN", found.vlan, found.vlans, { only: true });
+        const self = box(`Move ${name}`, [
+            field("Its address and the length of the network", address, "Like 10.0.20.5/24"),
+            group("Its gateway", gateway, "Empty: none, only its own network reaches it"),
+            group("The VLAN it is managed from", vlan, "The computer that netconfig runs on has to get into it. What to do is shown before anything is changed"),
+        ], [
+            ["Go on", "primary", async () => await start("/api/place", { name, address: address.value.trim(), gateway: gateway.value(), vlan: vlan.value() }, true, self.wrong) ? undefined : false],
+        ]);
+        address.select();
     }
 
     async function editWays(name) {

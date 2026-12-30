@@ -15,6 +15,11 @@ check_name(name), and these methods, which raise SwitchError when it fails:
                        restarted; without this method the file can only be
                        exported, for the web page of the switch
 
+    set_address(address, mask, gateway), set_management(vid)
+                       another address or management VLAN; the answer may get
+                       lost, the switch is looked for after it. Without these
+                       two it cannot be moved from here
+
     probe(wait)        look if it answers at all, within WAIT seconds to connect;
                        only asked of a switch with more than one route
 

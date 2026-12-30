@@ -28,6 +28,10 @@ class FakeSwitch:
         self.refusal_code = 200
         self.saved = 0
         self.logins = 0
+
+        # With one session only, nobody else gets in before the logout
+        self.one_session = False
+        self.session = False
         self.writes = []
         self.ignore_writes = False
         self.lose_after = None
@@ -56,9 +60,47 @@ class FakeSwitch:
                 form = re.fullmatch("multipart/form-data; boundary=(.+)", self.headers["Content-Type"])
                 owner.answer(self, owner.file_in(raw, form[1]) if form else json.loads(raw))
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.handler = Handler
+        self.server = None
+        self.open = False
+        self.serve("127.0.0.1", 0)
         self.address = f"127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+        # Where it is managed; HERE is the VLAN with the computer of the
+        # tests, None when that does not count
+        self.enabled = True
+        self.place = {"dhcp_settings": "1", "auto_dns": "1", "ip_address": "10.0.0.1", "subnet_mask": "255.255.255.0", "default_gateway": "", "dns_server": "0.0.0.0"}
+        self.here = None
+        self.ignore_places = False
+        self.after_enable = {port: "U" for port in range(1, PORTS + 1)}
+
+    def serve(self, host, port):
+        """Listen at an address."""
+        self.server = http.server.ThreadingHTTPServer((host, port), self.handler)
+        self.open = True
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+
+    def go(self):
+        """Be where the settings say, or not be there."""
+        host, port = self.server.server_address
+        wanted = self.place["ip_address"] if self.here in (None, self.management) else ""
+
+        # A new one at the same place could find it still in use
+        if self.open and host == wanted:
+            return
+
+        if self.open:
+            self.server.shutdown()
+            self.server.server_close()
+            self.open = False
+
+        if wanted:
+            self.serve(wanted, port)
+
+    def plug(self, vid):
+        """Bring the computer of the tests into another VLAN."""
+        self.here = vid
+        self.go()
 
     @staticmethod
     def file_in(raw, boundary):
@@ -129,6 +171,10 @@ class FakeSwitch:
             if body["login_user"] != self.user or body["login_pwd"] != good:
                 return self.refusal
 
+            if self.one_session and self.session:
+                return b'{"error_code": 7403}'
+
+            self.session = True
             return b'{"error_code": 0, "result": {"token": "tok"}}'
 
         if path == "/system_tools/get_restore_loop_status":
@@ -147,13 +193,14 @@ class FakeSwitch:
         """Return the result of a GET."""
         ports = range(1, PORTS + 1)
         return {
-            "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332", "sys_mac_addr": "02-00-00-00-00-01", "serial_number": "EXAMPLE1", "sys_ipv4": "10.0.0.1", "subnet": "255.255.255.0", "gateway": ""},
+            "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332", "sys_mac_addr": "02-00-00-00-00-01", "serial_number": "EXAMPLE1", "sys_ipv4": self.place["ip_address"], "subnet": self.place["subnet_mask"], "gateway": self.place["default_gateway"]},
             "/switching/port_settings_status": {"lag_list": [], "port_list": [{"port_id": port, "port_speed_actual": self.links.get(port, "Link Down"), "port_state_cfg": "3"} for port in ports]},
             "/qvlan/port_config_status": {"lag_list": [], "port_list": [{"port_id": port, "pvid": str(self.pvids[port]), "ingress_checking": "1"} for port in ports]},
             "/lag/lag_configuration_status": {"lag_list": [{"lag_id": 1, "lag_group": []}]},
             "/port_list/port_and_lag_list_status": {"lag_list": [], "port_list": [{"port_id": port} for port in ports]},
             "/igmp_snooping/igmp_snooping_status": {"igmp_snooping": self.igmp},
-            "/qvlan/vlan_switch_status": {"qvlan_enable": "1"},
+            "/qvlan/vlan_switch_status": {"qvlan_enable": "1" if self.enabled else "0"},
+            "/system_summary/ip_settings_status": self.place,
             "/qvlan/management_vlan_status": {"management_vlan_id": str(self.management)},
             "/qvlan/vlan_config_status": {"vlan_list": [{"vid": str(vid)} for vid in sorted(self.vlans)]},
         }.get(path)
@@ -176,6 +223,7 @@ class FakeSwitch:
             return {}
 
         if path == "/show_up/logout_status":
+            self.session = False
             return {}
 
         self.writes.append((path, body))
@@ -190,6 +238,29 @@ class FakeSwitch:
             assert [port["port_id"] for port in params["port_list"]] == list(range(1, PORTS + 1))
             marks = {port["port_id"]: {"0": "U", "1": "T"}.get(port["port_status"]) for port in params["port_list"]}
             self.vlans[vid] = (params["vlan_name"], {port: mark for port, mark in marks.items() if mark})
+            return {}
+
+        if path == "/qvlan/vlan_switch_status":
+            assert body == {"qvlan_enable": "1"}
+            self.enabled = True
+            self.management = 1
+            self.vlans = {1: ("Default", dict(self.after_enable))}
+            self.pvids = dict.fromkeys(range(1, PORTS + 1), 1)
+            return {}
+
+        if path == "/system_summary/ip_settings_status":
+            assert set(body) == {"dhcp_settings", "auto_dns", "ip_address", "subnet_mask", "default_gateway", "dns_server"}
+
+            if not self.ignore_places:
+                self.place = body
+                self.go()
+
+            return {"giaddr": body["ip_address"]}
+
+        if path == "/qvlan/management_vlan_status":
+            assert self.enabled and int(body["management_vlan_id"]) in self.vlans
+            self.management = int(body["management_vlan_id"])
+            self.go()
             return {}
 
         if path == "/qvlan/port_config_status":

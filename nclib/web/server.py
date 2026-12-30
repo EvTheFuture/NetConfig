@@ -28,6 +28,7 @@ from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_file
 from ..grid import Grid
 from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
+from ..move import read_target
 from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
@@ -585,6 +586,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = words.get("name", "")
         return data.ways(session.desk.work, self.switch(session, name) if name else "")
 
+    def get_place(self, session, words):
+        """Where a switch is, for a move to another place."""
+        return data.place(session.desk.work, self.switch(session, words.get("name")))
+
     def get_lines(self, session, words):
         """The lines of a kind for a device."""
         kind = words.get("kind")
@@ -1122,6 +1127,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         config = session.desk.work.config
         config.put_switch(name, routes[0].address, {**config.switches[name].options, **write_routes(routes)})
         self.audit(session, f"ways to {name}: {', '.join(route.text for route in routes)}")
+
+    def post_place(self, session, body):
+        """Show what another address and management VLAN would do."""
+        name = self.switch(session, body.get("name"))
+        target = read_target(word_of(body, "address"), word_of(body, "gateway", False), word_of(body, "vlan"))
+        return self.started(session.desk.move(name, target))
 
     def post_groups(self, session, body):
         """Set the groups of a stack, new ones are made."""

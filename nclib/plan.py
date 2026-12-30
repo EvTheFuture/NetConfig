@@ -3,7 +3,7 @@
 import dataclasses
 
 from .config import number_list
-from .model import TAGGED, UNTAGGED
+from .model import TAGGED, UNTAGGED, Vlan
 
 
 @dataclasses.dataclass
@@ -114,6 +114,16 @@ def describe(old, new):
     return ", ".join(words)
 
 
+def just_enabled(state):
+    """Return how a switch is right after 802.1Q VLAN was turned on.
+
+    All ports are in VLAN 1 then. It is read again before anything else is
+    changed, so when this is wrong nothing happens.
+    """
+    ports = {port: UNTAGGED for port in state.ports}
+    return dataclasses.replace(state, vlan_enabled=True, management_vlan=1, pvids=dict.fromkeys(state.ports, 1), vlans={1: Vlan(1, "", ports)})
+
+
 def make_plan(switch, config, state, max_vlans):
     """Compare the files with a switch and return the plan."""
     plan = Plan()
@@ -124,8 +134,9 @@ def make_plan(switch, config, state, max_vlans):
     builtin = state.facts.get("builtin", ())
 
     if not state.vlan_enabled:
-        plan.errors.append("802.1Q VLAN is off on the switch: turn it on there first, that drops its port based VLANs")
-        return plan
+        # The changes after it are for how the switch is then
+        plan.steps = [Step("8021q", "turn on 802.1Q VLAN: this drops the port based and MTU VLANs of the switch", 1)]
+        state = just_enabled(state)
 
     for (name, number), port in config.ports.items():
         if name != switch.name or port.use == "-":
@@ -184,7 +195,7 @@ def make_plan(switch, config, state, max_vlans):
         if port.vid and state.pvids.get(number) != port.vid:
             pvids.append(Step("pvid", f"port {number}: PVID {state.pvids.get(number)} to {port.vid}", port.vid, port=number))
 
-    plan.steps = first + pvids + last
+    plan.steps += first + pvids + last
     extra = sorted(vid for vid, vlan in state.vlans.items() if vid not in wanted and (vid not in builtin or vlan.ports))
     highest = state.facts.get("max_vid", 4094)
 

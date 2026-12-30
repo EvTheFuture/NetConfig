@@ -6,9 +6,10 @@ from .. import view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import find_drivers, user_of
 from ..grid import Grid
-from ..known import closed, group_entries, jump_entries, location_entries, radios, suggest, takes_many, value_of
+from ..known import closed, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
 from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
+from ..move import can_move, place_now
 from ..pages import FRESH, front_of, fw_entries, menu_of
 from ..plan import port_after
 
@@ -53,7 +54,7 @@ def job_summary(job):
 
 def job_all(job):
     """Return a job with its lines."""
-    return {**job_summary(job), "file": job.file[0] if job.file else "", "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready}
+    return {**job_summary(job), "file": job.file[0] if job.file else "", "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
 
 
 def switch_data(work, switch):
@@ -70,6 +71,7 @@ def switch_data(work, switch):
         "address": switch.address,
         "kind": switch.kind,
         "user": user_of(switch),
+        "moves": can_move(switch),
         "location": switch.location,
         "groups": switch.fw if switch.kind == "linux" else work.config.groups_of(switch),
         "asked": work.asked.get(name) if state else None,
@@ -270,6 +272,20 @@ def ways(work, name):
     jumps = [{"value": value, "text": text[:14].strip() if value else text} for value, text in jump_entries(work.config, name).items()]
     routes = work.config.switches[name].routes if name else []
     return {"ways": [{"address": route.address, "via": route.via, "wait": route.wait} for route in routes], "jumps": jumps}
+
+
+def place(work, name):
+    """Return where a switch is, and what is likely for where it shall be."""
+    state = work.states.get(name)
+    now = place_now(state) if state else None
+
+    if not can_move(work.config.switches[name]):
+        raise ConfigError(f"{name}: the address and the management VLAN are set for Omada switches only")
+
+    if not now:
+        raise ConfigError(f"{name} was not asked yet, or did not tell its address: ask it first")
+
+    return {"address": str(now.address), "gateway": now.gateway, "vlan": str(now.vid), "vlans": entries(management_entries(work, name, state)), "gateways": entries(gateway_entries(work, now.address.network))}
 
 
 def backups(work, name):

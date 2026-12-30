@@ -638,6 +638,37 @@ A VLAN on a switch that is in none of its groups is named and left alone:
 nothing is ever deleted. A change that would leave no port with a link in the
 management VLAN is refused.
 
+## A new switch, and moving one
+
+An Omada switch from the box is at 192.168.0.1 in VLAN 1, with 802.1Q VLAN
+turned off. To bring it to 10.0.20.5 in VLAN 20:
+
+1. The computer needs an address of both networks on the interface with the
+   cable, once: `doas ip addr add 192.168.0.250/24 dev eth0` and
+   `doas ip addr add 10.0.20.250/24 dev eth0`. The cable goes into a port that
+   stays in VLAN 1 for now.
+2. `a` adds the switch with 192.168.0.1, `g` gives it its VLAN group. In its
+   ports, give VLAN 20 to at least one other port: untagged for a computer,
+   tagged for the cable to another switch.
+3. `u` deploys that. The first change is to turn on 802.1Q VLAN; the port based
+   VLANs of the switch are dropped with it. Then it is asked again, and when it
+   is not as expected nothing else is done.
+4. `m` moves it: the new address like 10.0.20.5/24, the gateway and the VLAN. It
+   shows what will happen, with the port for the cable of this computer. When
+   the computer lacks an address, the exact command for it is shown and nothing
+   is done.
+5. Choose move and save. When it says so, move the cable to the port with
+   VLAN 20. netconfig waits up to 10 minutes, checks that it is the same switch,
+   and only then saves. switches.conf has the new address.
+
+The switch takes no more than one of the two at a time, so it gets the address
+first and the VLAN last. When contact is lost in between, it is told where the
+switch is; `m` again does the rest. Without a full screen:
+
+```sh
+netconfig sw3 --move 10.0.20.5/24 --vlan 20 --gateway 10.0.20.1 --save
+```
+
 ## Saved or not
 
 A switch runs a change at once, and starts with it only when it is saved.
@@ -667,7 +698,8 @@ switch is asked. The address, QoS and the other settings are not.
   lines, over IPv4. Times were tried with real packets here, on OpenWrt only
   that its firewall takes them. The service that loads them at the start was not started
   by a real OpenRC or systemd.
-- The address and the management VLAN of a new switch, in one go.
+- Turning on 802.1Q VLAN and moving a switch were worked out from the web pages
+  of the firmware, and have run against a stand-in only.
 - Port speed and state.
 - On OpenWrt: fixed addresses for clients, preshared keys of WireGuard (one
   that is there stays), WiFi with a RADIUS server or as a client, PPPoE, the
@@ -701,6 +733,7 @@ python3 tests/test_grid.py
 python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
+python3 tests/test_move.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
 python3 tests/test_strong.py

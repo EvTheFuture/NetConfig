@@ -701,9 +701,32 @@ class Work:
         found.secret = lambda key: self.secret(key) if self.logins.is_open else None
         return found.make()
 
+    def turn_on(self, name, driver, plan, say):
+        """Turn on 802.1Q VLAN; return the plan for the rest.
+
+        The rest was shown for how a switch usually is after that. When it is
+        not like that, it has to be looked at first.
+        """
+        say(f"{name}: {plan.steps[0].text}")
+        driver.apply(plan.steps[0])
+        state = driver.read()
+        self.keep(name, state)
+        rest = self.plan(name, state)
+
+        if rest.errors:
+            raise SwitchError(f"802.1Q VLAN is on now, and nothing else was changed: {rest.errors[0]}")
+
+        if [step.text for step in rest.steps] != [step.text for step in plan.steps[1:]]:
+            raise SwitchError("802.1Q VLAN is on now, and nothing else was changed: the switch is not as expected after that, look at the changes again")
+
+        return rest
+
     def step_by_step(self, name, driver, plan, say):
         """Make the changes one after the other, and look at the result."""
         started = False
+
+        if plan.steps[0].kind == "8021q":
+            plan = self.turn_on(name, driver, plan, say)
 
         try:
             for step in plan.steps:

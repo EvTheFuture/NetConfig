@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import ipaddress
 import os
 import re
 import signal
@@ -12,6 +13,7 @@ from .config import Config, config_dir, move_old_files
 from .imports import kinds_text
 from .lines import ROUTERS
 from .model import ConfigError, SwitchError
+from .move import Move, place_now, read_target
 from .work import Work
 
 COLOURS = {view.GOOD: "\033[32m", view.WARN: "\033[33m", view.BAD: "\033[31m"}
@@ -115,6 +117,37 @@ def backup_command(work, options):
     return 0
 
 
+def move_command(work, options, names):
+    """Give a switch another address and management VLAN."""
+    if len(names) != 1:
+        raise ConfigError("--move takes one switch")
+
+    name = names[0]
+    state = work.refresh(name)
+    now = place_now(state)
+
+    if not now:
+        raise SwitchError(f"{name} did not tell which address it has")
+
+    network = read_target(options.move, "", now.vid).address.network
+    gateway = options.gateway or (now.gateway if now.gateway and ipaddress.ip_address(now.gateway) in network else "")
+    move = Move(work, name, read_target(options.move, gateway, options.vlan or now.vid))
+    lines, errors = move.check(state)
+
+    for text, colour in [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}", view.BAD) for line in errors]:
+        print(paint(text, colour))
+
+    if errors:
+        return 1
+
+    if input(f"Move it {'and save it on the switch' if options.save else 'without saving it on the switch (--save does)'}? Type yes: ") != "yes":
+        print("Nothing was changed.")
+        return 1
+
+    move.run(print, options.save)
+    return 0
+
+
 def command(work, options):
     """Do what the options say and return the exit code."""
     names = names_of(work.config, options.name)
@@ -146,6 +179,9 @@ def command(work, options):
                 print(paint(text, colour))
 
         return 0
+
+    if options.move:
+        return move_command(work, options, names)
 
     if options.backup:
         return 1 if work.take_backups(names, print) else 0
@@ -212,6 +248,7 @@ def main():
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
+    what.add_argument("--move", metavar="ADDRESS/LENGTH", help="give an Omada switch this address, like 10.0.20.5/24, and with --vlan another management VLAN in one go; it asks before")
     what.add_argument("--backup", action="store_true", help="make a backup of the switches now")
     what.add_argument("--backups", action="store_true", help="list the backups, asks no switch")
     what.add_argument("--compare", nargs="+", metavar="BACKUP", help="what is different between two backups, or between one and the switch as it is now. BACKUP is a name from --backups, or that of a switch for its newest one")
@@ -223,6 +260,8 @@ def main():
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
     parser.add_argument("--save", action="store_true", help="save on the switches what they run now; or what --apply made")
+    parser.add_argument("--vlan", help="the management VLAN for --move, else it stays")
+    parser.add_argument("--gateway", metavar="ADDRESS", help="the gateway for --move, none for none; else it stays when it is in the network")
     parser.add_argument("--to", metavar="PATH", help="the file or directory for --export, else the one you are in")
     parser.add_argument("--group", help="the VLAN group for --import")
     parser.add_argument("--route", default="auto", metavar="ROUTE", help="auto: the way that answers; or primary, alt, alt2...: this one alone, without trying the others")
@@ -239,7 +278,10 @@ def main():
         parser.error("--to goes with --export")
 
     if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master or options.backup or options.backups or options.compare or options.restore or options.export or options.encrypt_backups):
-        parser.error("--save goes alone or with --apply")
+        parser.error("--save goes alone, with --apply or with --move")
+
+    if (options.vlan or options.gateway) and not options.move:
+        parser.error("--vlan and --gateway go with --move")
 
     try:
         for path in move_old_files():
@@ -282,7 +324,7 @@ def main():
         if options.backups or options.compare or options.restore or options.export or options.encrypt_backups:
             return backup_command(work, options)
 
-        if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
+        if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.apply or options.save or options.move or options.do_import:
             if not work.config.switches:
                 raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 

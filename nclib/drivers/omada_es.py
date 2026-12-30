@@ -32,6 +32,9 @@ MARKS = {UNTAGGED: "0", TAGGED: "1", None: "2"}
 # So many wrong logins, then the switch takes none for a while
 LOGIN_TRIES = 5
 
+# Seconds for an answer after which the switch may be somewhere else
+LAST_S = 10
+
 LOGIN_ERRORS = {
     7401: "the user name or the password is wrong",
     7402: "the user is not allowed to log in",
@@ -372,8 +375,52 @@ class OmadaEs(WebSwitch):
 
         raise SwitchError("not reached after the restore. It has the address of the time of the backup now" if gone else "the switch did not restart, so the backup may not be active")
 
+    def set_address(self, address, mask, gateway):
+        """Give the switch a fixed address. It answers there from then on."""
+        path = "/system_summary/ip_settings_status"
+        now = self.call(path)
+        body = {"dhcp_settings": "0", "auto_dns": "0", "ip_address": address, "subnet_mask": mask, "default_gateway": gateway, "dns_server": now.get("dns_server") or "0.0.0.0"}
+        self.last_call(path, body)
+
+    def set_management(self, vid):
+        """Let the switch be managed from another VLAN only."""
+        self.last_call("/qvlan/management_vlan_status", {"management_vlan_id": str(vid)})
+
+    def last_call(self, path, body):
+        """Send what may end the connection before the answer is here."""
+        try:
+            self.call(path, body, timeout=LAST_S)
+        except NoAnswer:
+            pass
+
+    def enable_vlans(self):
+        """Turn on 802.1Q VLAN, and wait for it as the web page does."""
+        path = "/qvlan/vlan_switch_status"
+        end = time.monotonic() + self.restart_s
+
+        try:
+            self.call(path, {"qvlan_enable": "1"})
+        except NoAnswer:
+            pass
+
+        while True:
+            try:
+                if self.call(path, timeout=10).get("qvlan_enable") == "1":
+                    return
+            except NoAnswer:
+                pass
+
+            if time.monotonic() > end:
+                raise SwitchError("the switch did not turn on 802.1Q VLAN")
+
+            time.sleep(self.look_s)
+
     def apply(self, step):
         """Make one change."""
+        if step.kind == "8021q":
+            self.enable_vlans()
+            return
+
         if step.kind == "pvid":
             self.call("/qvlan/port_config_status", {"port_list": [step.port], "lag_list": [], "pvid": str(step.vid)})
             return
