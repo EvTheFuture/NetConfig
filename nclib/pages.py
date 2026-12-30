@@ -38,6 +38,46 @@ FEET = {
 }
 
 
+def client_lines(work, line):
+    """Return the file for a phone, and a picture of it to scan."""
+    if not line["key"]:
+        raise ConfigError(f"{line.device} is set up from here, only a phone needs a file")
+
+    work.unlock()
+    text = client_text(work, line)
+
+    if not shutil.which("qrencode"):
+        return [*text, "", "As a QR code to scan: apk add libqrencode-tools"]
+
+    # The key goes in through its input, a command line can be seen
+    done = subprocess.run(["qrencode", "-t", "UTF8", "-m", "2"], input="\n".join(text), capture_output=True, text=True, check=False)
+    return [*text, "", *done.stdout.splitlines()]
+
+
+def import_lines(work, odd):
+    """Return in words what an import took, and what it did not."""
+    lines = [f"In the files now: {kinds_text(work.imported)}" if work.imported else "Nothing new was found."]
+
+    if odd:
+        lines += ["", "Left alone, they are used in a way that the files cannot say:"] + [f"  {one}" for one in odd]
+
+    return lines + ["", "Nothing was changed on the device."]
+
+
+def password_there(work, line):
+    """Tell whether a WiFi network needs no password to be typed."""
+    if not line["security"].startswith("wpa"):
+        return True
+
+    return work.secret(f"wifi:{line.key}") is not None or bool(work.on_devices(line))
+
+
+def check_password(text):
+    """Look at a new password of a WiFi network."""
+    if not 8 <= len(text) <= 63 or not text.isascii() or not text.isprintable():
+        raise ConfigError("a WiFi password has 8 to 63 letters, digits and signs, no others like å")
+
+
 class RouterPages:
     """These pages. The screen itself is in ui.py."""
 
@@ -334,15 +374,8 @@ class RouterPages:
         if old and old != line.key:
             self.work.rename_secret(line.kind, old, line.key)
 
-        if line.kind == "ssid" and not self.password_there(line):
+        if line.kind == "ssid" and not password_there(self.work, line):
             self.wifi_password(line)
-
-    def password_there(self, line):
-        """Tell whether a WiFi network needs no password to be typed."""
-        if not line["security"].startswith("wpa"):
-            return True
-
-        return self.work.secret(f"wifi:{line.key}") is not None or bool(self.work.on_devices(line))
 
     # Passwords
 
@@ -359,35 +392,14 @@ class RouterPages:
         if not text:
             return
 
-        if not 8 <= len(text) <= 63 or not text.isascii() or not text.isprintable():
-            raise ConfigError("a WiFi password has 8 to 63 letters, digits and signs, no others like å")
-
+        check_password(text)
         self.work.put_secret(f"wifi:{line.key}", text)
         self.note = "the password is set, u deploys it" + ("" if self.work.logins.is_open else ". It is NOT saved here, only used until netconfig ends")
 
     def client(self, line):
         """Show the file for a phone, as a picture too."""
-        if not line["key"]:
-            raise ConfigError(f"{line.device} is set up from here, only a phone needs a file")
-
-        self.work.unlock()
-        text = client_text(self.work, line)
-        lines = list(text)
-
-        if shutil.which("qrencode"):
-            # The key goes in through its input, a command line can be seen
-            done = subprocess.run(["qrencode", "-t", "UTF8", "-m", "2"], input="\n".join(text), capture_output=True, text=True, check=False)
-            lines += ["", *done.stdout.splitlines()]
-        else:
-            lines += ["", "As a QR code to scan: apk add libqrencode-tools"]
-
-        self.show(f"WireGuard for {line.name}", lines)
+        self.show(f"WireGuard for {line.name}", client_lines(self.work, line))
 
     def imported(self, name, odd):
         """Show what an import took and what it did not."""
-        lines = [f"In the files now: {kinds_text(self.work.imported)}" if self.work.imported else "Nothing new was found."]
-
-        if odd:
-            lines += ["", "Left alone, they are used in a way that the files cannot say:"] + [f"  {one}" for one in odd]
-
-        self.show(f"Import of {name}", lines + ["", "Nothing was changed on the device."])
+        self.show(f"Import of {name}", import_lines(self.work, odd))

@@ -1,0 +1,18 @@
+# /etc/conf.d/netconfig-web - settings of the web page of netconfig as a
+# service (rc-service netconfig-web start)
+
+# The user it runs as: whose ~/.config/netconfig has the files and the
+# accounts of the page (netconfig-web --add-user NAME, as that user). Not root.
+NETCONFIG_WEB_USER=""
+
+# The directory netconfig was cloned to. That user must be able to read it.
+NETCONFIG_WEB_DIR=""
+
+# The port on 127.0.0.1
+#NETCONFIG_WEB_PORT="8481"
+
+# More options of netconfig-web (--verbose, say)
+#NETCONFIG_WEB_OPTS=""
+
+# Where its output goes
+#NETCONFIG_WEB_LOG="/var/log/netconfig-web.log"

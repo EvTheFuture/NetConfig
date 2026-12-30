@@ -319,7 +319,8 @@ class Config:
     that are not the newest is refused.
     """
 
-    def __init__(self, directory=None):
+    def __init__(self, directory=None, strict=True):
+        """Without STRICT files with a mistake are no error, see broken."""
         self.directory = directory or config_dir()
         self.switches = {}
         self.groups = {}
@@ -329,7 +330,16 @@ class Config:
 
         # Why the files, as another one wrote them, could not be read
         self.broken = ""
-        self.load()
+
+        try:
+            self.load()
+        except ConfigError as error:
+            if strict:
+                raise
+
+            self.switches, self.groups, self.ports = {}, {}, {}
+            self.lines_of = {file: {} for file in FILES}
+            self.broken = str(error)
 
     def stamps_now(self):
         """Return the stamps of all files as they are now."""

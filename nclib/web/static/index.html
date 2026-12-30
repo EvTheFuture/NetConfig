@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b1720">
+<title>netconfig</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+
+<main id="login" class="login" hidden>
+    <form id="login-form" class="login-card" autocomplete="on">
+        <h1 class="mark"><img src="/icon.svg" alt="" width="28" height="28">netconfig</h1>
+        <p class="login-lead">Log in to see and set up your switches.</p>
+        <label class="field">
+            <span>User</span>
+            <input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="none"
+                spellcheck="false" required>
+        </label>
+        <label class="field">
+            <span>Password</span>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button class="btn primary wide" type="submit">Log in</button>
+    </form>
+</main>
+
+<div id="app" hidden>
+    <header class="bar">
+        <div class="bar-id">
+            <a id="home" class="mark" href="#"><img src="/icon.svg" alt="" width="22" height="22">netconfig</a>
+            <span id="bar-way" class="way"></span>
+        </div>
+        <div class="bar-tools">
+            <button id="btn-refresh-all" class="btn quiet" type="button" title="Ask every switch (R)">Ask all</button>
+            <button id="btn-backups" class="btn quiet" type="button" title="The backups of the switches (b)">Backups</button>
+            <button id="btn-files" class="btn quiet" type="button" title="The files as text (e)">Files</button>
+            <button id="btn-logins" class="btn quiet" type="button" title="The saved logins and the master password (l)">Logins</button>
+            <button id="btn-jobs" class="btn quiet" type="button" title="What was done since you logged in (v)">Log</button>
+            <button id="btn-keys" class="btn quiet keys-button" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+            <button id="btn-logout" class="btn quiet" type="button">Log out</button>
+        </div>
+    </header>
+
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div id="view-fleet">
+        <section class="filters" aria-label="Which switches to show">
+            <div id="chips" class="chips"></div>
+            <input id="search" class="search" type="search" placeholder="Find a switch" aria-label="Find a switch"
+                autocomplete="off" spellcheck="false">
+            <button id="btn-add" class="btn" type="button" title="Add a switch (a)">Add a switch</button>
+        </section>
+        <div id="fleet" class="fleet near" role="table" aria-label="Switches"></div>
+        <p id="empty" class="empty" hidden></p>
+        <div class="section-head">
+            <h2>VLAN groups</h2>
+            <button id="btn-group" class="btn" type="button" title="A new VLAN group (n)">New group</button>
+        </div>
+        <div id="groups" class="fleet groups" role="table" aria-label="VLAN groups"></div>
+    </div>
+
+    <div id="view-device" hidden>
+        <section class="place">
+            <button id="place-back" class="btn quiet" type="button" title="Back to the overview (Esc)">All switches</button>
+            <h2 id="place-name"></h2>
+            <span id="place-sub" class="place-sub"></span>
+            <div id="place-actions" class="place-actions"></div>
+        </section>
+        <div id="tabs" class="tabs"></div>
+        <div id="device"></div>
+    </div>
+
+    <div id="tray" class="tray" hidden>
+        <span id="tray-count" class="tray-count"></span>
+        <div id="tray-actions" class="tray-actions"></div>
+        <button id="tray-clear" class="btn quiet" type="button">Clear</button>
+    </div>
+
+    <aside id="panel" class="panel" hidden>
+        <div class="panel-head">
+            <h2 id="panel-title"></h2>
+            <button id="panel-close" class="btn quiet" type="button">Close</button>
+        </div>
+        <div id="panel-body" class="panel-body"></div>
+    </aside>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+</body>
+</html>

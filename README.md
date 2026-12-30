@@ -282,6 +282,58 @@ would deploy it again.
 An Omada switch probably puts in its file what it has **saved**, not what it
 runs. What was not saved is named with the backup, as far as it is known.
 
+## The web page
+
+The same as the text UI, in a browser: the overview, ports, VLANs and groups,
+the pages of OpenWrt devices, changes and deploys, backups, the files as text.
+The keys of the text UI work there too, `?` shows them.
+
+```sh
+./netconfig-web --add-user NAME
+./netconfig-web
+```
+
+Then http://127.0.0.1:8481/ in a browser on that computer. It answers that
+computer only. From another one, through ssh (the port has to be the same at
+both ends):
+
+```sh
+ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
+```
+
+- **Accounts** are the page's own, made on the computer with `--add-user`
+  (again for a new password), listed with `--users`, removed with
+  `--remove-user`. Everyone with an account may do everything. A login ends
+  after 30 minutes without use, and after 12 hours.
+- **The master password** is not needed to start it. The page asks for it the
+  first time a saved login is needed, keeps it in memory for that login to the
+  page only, and forgets it at the logout.
+- **The account's password is asked for again** before a deploy, a save, a
+  restore and what else is hard to take back or shows secrets, and is then good
+  for two minutes.
+- **The text UI and the page can be used at the same time.** What one writes
+  shows in the other within a second or two. A change made on top of files that
+  somebody else has just changed is refused, not written over theirs. Only one
+  at a time talks to a device, the other waits for it.
+- A deploy goes on when the browser is closed, the log (`v`) shows how it went.
+- Who did what is in `~/.local/state/netconfig/web-audit.log`.
+
+### As a service
+
+With OpenRC, as your own user, not root:
+
+```sh
+doas install -m 755 extras/openrc/netconfig-web.initd /etc/init.d/netconfig-web
+doas install -m 644 extras/openrc/netconfig-web.confd /etc/conf.d/netconfig-web
+doas vi /etc/conf.d/netconfig-web
+doas rc-update add netconfig-web default
+doas rc-service netconfig-web start
+```
+
+`NETCONFIG_WEB_USER` (your user) and `NETCONFIG_WEB_DIR` (where netconfig was
+cloned to) have to be set. A service has no ssh agent, so an ssh key for OpenWrt
+devices or jump hosts has to work without one.
+
 ## What happens in a change
 
 1. The switch is asked again. When it is not as it was in the list you said
@@ -317,6 +369,8 @@ switch is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 
+- The web page has no HTTPS, so it does not listen on the network, and no
+  passkeys. It and its service have not been used with real devices.
 - LAGs: ports in one are left alone.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state.
@@ -346,4 +400,5 @@ python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
+python3 tests/test_web.py
 ```

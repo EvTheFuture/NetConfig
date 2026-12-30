@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Start the web page of netconfig from its own directory."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+# The path has to be set before the package can be found
+from nclib.web.server import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

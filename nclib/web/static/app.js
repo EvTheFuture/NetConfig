@@ -1,0 +1,2238 @@
+// netconfig-web: the page. It asks the server over /api and listens to its
+// event stream. Text from files and switches is put in as text, never as
+// markup.
+"use strict";
+
+(function () {
+    const $ = (id) => document.getElementById(id);
+
+    const state = {
+        token: "",
+        user: "",
+        data: null,
+        // Seconds the clock of the server is ahead of this one
+        skew: 0,
+        filter: "all",
+        query: "",
+        // The switches picked in the overview, and the ports of a stack
+        picked: new Set(),
+        ports: new Set(),
+        // {type: "fleet"}, {type: "device", stack, tab} or {type: "backups", name}
+        view: { type: "fleet" },
+        // What was asked for the tab that is open
+        device: null,
+        // {type: "about", name}, {type: "group", name} or {type: "jobs"}
+        panel: null,
+        events: null,
+        // The box that follows a job, and the one with its question
+        jobBox: null,
+        questionBox: null,
+        // The jobs that were running, to tell how they end
+        running: new Set(),
+        // What the parts of the page were drawn from
+        drawn: {},
+    };
+
+    const FILTERS = [
+        ["all", "All switches", () => true, ""],
+        ["look", "Need attention", (one) => one.severity >= 1, "warn"],
+        ["bad", "Problems", (one) => one.severity === 2, "bad"],
+        ["unsaved", "Not saved", (one) => one.saved === false, "warn"],
+    ];
+
+    const KEYS = [
+        ["Everywhere", [
+            [["↑", "↓"], "the row above, below"],
+            [["Enter"], "open the row"],
+            [["Space"], "pick the row, then the next"],
+            [["c"], "nothing picked"],
+            [["Esc"], "back, or close what is open"],
+            [["R"], "ask every switch"],
+            [["B"], "make a backup of every switch"],
+            [["v"], "what was done since you logged in"],
+            [["l"], "the saved logins and the master password"],
+            [["e"], "the files as text"],
+            [["?"], "these keys"],
+        ]],
+        ["For the switches picked, or the row", [
+            [["r"], "ask how they are configured"],
+            [["p", "u"], "show what would change, and deploy it"],
+            [["s"], "save on the switch what it runs now"],
+            [["i"], "about the switch: its place, model, addresses"],
+            [["g"], "its VLAN groups"],
+            [["I"], "take its VLANs and ports into the files"],
+            [["w"], "the way to it"],
+            [["t"], "which port is in which VLAN"],
+            [["b"], "its backups: make, compare, restore, download"],
+        ]],
+        ["In the overview", [
+            [["a"], "add a switch"],
+            [["n"], "a new VLAN group"],
+            [["/"], "find a switch"],
+        ]],
+    ];
+
+    // --- small helpers ------------------------------------------------------
+
+    function el(tag, cls, text) {
+        const node = document.createElement(tag);
+
+        if (cls) {
+            node.className = cls;
+        }
+
+        if (text !== undefined && text !== null) {
+            node.textContent = text;
+        }
+
+        return node;
+    }
+
+    function button(text, onClick, cls, title) {
+        const node = el("button", "btn" + (cls ? " " + cls : ""), text);
+        node.type = "button";
+
+        if (title) {
+            node.title = title;
+        }
+
+        node.addEventListener("click", (event) => {
+            event.stopPropagation();
+            onClick(event);
+        });
+        return node;
+    }
+
+    function add(parent, ...nodes) {
+        parent.append(...nodes.filter((node) => node !== null && node !== undefined));
+        return parent;
+    }
+
+    function plural(count, one, many) {
+        return `${count} ${count === 1 ? one : many || one + "s"}`;
+    }
+
+    // How long ago a time was, as the full screen has it: 12m, 5h, 3d
+    function age(at) {
+        const s = Math.max(0, Math.floor(Date.now() / 1000 + state.skew - at));
+
+        if (s < 3600) {
+            return Math.floor(s / 60) + "m";
+        }
+
+        return s < 172800 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d";
+    }
+
+    function clock(at) {
+        return new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    }
+
+    function stamp(at) {
+        return new Date(at * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    }
+
+    function toast(text, bad, action, onAction) {
+        const node = el("div", "toast" + (bad ? " bad" : ""), text);
+
+        if (action) {
+            node.append(button(action, () => {
+                node.remove();
+                onAction();
+            }, "quiet"));
+        }
+
+        // An open box lies over everything else, so it goes into that
+        const boxes = document.querySelectorAll("dialog[open]");
+        const top = boxes.length ? boxes[boxes.length - 1] : null;
+
+        if (top) {
+            const place = top.querySelector(".toasts") || top.appendChild(el("div", "toasts"));
+            place.append(node);
+        } else {
+            $("toasts").append(node);
+        }
+
+        setTimeout(() => node.remove(), bad ? 9000 : 5000);
+    }
+
+    // Draw a part of the page only when what it shows is different
+    function draw(name, values, how) {
+        const key = JSON.stringify(values);
+
+        if (state.drawn[name] !== key) {
+            state.drawn[name] = key;
+            keepFocus(how);
+        }
+    }
+
+    // The row that has the focus keeps it when it is drawn again
+    function keepFocus(how) {
+        const row = document.activeElement && document.activeElement.closest(".row[data-key]");
+        const box = row && row.parentElement.id;
+        const key = row && row.dataset.key;
+        how();
+
+        if (box && $(box)) {
+            const again = [...$(box).querySelectorAll(".row[data-key]")].find((one) => one.dataset.key === key);
+
+            if (again && !document.querySelector("dialog[open]")) {
+                again.focus({ preventScroll: true });
+            }
+        }
+    }
+
+    async function api(path, body) {
+        const options = { credentials: "same-origin", headers: {} };
+
+        if (body !== undefined) {
+            options.method = "POST";
+            options.headers["Content-Type"] = "application/json";
+            options.headers["X-Netconfig-Token"] = state.token;
+            options.body = JSON.stringify(body);
+        }
+
+        let response;
+
+        try {
+            response = await fetch(path, options);
+        } catch (error) {
+            return { ok: false, status: 0, data: { error: "netconfig-web does not answer" } };
+        }
+
+        let data = {};
+
+        try {
+            data = await response.json();
+        } catch (error) {
+            data = {};
+        }
+
+        if (response.status === 401 && path !== "/api/login") {
+            showLogin();
+        }
+
+        return { ok: response.ok, status: response.status, data };
+    }
+
+    // Ask for something; what went wrong is told in a line at the top
+    async function get(path) {
+        const answer = await api(path);
+
+        if (!answer.ok) {
+            if (answer.status !== 401) {
+                toast(answer.data.error || "that did not work", true);
+            }
+
+            return null;
+        }
+
+        return answer.data;
+    }
+
+    // Change something. When the server wants the password again it is asked
+    // for. Returns the answer, or null; an error goes to WRONG.
+    async function send(path, body, wrong) {
+        let answer = await api(path, body);
+
+        while (!answer.ok && answer.data.password) {
+            const password = await askPassword(answer.data.error);
+
+            if (password === null) {
+                return null;
+            }
+
+            answer = await api(path, { ...body, password });
+        }
+
+        if (!answer.ok) {
+            if (answer.status !== 401) {
+                (wrong || ((text) => toast(text, true)))(answer.data.error || "that did not work");
+            }
+
+            return null;
+        }
+
+        return answer.data;
+    }
+
+    const asked = {};
+
+    // Answers can come in another order than they were asked for. The
+    // function that is returned tells whether this is still the last one
+    function latest(what) {
+        asked[what] = (asked[what] || 0) + 1;
+        const mine = asked[what];
+        return () => asked[what] === mine;
+    }
+
+    function query(values) {
+        return "?" + new URLSearchParams(values).toString();
+    }
+
+    // --- boxes ----------------------------------------------------------------
+
+    // A box over the page. BUTTONS are [text, class, what it does]; one that
+    // returns false leaves the box open. The first button is what Enter does.
+    function box(title, body, buttons, options) {
+        const node = el("dialog", "confirm" + (options && options.wide ? " wide" : ""));
+        const form = el("form");
+        const error = el("p", "form-error");
+        const foot = el("div", "confirm-buttons");
+        const self = { node, form, foot, title: el("h2", "", title), closed: false };
+        error.setAttribute("role", "alert");
+        error.hidden = true;
+        form.method = "dialog";
+        form.noValidate = true;
+        add(form, self.title, ...body, error, foot);
+        node.append(form);
+
+        self.wrong = (text) => {
+            error.textContent = text;
+            error.hidden = !text;
+        };
+
+        self.close = () => {
+            if (!self.closed) {
+                self.closed = true;
+                node.close();
+                node.remove();
+
+                if (options && options.onClose) {
+                    options.onClose();
+                }
+            }
+        };
+
+        self.buttons = (list, leave) => {
+            foot.replaceChildren();
+            self.main = null;
+            foot.append(button(leave || "Cancel", self.close, "quiet"));
+
+            for (const [text, cls, what] of [...list].reverse()) {
+                const press = button(text, async () => {
+                    self.wrong("");
+                    press.disabled = true;
+                    const keep = await what();
+                    press.disabled = false;
+
+                    if (keep !== false) {
+                        self.close();
+                    }
+                }, cls);
+                foot.append(press);
+                self.main = press;
+            }
+        };
+
+        self.buttons(buttons, options && options.leave);
+        form.addEventListener("submit", (event) => event.preventDefault());
+        form.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" && event.target.matches("input")) {
+                event.preventDefault();
+
+                if (self.main && !self.main.disabled && !(options && options.careful)) {
+                    self.main.click();
+                }
+            }
+        });
+        node.addEventListener("cancel", (event) => {
+            event.preventDefault();
+            self.close();
+        });
+        document.body.append(node);
+        node.showModal();
+        return self;
+    }
+
+    function field(label, input, hint) {
+        const node = el("label", "field");
+        return add(node, el("span", "", label), input, hint ? el("span", "hint", hint) : null);
+    }
+
+    // The same for more than one thing to press, which a label cannot hold
+    function group(label, input, hint) {
+        const node = el("div", "field");
+        return add(node, el("span", "", label), input, hint ? el("span", "hint", hint) : null);
+    }
+
+    function textInput(value, type) {
+        const node = el("input");
+        node.type = type || "text";
+        node.value = value || "";
+        node.spellcheck = false;
+        node.autocapitalize = "none";
+        node.autocomplete = "off";
+        return node;
+    }
+
+    function check(text, on) {
+        const node = el("label", "check");
+        const input = el("input");
+        input.type = "checkbox";
+        input.checked = Boolean(on);
+        add(node, input, el("span", "", text));
+        node.input = input;
+        return node;
+    }
+
+    // A text that can be chosen from a list, or typed. KNOWN are {value, text}.
+    // With many the values have commas between them, with only nothing else
+    // than what is listed is right.
+    function combo(label, value, known, options) {
+        const how = options || {};
+        const node = el("div", "combo");
+        const input = textInput(value);
+        const list = el("div", "combo-list");
+        input.setAttribute("aria-label", label);
+        input.readOnly = Boolean(how.only);
+        list.hidden = true;
+
+        const values = () => input.value.split(",").map((one) => one.trim()).filter(Boolean);
+
+        const fill = () => {
+            list.replaceChildren();
+
+            for (const one of known) {
+                const press = el("button", "", one.value || one.text);
+                const on = how.many ? values().includes(one.value) : input.value.trim() === one.value;
+                press.type = "button";
+                press.setAttribute("aria-pressed", String(on));
+
+                if (one.value && one.text) {
+                    press.append(el("span", "dim", one.text));
+                }
+
+                press.addEventListener("click", () => {
+                    if (!how.many) {
+                        input.value = one.value;
+                        list.hidden = true;
+                    } else if (on) {
+                        input.value = values().filter((other) => other !== one.value).join(",");
+                    } else {
+                        // These say all by themselves, so nothing goes with them
+                        const alone = ["all", "any"];
+                        const rest = alone.includes(one.value) ? [] : values().filter((other) => !alone.includes(other));
+                        input.value = [...rest, one.value].join(",");
+                    }
+
+                    fill();
+                    input.dispatchEvent(new Event("change"));
+                });
+                list.append(press);
+            }
+        };
+
+        add(node, input);
+
+        if (known.length) {
+            const open = button("Choose", () => {
+                list.hidden = !list.hidden;
+                fill();
+            }, "", "What is likely, to choose from");
+            node.append(open);
+
+            if (how.only) {
+                input.addEventListener("click", () => open.click());
+            }
+        }
+
+        node.append(list);
+        node.value = () => input.value.trim();
+        node.values = values;
+        node.input = input;
+        return node;
+    }
+
+    // The password of the page once more; null when it was not given
+    function askPassword(text) {
+        return new Promise((resolve) => {
+            const input = textInput("", "password");
+            let given = null;
+            input.autocomplete = "current-password";
+            box("Confirm it", [field("The password you log in here with", input, text === "wrong password" ? "" : "It is not asked for again for two minutes.")], [
+                ["Go on", "primary", () => {
+                    given = input.value;
+                }],
+            ], { onClose: () => resolve(given || null) }).wrong(text === "wrong password" ? text : "");
+            input.focus();
+        });
+    }
+
+    // --- jobs -------------------------------------------------------------------
+
+    // Follow a job in a box. It goes on when the box is closed.
+    function openJob(id) {
+        if (state.jobBox) {
+            state.jobBox.close();
+        }
+
+        const log = el("pre", "log");
+        const one = box("", [log], [], {
+            wide: true,
+            leave: "Close",
+            careful: true,
+            onClose: () => {
+                if (state.jobBox === one) {
+                    state.jobBox = null;
+                }
+            },
+        });
+        one.id = id;
+        one.log = log;
+        state.jobBox = one;
+        followJob();
+    }
+
+    async function followJob() {
+        const one = state.jobBox;
+
+        if (!one) {
+            return;
+        }
+
+        const newest = latest("job");
+        const answer = await api("/api/job" + query({ id: one.id }));
+
+        if (!answer.ok || state.jobBox !== one || !newest()) {
+            return;
+        }
+
+        const job = answer.data;
+        const shown = job.state === "running" && job.kind === "changes" ? "Asking" : job.title;
+        const low = one.log.scrollTop + one.log.clientHeight >= one.log.scrollHeight - 8;
+        const key = JSON.stringify(job);
+
+        if (one.key === key) {
+            return;
+        }
+
+        one.key = key;
+        one.title.textContent = job.state === "failed" ? `${shown}: stopped` : shown;
+        one.title.classList.toggle("turning", job.state === "running");
+        one.log.replaceChildren(...job.lines.map((line) => el("span", line.colour, line.text + "\n")));
+
+        // What goes on is followed at its end, a result is read from its start
+        if (["changes", "client", "compare"].includes(job.kind)) {
+            one.log.scrollTop = 0;
+        } else if (low) {
+            one.log.scrollTop = one.log.scrollHeight;
+        }
+
+        if (job.kind === "changes" && job.ready) {
+            const deploy = (save) => async () => {
+                const next = await send("/api/deploy", { job: job.id, save }, one.wrong);
+
+                if (next) {
+                    openJob(next.job);
+                }
+
+                return false;
+            };
+            one.buttons([["Deploy", "primary", deploy(false)], ["Deploy and save", "", deploy(true)]], "Cancel");
+            one.foot.title = "Without saving, a restart of the switch goes back to how it was";
+        } else if (job.file) {
+            one.buttons([["Download", "primary", () => {
+                const link = el("a");
+                link.href = "/api/download" + query({ id: job.id });
+                link.download = job.file;
+                link.click();
+            }]], "Close");
+        } else {
+            one.buttons([], job.state === "running" ? "Leave it running" : "Close");
+        }
+    }
+
+    // Start a job. SHOW opens a box for it, else only its end is told
+    async function start(path, body, show, wrong) {
+        const answer = await send(path, body, wrong);
+
+        if (answer && answer.job) {
+            state.running.add(answer.job);
+
+            if (show) {
+                openJob(answer.job);
+            }
+        }
+
+        return answer;
+    }
+
+    function watchJobs() {
+        for (const job of state.data.jobs) {
+            if (job.state === "running") {
+                state.running.add(job.id);
+            } else if (state.running.delete(job.id) && !(state.jobBox && state.jobBox.id === job.id)) {
+                const bad = job.state === "failed";
+                toast(job.last || job.title, bad, "Show", () => openJob(job.id));
+            }
+        }
+
+        askQuestion();
+        followJob();
+    }
+
+    // A job that needs a password asks for it here
+    function askQuestion() {
+        const job = state.data.jobs.find((one) => one.question);
+        const key = job ? job.id + job.question.title + job.question.text : "";
+        const open = state.questionBox;
+
+        if (open && open.key === key) {
+            return;
+        }
+
+        if (open) {
+            open.answered = true;
+            open.close();
+        }
+
+        if (!job) {
+            return;
+        }
+
+        const input = textInput("", "password");
+        let text = null;
+        // Not the password of this page, so the browser shall not offer it
+        input.autocomplete = "off";
+        const one = box(job.question.title, [field(job.question.text, input)], [
+            ["Go on", "primary", () => {
+                text = input.value;
+            }],
+        ], {
+            onClose: () => {
+                state.questionBox = null;
+
+                if (!one.answered) {
+                    api("/api/answer", { job: job.id, text });
+                }
+            },
+        });
+        one.key = key;
+        state.questionBox = one;
+        input.focus();
+    }
+
+    // --- logging in and out -------------------------------------------------------
+
+    function showLogin(message) {
+        if (state.events) {
+            state.events.close();
+            state.events = null;
+        }
+
+        // Nothing is answered for a login that is over
+        if (state.questionBox) {
+            state.questionBox.answered = true;
+        }
+
+        for (const node of document.querySelectorAll("dialog")) {
+            node.remove();
+        }
+
+        Object.assign(state, { token: "", data: null, device: null, panel: null, jobBox: null, questionBox: null, drawn: {} });
+        state.picked.clear();
+        state.ports.clear();
+        state.running.clear();
+        $("fleet").replaceChildren();
+        $("device").replaceChildren();
+        $("panel").hidden = true;
+        $("app").hidden = true;
+        $("login").hidden = false;
+        $("login-password").value = "";
+        $("login-error").hidden = !message;
+        $("login-error").textContent = message || "";
+        $("login-user").focus();
+    }
+
+    function enter(session) {
+        state.token = session.token;
+        state.user = session.user;
+        $("login").hidden = true;
+        $("app").hidden = false;
+        readPlace();
+        state.events = new EventSource("/api/events");
+        state.events.addEventListener("state", (event) => take(JSON.parse(event.data)));
+        state.events.addEventListener("over", () => showLogin("You were logged out: log in again."));
+        state.events.addEventListener("error", () => {
+            $("bar-way").textContent = "no contact, trying again...";
+        });
+    }
+
+    async function begin() {
+        const answer = await api("/api/session");
+
+        if (answer.ok) {
+            enter(answer.data);
+        } else if (answer.status !== 401) {
+            showLogin(answer.data.error);
+        }
+    }
+
+    // --- what the server tells -----------------------------------------------------
+
+    function take(data) {
+        state.data = data;
+        state.skew = data.clock - Date.now() / 1000;
+        const names = new Set(data.switches.map((one) => one.name));
+
+        for (const name of [...state.picked]) {
+            if (!names.has(name)) {
+                state.picked.delete(name);
+            }
+        }
+
+        render();
+        loadSoon();
+        watchJobs();
+    }
+
+    let loading = null;
+
+    // While a job writes its lines there are many changes a second
+    function loadSoon() {
+        if (!loading) {
+            loading = setTimeout(() => {
+                loading = null;
+                loadDevice();
+                renderPanel();
+            }, 120);
+        }
+    }
+
+    function render() {
+        if (!state.data) {
+            return;
+        }
+
+        const { data } = state;
+        const running = data.jobs.find((job) => job.state === "running");
+        $("bar-way").textContent = `${state.user}, ${data.logins.open ? "saved logins open" : data.logins.exists ? "saved logins closed" : "no saved logins"}`;
+        $("btn-jobs").textContent = running ? running.title : "Log";
+        $("btn-jobs").classList.toggle("turning", Boolean(running));
+        $("btn-jobs").classList.toggle("is-busy", Boolean(running));
+        $("notice").hidden = !data.broken;
+        $("notice").textContent = data.broken ? `A mistake in the files: ${data.broken}. What was read before is shown; Files has the text.` : "";
+        $("view-fleet").hidden = state.view.type !== "fleet";
+        $("view-device").hidden = state.view.type === "fleet";
+
+        if (state.view.type === "fleet") {
+            renderFleet();
+        } else if (state.view.type === "backups") {
+            renderBackupPlace();
+        } else {
+            renderPlace();
+        }
+
+        renderTray();
+    }
+
+    // --- the overview ----------------------------------------------------------------
+
+    function find(name) {
+        return state.data.switches.find((one) => one.name === name);
+    }
+
+    function shown(one) {
+        const words = [one.name, one.stack, one.address, one.location, one.model, one.note, ...one.groups].join(" ").toLowerCase();
+        return FILTERS.find((entry) => entry[0] === state.filter)[2](one) && words.includes(state.query.toLowerCase());
+    }
+
+    function cell(label, text, cls) {
+        const node = el("div", "c" + (cls ? " " + cls : "") + (text ? "" : " empty-cell"), text || "-");
+        node.dataset.label = label + " ";
+        node.setAttribute("role", "cell");
+
+        if (text) {
+            node.title = text;
+        }
+
+        return node;
+    }
+
+    function pickBox(on, label, onChange) {
+        const node = el("div", "pick");
+        const input = el("input");
+        input.type = "checkbox";
+        input.checked = on;
+        input.setAttribute("aria-label", label);
+        input.addEventListener("click", (event) => event.stopPropagation());
+        input.addEventListener("change", onChange);
+        node.addEventListener("click", (event) => event.stopPropagation());
+        return add(node, input);
+    }
+
+    function row(key, cls, onOpen) {
+        const node = el("div", "row " + cls);
+        node.dataset.key = key;
+        node.tabIndex = 0;
+        node.setAttribute("role", "row");
+        node.addEventListener("click", onOpen);
+        node.open = onOpen;
+        return node;
+    }
+
+    function head(columns) {
+        const node = el("div", "row head");
+        node.setAttribute("role", "row");
+
+        for (const [text, cls] of columns) {
+            const one = el("div", cls || "", text);
+            one.setAttribute("role", "columnheader");
+            node.append(one);
+        }
+
+        return node;
+    }
+
+    function who(name, cls) {
+        const node = el("div", "who");
+
+        if (cls) {
+            add(node, add(el("span", "rails"), el("i")));
+        }
+
+        return add(node, el("span", "node"), el("span", "name", name));
+    }
+
+    function setPicked(names, on) {
+        for (const name of names) {
+            if (on) {
+                state.picked.add(name);
+            } else {
+                state.picked.delete(name);
+            }
+        }
+
+        render();
+    }
+
+    const SAVED = [[true, "yes", "t-good"], [false, "NO", "t-1"], [null, "?", "dim"]];
+
+    function switchRow(one, member) {
+        const node = row("switch:" + one.name, `host sev-${one.severity}` + (one.asked || one.severity === 2 ? "" : " asked-never") + (member ? " member" : ""), () => go(one.stack));
+        const saved = SAVED.find((entry) => entry[0] === one.saved);
+        const cells = el("div", "cells");
+        const notes = el("div", "notes");
+        node.classList.toggle("picked", state.picked.has(one.name));
+        add(cells,
+            cell("Address", one.address, "mono"),
+            cell("Model", one.model),
+            cell("Firmware", one.firmware),
+            cell("Groups", one.groups.join(", ")),
+            cell("VLANs", one.vlans === null ? "" : String(one.vlans), "num"),
+            cell("Asked", one.asked ? age(one.asked) : "", "num"),
+            cell("Saved", one.asked ? saved[1] : "", one.asked ? saved[2] : ""),
+            cell("Location", one.location));
+        add(notes, one.note && one.note !== "ok" ? el("span", `note s${one.severity}`, one.note) : null, one.way ? el("span", "note", `reached by ${one.way}`) : null);
+        return add(node, pickBox(state.picked.has(one.name), `Pick ${one.name}`, (event) => setPicked([one.name], event.target.checked)), who(member ? `${one.member} ${one.name}` : one.name, member), cells, notes);
+    }
+
+    function renderFleet() {
+        const { data } = state;
+        const minutes = data.switches.map((one) => one.asked && age(one.asked));
+        draw("chips", [state.filter, data.switches.map((one) => [one.severity, one.saved])], () => {
+            $("chips").replaceChildren(...FILTERS.map(([key, label, fits, cls]) => {
+                const count = data.switches.filter(fits).length;
+                const chip = el("button", "chip" + (count ? " " + cls : ""), label);
+                chip.type = "button";
+                chip.setAttribute("aria-pressed", String(state.filter === key));
+                chip.append(el("b", "", String(count)));
+                chip.addEventListener("click", () => {
+                    state.filter = key;
+                    render();
+                });
+                return chip;
+            }));
+        });
+
+        draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked]], () => {
+            const rows = [head([[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
+
+            for (const stack of data.stacks) {
+                const members = stack.members.map(find);
+                const visible = members.filter(shown);
+
+                if (!visible.length) {
+                    continue;
+                }
+
+                if (!stack.alone) {
+                    const all = stack.members.every((name) => state.picked.has(name));
+                    const node = row("stack:" + stack.name, `group sev-${Math.max(...members.map((one) => one.severity))}`, () => go(stack.name));
+                    const ports = members.reduce((sum, one) => sum + (one.ports || 0), 0);
+                    add(node,
+                        pickBox(all, `Pick all of ${stack.name}`, (event) => setPicked(stack.members, event.target.checked)),
+                        who(stack.name),
+                        add(el("div", "inside"), el("span", "", `${members.length === 1 ? "a stack of one" : plural(members.length, "switch", "switches") + " shown as one"}, ${plural(ports, "port")}`)));
+                    rows.push(node);
+                }
+
+                rows.push(...visible.map((one) => switchRow(one, !stack.alone)));
+            }
+
+            $("fleet").replaceChildren(...rows);
+            $("fleet").hidden = rows.length === 1;
+            $("empty").hidden = rows.length > 1;
+            $("empty").textContent = data.switches.length ? "No switch fits." : "No switches yet. Add a switch starts with the first one.";
+        });
+
+        draw("groups", data.groups, () => {
+            const rows = data.groups.map((one) => {
+                const node = row("group:" + one.name, "host", () => openPanel({ type: "group", name: one.name }));
+                const cells = el("div", "cells");
+                add(cells, cell("", plural(one.vlans.length, "VLAN")), cell("for", one.users.join(", ") || "no switch"));
+                return add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "name", one.name)), cells);
+            });
+            $("groups").replaceChildren(...rows);
+            $("groups").hidden = !rows.length;
+        });
+    }
+
+    function renderTray() {
+        const fleet = state.view.type === "fleet";
+        const names = [...state.picked];
+        const ports = [...state.ports];
+        const count = fleet ? names.length : ports.length;
+        draw("tray", [fleet, names, ports, state.view.tab], () => {
+            $("tray").hidden = !count || (!fleet && state.view.tab !== "ports");
+
+            if (fleet) {
+                $("tray-count").textContent = `${count} picked`;
+                $("tray-actions").replaceChildren(
+                    button("Ask", () => act("r", names), "", "r"),
+                    button("Changes and deploy", () => act("p", names), "primary", "p"),
+                    button("Save", () => act("s", names), "", "s"),
+                    button("Back up", () => start("/api/backup", { names }), "", "Make a backup now"),
+                    button("Location", () => editLocation(names)));
+            } else {
+                $("tray-count").textContent = plural(count, "port");
+                $("tray-actions").replaceChildren(button("Choose VLANs", () => editPorts(ports), "primary"));
+            }
+        });
+    }
+
+    // --- one device or stack -----------------------------------------------------------
+
+    // The place is in the address of the page, so that Back works
+    function go(stack, tab) {
+        location.hash = stack ? `#/at/${encodeURIComponent(stack)}/${tab || "ports"}` : "";
+    }
+
+    function goBackups(name) {
+        location.hash = `#/backups/${encodeURIComponent(name)}`;
+    }
+
+    function placeOf(parts) {
+        if (parts[1] === "at" && parts.length === 4) {
+            return { type: "device", stack: decodeURIComponent(parts[2]), tab: parts[3] };
+        }
+
+        return parts[1] === "backups" ? { type: "backups", name: decodeURIComponent(parts[2] || "") } : { type: "fleet" };
+    }
+
+    function readPlace() {
+        const parts = location.hash.split("/");
+        const before = JSON.stringify(state.view);
+        state.view = placeOf(parts);
+
+        if (JSON.stringify(state.view) !== before) {
+            state.device = null;
+            state.ports.clear();
+            state.drawn = {};
+            $("device").replaceChildren();
+            window.scrollTo(0, 0);
+        }
+
+        render();
+        loadDevice();
+    }
+
+    function members() {
+        return state.data.switches.filter((one) => one.stack === state.view.stack);
+    }
+
+    function renderPlace() {
+        const all = members();
+
+        if (!all.length) {
+            go("");
+            return;
+        }
+
+        const names = all.map((one) => one.name);
+        const ports = all.reduce((sum, one) => sum + (one.ports || 0), 0);
+        const router = all[0].kind === "openwrt";
+        const notes = all.filter((one) => one.note && one.note !== "ok");
+        draw("place", [all, router], () => {
+            $("place-name").textContent = state.view.stack;
+            $("place-sub").textContent = [router ? "OpenWrt" : all.length > 1 ? `${all.length} switches shown as one` : all[0].model, ports ? plural(ports, "port") : "", ...notes.map((one) => all.length > 1 ? `${one.name}: ${one.note}` : one.note)].filter(Boolean).join(" · ");
+            $("place-actions").replaceChildren(
+                button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
+                button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
+                button("Save", () => act("s", names), "", "Save on the switch what it runs now (s)"),
+                button("Groups", () => act("g", names), "", "Its VLAN groups (g)"),
+                button("Backups", () => act("b", names), "", "Its backups (b)"),
+                ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
+        });
+        renderTabs(router);
+    }
+
+    function renderTabs(router) {
+        const kinds = router && state.device && state.device.kinds;
+        const tabs = [["ports", "Ports"], ["table", "VLANs"]];
+
+        for (const one of kinds || []) {
+            if (one.kind !== "ports") {
+                tabs.push([one.kind, one.title, one.all, one.waiting, one.text]);
+            }
+        }
+
+        draw("tabs", [tabs, state.view.tab], () => {
+            $("tabs").replaceChildren(...tabs.map(([kind, title, count, waiting, text]) => {
+                const chip = el("button", "chip" + (waiting ? " warn" : ""), title);
+                chip.type = "button";
+                chip.title = text || "";
+                chip.setAttribute("aria-pressed", String(state.view.tab === kind));
+
+                if (count !== undefined) {
+                    chip.append(el("b", "", waiting ? `${count}, ${waiting} waiting` : String(count)));
+                }
+
+                chip.addEventListener("click", () => go(state.view.stack, kind));
+                return chip;
+            }));
+        });
+    }
+
+    // --- backups -------------------------------------------------------------------------
+
+    function backUp(name) {
+        const names = name ? [name] : state.data.switches.map((one) => one.name);
+
+        if (names.length) {
+            start("/api/backup", { names }, names.length > 1);
+        }
+    }
+
+    function renderBackupPlace() {
+        const { name } = state.view;
+        const names = state.data.switches.map((one) => one.name);
+        draw("place", ["backups", name, names], () => {
+            $("place-name").textContent = "Backups";
+            $("place-sub").textContent = "The last 20 of each device are kept. One is made before every deploy and every restore.";
+            $("place-actions").replaceChildren(
+                button(name ? `Back up ${name}` : "Back up all", () => backUp(name), "primary"),
+                button("Encrypt those that are not", () => start("/api/encrypt", {}, true), "", "With the master password, of every device"));
+        });
+        draw("tabs", ["backups", name, names], () => {
+            $("tabs").replaceChildren(...["", ...names].map((one) => {
+                const chip = el("button", "chip", one || "All");
+                chip.type = "button";
+                chip.setAttribute("aria-pressed", String(one === name));
+                chip.addEventListener("click", () => goBackups(one));
+                return chip;
+            }));
+        });
+    }
+
+    async function loadBackups(view) {
+        const newest = latest("device");
+        const answer = await api("/api/backups" + query({ name: view.name }));
+
+        if (state.view !== view || !state.data || !newest()) {
+            return;
+        }
+
+        const found = answer.ok ? answer.data.backups : [];
+        draw("device", [answer.ok || answer.data.error, found, found.map((one) => age(one.when))], () => {
+            if (!found.length) {
+                $("device").replaceChildren(el("p", "empty", answer.ok ? "No backups yet." : answer.data.error));
+                return;
+            }
+
+            const list = el("div", "fleet backups");
+            list.setAttribute("role", "table");
+            list.append(head([[""], ["Taken"], ["Ago", "num"], ["Device"], ["Why"], ["Firmware"], ["Size", "num"], ["Encrypted"], [""]]));
+
+            for (const one of found) {
+                const node = row("backup:" + one.id, `host sev-${one.severity}`, () => compareBackup(one, found));
+                const cells = el("div", "cells");
+                const tools = el("div", "row-tools");
+                node.title = one.note;
+                add(cells,
+                    cell("Ago", age(one.when), "num"),
+                    cell("", one.name, "mono"),
+                    cell("", one.why),
+                    cell("Firmware", one.firmware),
+                    cell("Size", `${Math.ceil(one.size / 1024)} kB`, "num"),
+                    cell("Encrypted", one.encrypted ? "yes" : "NO", one.encrypted ? "t-good" : "t-1"));
+                add(tools,
+                    one.error ? el("span", "note s2", one.error) : button("Compare", () => compareBackup(one, found)),
+                    one.error || !one.known ? null : button("Restore", () => restoreBackup(one)),
+                    one.error ? null : button("Download", () => downloadBackup(one), "", "For the web page of the device, NOT encrypted"),
+                    button("Delete", () => deleteBackup(one), "quiet"));
+                add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "node"), el("span", "name", stamp(one.when))), cells, tools);
+                list.append(node);
+            }
+
+            $("device").replaceChildren(list);
+        });
+    }
+
+    function compareBackup(one, found) {
+        const choose = el("select");
+        const now = el("option", "", one.known ? "The device as it is now" : "Choose another one");
+        now.value = "";
+        choose.append(now);
+
+        for (const other of found) {
+            if (other.name === one.name && other.id !== one.id && !other.error) {
+                const option = el("option", "", `${stamp(other.when)}  ${other.why}`);
+                option.value = other.id;
+                choose.append(option);
+            }
+        }
+
+        const self = box(`Compare ${one.name}, ${stamp(one.when)}`, [field("With", choose)], [
+            ["Compare", "primary", async () => await start("/api/compare", { id: one.id, other: choose.value }, true, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    async function restoreBackup(one) {
+        const found = await get("/api/restore" + query({ id: one.id }));
+
+        if (found) {
+            const self = box(`Restore ${one.name}, ${stamp(one.when)}?`, found.notes.map((note) => el("p", note.warn ? "confirm-note" : "", note.text.replace("[warn] ", ""))), [
+                ["Restore and restart", "danger", async () => await start("/api/restore", { id: one.id }, true, self.wrong) ? undefined : false],
+            ], { careful: true });
+        }
+    }
+
+    function downloadBackup(one) {
+        const self = box(`Download ${one.name}, ${stamp(one.when)}?`, [el("p", "", "The file is for the web page of the device. It is NOT encrypted: who has it can read the passwords and keys in it.")], [
+            ["Open it for a download", "primary", async () => await start("/api/export", { id: one.id }, true, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    function deleteBackup(one) {
+        const self = box(`Delete the backup of ${one.name}, ${stamp(one.when)}?`, [el("p", "", "It cannot be brought back.")], [
+            ["Delete", "danger", async () => await send("/api/deletebackup", { id: one.id }, self.wrong) ? undefined : false],
+        ], { careful: true });
+    }
+
+    async function loadDevice() {
+        const { view } = state;
+
+        if (view.type === "backups" && state.data) {
+            loadBackups(view);
+            return;
+        }
+
+        if (view.type !== "device" || !state.data || !members().length) {
+            return;
+        }
+
+        const router = members()[0].kind === "openwrt";
+        const wanted = {};
+        const newest = latest("device");
+
+        if (view.tab === "ports" || view.tab === "table") {
+            wanted.main = api(`/api/${view.tab}` + query({ stack: view.stack }));
+        }
+
+        if (router) {
+            wanted.lines = api("/api/lines" + query({ name: members()[0].name, kind: view.tab === "table" ? "ports" : view.tab }));
+        }
+
+        const main = wanted.main && await wanted.main;
+        const lines = wanted.lines && await wanted.lines;
+
+        // Another place was opened meanwhile
+        if (state.view !== view || !state.data || !newest()) {
+            return;
+        }
+
+        for (const answer of [main, lines]) {
+            if (answer && !answer.ok) {
+                draw("device", answer.data.error, () => $("device").replaceChildren(el("p", "empty", answer.data.error)));
+                return;
+            }
+        }
+
+        state.device = { ...(lines ? lines.data : {}), main: main && main.data };
+        renderTabs(router);
+
+        if (view.tab === "ports") {
+            renderPorts();
+        } else if (view.tab === "table") {
+            renderTable();
+        } else {
+            renderLines();
+        }
+    }
+
+    const portKey = (one) => JSON.stringify([one.switch, one.port]);
+
+    function pickPort(key) {
+        if (!state.ports.delete(key)) {
+            state.ports.add(key);
+        }
+
+        renderPorts();
+        renderTray();
+    }
+
+    function renderPorts() {
+        const ports = state.device && state.device.main && state.device.main.ports;
+
+        if (!ports) {
+            return;
+        }
+
+        const known = new Set(ports.map(portKey));
+
+        for (const key of [...state.ports]) {
+            if (!known.has(key)) {
+                state.ports.delete(key);
+            }
+        }
+
+        draw("device", [ports, [...state.ports], members()], () => {
+            const fronts = el("div", "fronts");
+            const rows = [head([[""], ["Port"], ["Switch"], ["Link"], ["Set to"], ["PVID", "num"], ["Description"], ["VLANs"]])];
+
+            for (const one of members()) {
+                const front = el("section", "front");
+                const name = el("button", "name", one.name);
+                const sockets = el("div", "sockets");
+                name.type = "button";
+                name.title = "About " + one.name;
+                name.addEventListener("click", () => openPanel({ type: "about", name: one.name }));
+                add(front, add(el("div", `front-head sev-${one.severity}` + (one.asked || one.severity === 2 ? "" : " asked-never")), el("span", "node"), name, el("span", "", [one.model, one.location].filter(Boolean).join(", "))), sockets);
+
+                for (const port of ports.filter((entry) => entry.switch === one.name && entry.port !== null)) {
+                    const socket = el("button", "socket" + (port.link ? " up" : "") + (port.colour === "bad" ? " wrong" : port.colour === "warn" ? " waits" : ""), String(port.port));
+                    const key = portKey(port);
+                    socket.type = "button";
+                    socket.title = `${port.why}${port.link ? ", link " + port.link : ", no link"}`;
+                    socket.setAttribute("aria-pressed", String(state.ports.has(key)));
+                    socket.addEventListener("click", () => pickPort(key));
+                    sockets.append(socket);
+                }
+
+                if (!one.asked) {
+                    sockets.append(el("span", "dim", "Never asked. Ask shows its ports."));
+                }
+
+                fronts.append(front);
+            }
+
+            for (const one of ports.filter((entry) => entry.port !== null)) {
+                const key = portKey(one);
+                const node = row("port:" + key, "host", () => editPorts([key]));
+                const cells = el("div", "cells");
+                const vlans = el("div", "c wrap mono", one.now);
+                vlans.dataset.label = "VLANs ";
+                vlans.title = one.why;
+                node.classList.toggle("picked", state.ports.has(key));
+
+                if (one.after) {
+                    vlans.append(el("span", "after", `→ ${one.after}`));
+                }
+
+                if (one.colour === "bad") {
+                    vlans.append(el("span", "note s2", one.why));
+                } else if (one.colour === "warn" && !one.after) {
+                    vlans.append(el("span", "after", "→ another PVID"));
+                }
+
+                add(cells,
+                    cell("Switch", one.switch),
+                    cell("Link", one.link, one.link ? "t-good" : ""),
+                    cell("Set to", one.use === "-" ? "" : one.use),
+                    cell("PVID", String(one.pvid), "num"),
+                    cell("", one.text),
+                    vlans);
+                rows.push(add(node, pickBox(state.ports.has(key), `Pick port ${one.label}`, () => pickPort(key)), add(el("div", "who"), el("span", "name", one.label)), cells));
+            }
+
+            const list = el("div", "fleet ports");
+            list.id = "ports";
+            list.setAttribute("role", "table");
+            list.append(...rows);
+            list.hidden = rows.length === 1;
+            $("device").replaceChildren(fronts, el("p", "legend", "Green has a link, a dashed yellow frame waits for a deploy. A press on a port picks it, on its row opens it. U is untagged, T tagged."), list);
+        });
+    }
+
+    function renderTable() {
+        const table = state.device && state.device.main;
+
+        if (!table || !table.vlans) {
+            return;
+        }
+
+        draw("device", table, () => {
+            if (!table.vlans.length) {
+                $("device").replaceChildren(el("p", "empty", "Nothing is known yet. Ask shows the VLANs."));
+                return;
+            }
+
+            const grid = el("table", "matrix");
+            const first = (index) => index === 0 || table.ports[index].switch !== table.ports[index - 1].switch ? "first" : "";
+            const line = (label, cells) => add(el("tr"), el("th", "left", label), ...cells);
+            grid.append(line("VLAN", table.ports.map((one, index) => {
+                const node = el("th", first(index), one.label);
+                node.title = one.switch;
+                return node;
+            })));
+            grid.append(line("PVID", table.pvids.map((pvid, index) => el("th", first(index), String(pvid)))));
+
+            for (const vlan of table.vlans) {
+                grid.append(line(`${vlan.vid} ${vlan.name}`, vlan.marks.map((mark, index) => {
+                    const node = el("td", `${first(index)} ${mark ? "m-" + mark.toLowerCase() : "dim"}`, mark === null ? "" : mark || "-");
+                    return node;
+                })));
+            }
+
+            $("device").replaceChildren(el("p", "legend", "As the switches are now. U untagged, T tagged, - no member, empty: the switch does not have the VLAN."), add(el("div", "matrix-box"), grid));
+        });
+    }
+
+    function renderLines() {
+        const { device, view } = state;
+
+        if (!device || !device.rows) {
+            return;
+        }
+
+        const { name } = members()[0];
+        const severity = { good: 0, warn: 1, bad: 2, "": 0 };
+        draw("device", [device.rows, view.tab], () => {
+            const list = el("div", "fleet lines");
+            list.id = "lines";
+            list.setAttribute("role", "table");
+            list.append(head([[""], ["Name"], ["State"], ["What"], ["Description"], [""]]));
+            const ours = device.rows.filter((one) => one.ours);
+
+            for (const one of device.rows) {
+                const node = row("line:" + one.key, `host sev-${severity[one.colour]}` + (one.ours ? "" : " asked-never"), () => one.ours ? editLine(name, view.tab, one) : takeLine(name, one));
+                const what = el("div", "c wrap", one.words);
+                const cells = el("div", "cells");
+                const tools = el("div", "row-tools");
+                node.title = one.why;
+
+                if (one.colour === "bad") {
+                    what.append(el("span", "note s2", one.why));
+                }
+
+                if (!one.ours) {
+                    tools.append(button("Take into the files", () => takeLine(name, one), "", "Then it can be changed here"));
+                } else if (view.tab === "rule") {
+                    const place = ours.indexOf(one);
+                    const up = button("↑", () => send("/api/move", { key: one.key }), "quiet", "Before the rule above");
+                    const down = button("↓", () => send("/api/move", { key: one.key, down: true }), "quiet", "After the rule below");
+                    up.disabled = place === 0;
+                    down.disabled = place === ours.length - 1;
+                    add(tools, up, down);
+                } else if (one.password) {
+                    tools.append(button("Password", () => editPassword(one.key)));
+                } else if (one.phone) {
+                    tools.append(button("Show the file", () => start("/api/client", { key: one.key }, true), "", "What the phone needs, with a QR code"));
+                }
+
+                add(cells, cell("", one.mark, ["", "t-1", "t-2"][severity[one.colour]] || (one.ours ? "t-good" : "dim")), what, cell("", one.text));
+                add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "node"), el("span", "name", one.label)), cells, tools);
+                list.append(node);
+            }
+
+            const top = el("div", "section-head");
+            const about = (device.kinds.find((one) => one.kind === view.tab) || {}).text || "";
+            add(top, el("span", "dim", about), button(`Add a ${device.one}`, () => view.tab === "tunnel" ? addMember(name) : editLine(name, view.tab, null)));
+            top.firstChild.classList.add("place-sub");
+            $("device").replaceChildren(top, device.rows.length ? list : el("p", "empty", "None yet."));
+        });
+    }
+
+    // --- the panel at the side ------------------------------------------------------------
+
+    function openPanel(panel) {
+        state.panel = panel;
+        delete state.drawn.panel;
+        renderPanel();
+    }
+
+    function closePanel() {
+        state.panel = null;
+        $("panel").hidden = true;
+    }
+
+    async function renderPanel() {
+        const { panel, data } = state;
+
+        if (!panel || !data) {
+            return;
+        }
+
+        if (panel.type === "jobs") {
+            showPanel("Since you logged in", data.jobs, () => jobList(data.jobs));
+        } else if (panel.type === "group") {
+            const one = data.groups.find((entry) => entry.name === panel.name);
+
+            if (one) {
+                showPanel(`VLAN group ${one.name}`, one, () => groupList(one));
+            } else {
+                closePanel();
+            }
+        } else if (!find(panel.name)) {
+            closePanel();
+        } else {
+            const newest = latest("panel");
+            const answer = await api("/api/info" + query({ name: panel.name }));
+
+            if (answer.ok && state.panel === panel && newest()) {
+                showPanel(panel.name, [answer.data, find(panel.name)], () => about(find(panel.name), answer.data.facts));
+            }
+        }
+    }
+
+    function showPanel(title, values, body) {
+        $("panel").hidden = false;
+        draw("panel", [title, values], () => {
+            $("panel-title").textContent = title;
+            $("panel-body").replaceChildren(...body());
+        });
+    }
+
+    function about(one, facts) {
+        const list = el("dl", "facts");
+        const notes = el("div", "panel-notes");
+        const actions = el("div", "panel-actions");
+
+        for (const fact of facts) {
+            if (fact.label && !fact.colour) {
+                add(list, el("dt", "", fact.label), el("dd", /address|MAC|Serial|Reached|Firmware/i.test(fact.label) ? "mono" : "", fact.text));
+            } else {
+                notes.append(el("span", `note s${fact.colour === "bad" ? 2 : 1}`, fact.text));
+            }
+        }
+
+        add(actions,
+            button("Ask", () => act("r", [one.name])),
+            button("Location", () => editLocation([one.name])),
+            button("The way to it", () => editWays(one.name)),
+            button("Backups", () => goBackups(one.name)),
+            button("Import", () => importOne(one.name)),
+            button("Change the login", () => editLogin(one)),
+            button("Clear the password", async () => {
+                if (await send("/api/logins", { what: "forget", name: one.name })) {
+                    toast(`${one.name}: its password is forgotten here`);
+                }
+            }));
+        return [notes, list, actions];
+    }
+
+    function groupList(one) {
+        const list = el("div");
+
+        for (const vlan of one.vlans) {
+            const node = el("button", "vlan-row");
+            node.type = "button";
+            add(node, el("b", "mono", String(vlan.vid)), el("span", "mono", vlan.name || "-"), el("span", "dim", vlan.text));
+            node.addEventListener("click", () => editVlan(one.name, vlan));
+            list.append(node);
+        }
+
+        return [
+            el("p", "dim", `Every switch of the group gets these VLANs: ${one.users.join(", ") || "none yet"}.`),
+            one.vlans.length ? list : el("p", "dim", "No VLANs yet."),
+            add(el("div", "panel-actions"), button("Add a VLAN", () => editVlan(one.name, null), "primary"), button("Remove one: in the file", () => editFile("vlans.conf"), "quiet")),
+        ];
+    }
+
+    function jobList(jobs) {
+        if (!jobs.length) {
+            return [el("p", "dim", "Nothing yet.")];
+        }
+
+        return [...jobs].reverse().map((job) => {
+            const node = el("button", "job " + (job.state === "running" ? "runs" : `sev-${job.state === "failed" ? 2 : 0}`));
+            node.type = "button";
+            add(node, el("span", "node"), add(el("span"), document.createTextNode(job.title), el("span", "last", job.last)), el("span", "dim", clock(job.started)));
+            node.addEventListener("click", () => openJob(job.id));
+            return node;
+        });
+    }
+
+    // --- what can be done with switches -----------------------------------------------------
+
+    function act(key, names) {
+        const one = find(names[0]);
+
+        if (!one) {
+            return;
+        }
+
+        if (key === "r") {
+            start("/api/refresh", { names });
+        } else if (key === "p" || key === "u") {
+            start("/api/changes", { names }, true);
+        } else if (key === "s") {
+            saveSwitches(names);
+        } else if (key === "g") {
+            editGroups(one.stack);
+        } else if (key === "i") {
+            openPanel({ type: "about", name: one.name });
+        } else if (key === "I") {
+            importOne(one.name);
+        } else if (key === "w") {
+            editWays(one.name);
+        } else if (key === "t") {
+            go(one.stack, "table");
+        } else if (key === "b") {
+            goBackups(names.length === 1 ? one.name : "");
+        }
+    }
+
+    function saveSwitches(names) {
+        const list = el("pre", "log");
+
+        for (const one of names.map(find)) {
+            const text = one.saved ? "saved already" : one.saved === false ? `not saved, changed: ${one.differ.join(", ")}` : "not known if it is saved";
+            list.append(el("span", one.saved === false ? "warn" : "", `${one.name}: ${text}\n`));
+        }
+
+        box("Save on the switch?", [list, el("p", "dim", "What each switch runs now is what it starts with from then on.")], [
+            ["Save", "primary", async () => await start("/api/save", { names }, true) ? undefined : false],
+        ]);
+    }
+
+    function importOne(name) {
+        const one = find(name);
+        const router = one.kind === "openwrt";
+        const known = state.data.groups.map((entry) => ({ value: entry.name, text: plural(entry.vlans.length, "VLAN") }));
+        const input = combo("Group", one.groups[0], known);
+        const self = box(`Import ${name}`, [
+            el("p", "dim", "It is asked for its VLANs and ports" + (router ? ", networks, WiFi, tunnels and firewall" : "") + ", and they go into the files. Nothing is changed on it."),
+            group("The VLAN group its VLANs go into", input, router ? "Empty: no VLANs are taken" : "A new name makes a new group"),
+        ], [
+            ["Import", "primary", async () => await start("/api/import", { name, group: input.value() }, true, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    function editLocation(names) {
+        const now = new Set(names.map((name) => find(name).location));
+        const input = combo("Location", now.size === 1 ? [...now][0] : "", state.data.locations.map((value) => ({ value, text: "" })));
+        const self = box(`Location of ${names.length === 1 ? names[0] : plural(names.length, "switch", "switches")}`, [group("Where it is", input, "Kept here only")], [
+            ["Set", "primary", async () => await send("/api/location", { names, location: input.value() }, self.wrong) ? undefined : false],
+        ]);
+        input.input.focus();
+    }
+
+    function editLogin(one) {
+        const user = textInput(one.user);
+        const self = box(`Login of ${one.name}`, [
+            field("The user to log in as", user, "Its password is asked for next, and tried at once."),
+            el("p", "dim", "This is what netconfig logs in with. The switch itself keeps its password."),
+        ], [
+            ["Go on", "primary", async () => await start("/api/logins", { what: "set", name: one.name, user: user.value.trim() }, false, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    async function editGroups(stack) {
+        const choice = await get("/api/groups" + query({ stack }));
+
+        if (!choice) {
+            return;
+        }
+
+        const input = combo("Groups", choice.chosen.join(","), choice.known.map((value) => ({ value, text: "" })), { many: true });
+        const self = box(`VLAN groups of ${stack}`, [group("It gets the VLANs of these groups", input, "Several with commas. A new name makes a new group")], [
+            ["Set", "primary", async () => await send("/api/groups", { stack, groups: input.values() }, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    async function addSwitch() {
+        const found = await get("/api/ways");
+
+        if (!found) {
+            return;
+        }
+
+        const kind = el("select");
+        const words = { "omada-es": "TP-Link Omada ES switch", openwrt: "OpenWrt router or access point, over ssh" };
+
+        for (const one of state.data.kinds) {
+            const option = el("option", "", words[one] || one);
+            option.value = one;
+            kind.append(option);
+        }
+
+        // The first free number of each stack there is
+        const free = [];
+
+        for (const stack of state.data.stacks) {
+            const all = stack.members.map(find);
+
+            if (!stack.alone && all[0].kind !== "openwrt") {
+                const used = new Set(all.map((one) => one.member));
+                const number = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((one) => !used.has(one));
+
+                if (number) {
+                    free.push({ value: `${stack.name}/${number}`, text: `the next of ${stack.name}` });
+                }
+            }
+        }
+
+        const name = textInput();
+        const address = textInput();
+        const user = textInput();
+        const stack = combo("Stack", "", free);
+        const via = combo("Jump host", "", found.jumps, {});
+        const place = combo("Location", "", state.data.locations.map((value) => ({ value, text: "" })));
+        const self = box("Add a switch", [
+            field("Kind", kind),
+            add(el("div", "pair"), field("Name", name), field("Address", address)),
+            add(el("div", "pair"), group("Stack and number", stack, "Like st1/2, empty when it is alone"), field("User", user, "Empty: admin, on OpenWrt root")),
+            add(el("div", "pair"), group("Through a jump host", via, "Empty: directly"), group("Location", place)),
+        ], [
+            ["Add and ask it", "primary", async () => {
+                const body = { kind: kind.value, name: name.value.trim(), address: address.value.trim(), stack: stack.value(), user: user.value.trim(), via: via.value(), location: place.value() };
+
+                if (!await send("/api/add", body, self.wrong)) {
+                    return false;
+                }
+
+                start("/api/refresh", { names: [body.name] });
+                return true;
+            }],
+        ], { wide: true });
+        name.focus();
+    }
+
+    async function editWays(name) {
+        const found = await get("/api/ways" + query({ name }));
+
+        if (!found) {
+            return;
+        }
+
+        const list = el("div", "choices");
+        const boxes = [];
+
+        const addWay = (way) => {
+            const node = el("div", "way-box");
+            const address = textInput(way.address);
+            const via = combo("Jump host", way.via, found.jumps);
+            const wait = textInput(String(way.wait), "number");
+            const first = !boxes.length;
+            const entry = { address, via, wait };
+            wait.min = 1;
+            boxes.push(entry);
+            add(node, add(el("div", "pair"), field(first ? "The usual address" : "Another address, tried when the others do not answer", address), field("Seconds to connect", wait, "Then the next way is tried")), group("Through a jump host", via, "Empty: directly. Several with commas, in their order"));
+
+            if (!first) {
+                node.append(button("Remove this way", () => {
+                    boxes.splice(boxes.indexOf(entry), 1);
+                    node.remove();
+                }, "quiet"));
+            }
+
+            list.append(node);
+        };
+
+        found.ways.forEach(addWay);
+        const self = box(`The way to ${name}`, [list, button("Add another way", () => addWay({ address: found.ways[0].address, via: "", wait: 5 }))], [
+            ["Set", "primary", async () => {
+                const ways = boxes.map((one) => ({ address: one.address.value.trim(), via: one.via.value(), wait: Number(one.wait.value) }));
+                return await send("/api/ways", { name, ways }, self.wrong) ? undefined : false;
+            }],
+        ], { wide: true });
+        list.classList.add("panel-body");
+    }
+
+    function newGroup() {
+        const name = textInput();
+        const self = box("New VLAN group", [field("Its name", name)], [
+            ["Make it", "primary", async () => {
+                if (!await send("/api/group", { group: name.value.trim() }, self.wrong)) {
+                    return false;
+                }
+
+                openPanel({ type: "group", name: name.value.trim() });
+                return true;
+            }],
+        ]);
+        name.focus();
+    }
+
+    function editVlan(groupName, vlan) {
+        const vid = textInput(vlan ? String(vlan.vid) : "");
+        const name = textInput(vlan ? vlan.name : "");
+        const text = textInput(vlan ? vlan.text : "");
+        const self = box(vlan ? `VLAN ${vlan.vid} of ${groupName}` : `Add a VLAN to ${groupName}`, [
+            vlan ? null : field("Its id", vid, "1 to 4094"),
+            field("Its name on the switch", name, "10 letters, digits and _ at most"),
+            field("Description", text, "Kept here only"),
+        ].filter(Boolean), [
+            ["Set", "primary", async () => await send("/api/vlan", { group: groupName, vid: vid.value.trim(), name: name.value.trim(), text: text.value, new: !vlan }, self.wrong) ? undefined : false],
+        ]);
+        (vlan ? text : vid).focus();
+    }
+
+    // --- the VLANs of ports --------------------------------------------------------------------
+
+    const MODES = [
+        ["all", "All VLANs tagged", "to a switch, a router or a server"],
+        ["all_one", "All VLANs tagged, one untagged", "the same, with a VLAN for the rest"],
+        ["some", "Chosen VLANs tagged", "you mark which, and one untagged or none"],
+        ["one", "One VLAN only, untagged", "to a computer, a printer, a camera"],
+        ["leave", "Leave the port as it is", "netconfig does not change it"],
+    ];
+
+    async function editPorts(keys) {
+        const ports = keys.map((key) => JSON.parse(key));
+        const [name, port] = ports[0];
+        const choice = await get("/api/port" + query({ name, port }));
+
+        if (!choice) {
+            return;
+        }
+
+        let { mode } = choice;
+        let untagged = choice.untagged || 0;
+        const tagged = new Set(choice.tagged);
+        const modes = el("div", "choices");
+        const vlans = el("div", "vlan-list");
+        const text = textInput(choice.text);
+        const radio = (group, on, onPick) => {
+            const input = el("input");
+            input.type = "radio";
+            input.name = group;
+            input.checked = on;
+            input.addEventListener("change", onPick);
+            return input;
+        };
+
+        for (const [key, title, what] of MODES) {
+            const line = el("label", "choice");
+            add(line, radio("mode", mode === key, () => {
+                mode = key;
+                fill();
+            }), el("span", "", title), el("span", "dim", what));
+            modes.append(line);
+        }
+
+        const fill = () => {
+            vlans.hidden = mode === "all" || mode === "leave";
+            vlans.replaceChildren();
+
+            for (const vlan of choice.vlans) {
+                const line = el("div", "vlan-line");
+                const one = add(el("label"), radio("untagged", untagged === vlan.vid, () => {
+                    untagged = vlan.vid;
+                    tagged.delete(vlan.vid);
+                    fill();
+                }), document.createTextNode("untagged"));
+                add(line, el("b", "mono", String(vlan.vid)), el("span", "mono", vlan.name || "-"), el("span", "text", vlan.text));
+
+                if (mode === "some") {
+                    const mark = check("tagged", tagged.has(vlan.vid));
+                    mark.input.addEventListener("change", () => {
+                        if (mark.input.checked) {
+                            tagged.add(vlan.vid);
+                            untagged = untagged === vlan.vid ? 0 : untagged;
+                        } else {
+                            tagged.delete(vlan.vid);
+                        }
+
+                        fill();
+                    });
+                    line.append(mark);
+                } else {
+                    line.append(el("span"));
+                }
+
+                vlans.append(add(line, one));
+            }
+
+            if (mode === "some") {
+                const none = add(el("label"), radio("untagged", !untagged, () => {
+                    untagged = 0;
+                    fill();
+                }), document.createTextNode("none untagged"));
+                vlans.append(add(el("div", "vlan-line"), el("span"), el("span"), el("span", "text"), el("span"), none));
+            }
+        };
+
+        fill();
+        const title = ports.length === 1 ? `Port ${port} of ${name}` : `${ports.length} ports`;
+        const self = box(title, [
+            modes,
+            vlans,
+            choice.groups ? null : el("p", "confirm-note", "The switch has no VLANs from a group yet: Import takes its own, or Groups chooses one."),
+            ports.length === 1 ? field("Description", text, "Kept here only") : null,
+            el("p", "dim", "The switch gets it with the next deploy."),
+        ].filter(Boolean), [
+            ["Set", "primary", async () => {
+                const body = { ports, mode, untagged, tagged: [...tagged] };
+
+                if (ports.length === 1) {
+                    body.text = text.value;
+
+                    // Only the description of a port without VLANs of a group
+                    if (!choice.groups && mode === choice.mode) {
+                        delete body.mode;
+                    }
+                }
+
+                if (!await send("/api/port", body, self.wrong)) {
+                    return false;
+                }
+
+                state.ports.clear();
+                renderPorts();
+                renderTray();
+                return true;
+            }],
+        ], { wide: true });
+    }
+
+    // --- the lines about routers -----------------------------------------------------------------
+
+    function takeLine(name, one) {
+        start("/api/take", { name, key: one.key });
+    }
+
+    async function editLine(name, kind, one, tunnel) {
+        const form = await get("/api/form" + query({ name, kind, key: one ? one.key : "" }));
+
+        if (!form) {
+            return;
+        }
+
+        const short = kind === "radio" ? combo("Name", form.name, form.names) : textInput(form.name);
+        const shortValue = () => (kind === "radio" ? short.value() : short.value.trim());
+        const text = textInput(form.text);
+        const fields = [];
+        const inputs = {};
+
+        if (tunnel && tunnel.member) {
+            short.value = tunnel.member;
+            Object.assign(form.options, tunnel.options);
+        }
+
+        for (const entry of form.fields) {
+            const value = form.options[entry.key] || "";
+            const label = entry.label + (entry.needed ? " (needed)" : "");
+
+            if (entry.yes) {
+                const node = check(entry.label + (entry.help ? `: ${entry.help}` : ""), value);
+                inputs[entry.key] = () => (node.input.checked ? "yes" : "");
+                fields.push(node);
+            } else {
+                const known = entry.only && !entry.needed && !entry.many ? [{ value: "", text: "(empty)" }, ...entry.known] : entry.known;
+                const node = combo(label, value, known, { many: entry.many, only: entry.only });
+                inputs[entry.key] = node.value;
+                fields.push(group(label, node, entry.help));
+            }
+        }
+
+        const buttons = [
+            [one ? "Set" : "Add", "primary", async () => {
+                const options = Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, value()]));
+                const body = { kind, name, short: shortValue(), options, text: text.value, key: form.key, was: form.was };
+
+                if (tunnel) {
+                    body.tunnel = tunnel.name;
+                }
+
+                const answer = await send("/api/line", body, self.wrong);
+
+                if (answer && answer.password) {
+                    editPassword(answer.key);
+                }
+
+                return answer ? undefined : false;
+            }],
+        ];
+
+        if (one) {
+            buttons.push(["Remove", "danger", () => removeLine(kind, one, () => self.close())]);
+        }
+
+        const list = el("div", "panel-body");
+        add(list, kind === "radio" ? group("Which radio (needed)", short) : field("Name (needed)", short), ...fields, field("Description", text, "Kept here only"));
+        const self = box(one ? one.key : `New ${form.one}${tunnel ? ` in ${tunnel.name}` : ""}`, [list], buttons, { wide: true });
+
+        if (!one) {
+            (short.input || short).focus();
+        }
+    }
+
+    function removeLine(kind, one, done) {
+        const devices = Object.keys(one.devices).join(", ");
+        const there = Object.values(one.devices).includes("there");
+
+        const remove = (too) => async () => {
+            const answer = await send("/api/remove", { kind, key: one.key, there: too });
+
+            if (answer) {
+                done();
+            }
+
+            return answer ? undefined : false;
+        };
+
+        if (there) {
+            box(`Remove ${one.key}?`, [el("p", "", `It was on ${devices} before netconfig.`)], [
+                [`Remove it from ${devices} too`, "danger", remove(true)],
+                ["Only forget it here", "", remove(false)],
+            ], { careful: true });
+        } else {
+            box(`Remove ${one.key}?`, [el("p", "", devices ? `The next deploy removes it from ${devices}.` : "It is on no device, as far as is known.")], [["Remove", "danger", remove(false)]], { careful: true });
+        }
+
+        return false;
+    }
+
+    function editPassword(key) {
+        const input = textInput("");
+        const self = box(`Password of ${key}`, [field("8 to 63 characters, shown here", input, "It is kept with the saved logins, encrypted. The devices get it with the next deploy")], [
+            ["Set", "primary", async () => await start("/api/password", { key, text: input.value }, false, self.wrong) ? undefined : false],
+        ]);
+        input.focus();
+    }
+
+    async function addMember(name) {
+        const form = await get("/api/form" + query({ name, kind: "tunnel" }));
+
+        if (!form) {
+            return;
+        }
+
+        const others = form.tunnels.filter((one) => !form.mine.includes(one)).map((value) => ({ value, text: "" }));
+        const choices = [[`${name} gets a tunnel, or joins that of another device`, joinTunnel]];
+
+        if (form.mine.length) {
+            choices.push(["A phone or a computer, a key for it is made here", addPhone], ["Another one that is not set up here, you have its public key", addOther]);
+        }
+
+        const list = el("div", "choices");
+        const mine = form.mine.map((value) => ({ value, text: "" }));
+        const self = box("WireGuard", [list], []);
+
+        for (const [text, what] of choices) {
+            const node = el("button", "choice", text);
+            node.type = "button";
+            node.addEventListener("click", () => {
+                self.close();
+                what();
+            });
+            list.append(node);
+        }
+
+        function joinTunnel() {
+            const input = combo("Tunnel", "", others);
+            const box1 = box("WireGuard", [group("The name of the tunnel", input, "Like vpn. One of another device joins that")], [
+                ["Go on", "primary", () => {
+                    if (!input.value()) {
+                        box1.wrong("it needs a name");
+                        return false;
+                    }
+
+                    editLine(name, "tunnel", null, { name: input.value(), member: name, options: {} });
+                    return true;
+                }],
+            ]);
+            input.input.focus();
+        }
+
+        function addPhone() {
+            const tunnel = combo("Tunnel", form.mine[0], mine, { only: true });
+            const member = textInput();
+            const address = textInput();
+            const full = check("Everything goes through it, the internet as well");
+            const box1 = box("A phone or a computer", [
+                group("The tunnel", tunnel),
+                field("A name for it", member, "Like phone"),
+                field("Its address inside the tunnel", address, "Like 10.0.99.10/32"),
+                full,
+            ], [
+                ["Add", "primary", async () => await start("/api/phone", { name, tunnel: tunnel.value(), member: member.value.trim(), address: address.value.trim(), full: full.input.checked }, false, box1.wrong) ? undefined : false],
+            ]);
+            member.focus();
+        }
+
+        function addOther() {
+            editLine(name, "tunnel", null, { name: form.mine[0], member: "", options: { via: name, port: "" } });
+        }
+    }
+
+    // --- logins and files -----------------------------------------------------------------------------
+
+    function openLogins() {
+        const { logins } = state.data;
+        const run = (what, show) => async () => await start("/api/logins", { what }, show, self.wrong) ? undefined : false;
+        const buttons = [];
+        let text = "Nothing is saved. The first time a switch is asked you can choose a master password: logins that worked are then saved, encrypted with it.";
+
+        if (!logins.usable) {
+            text = "Saved logins need a package on the computer netconfig runs on: apk add py3-cryptography. Without it passwords are kept in memory only, until you log out.";
+        } else if (logins.exists) {
+            text = logins.open ? "The saved logins are open, for you, until you log out." : "The saved logins are closed. The master password opens them, it is asked for when a switch needs it.";
+            buttons.push(...(logins.open ? [] : [["Open them", "primary", run("open")]]), ["Change the master password", "", run("change")], ["Clear it, and all logins", "danger", run("clear")]);
+        }
+
+        const self = box("Saved logins", [el("p", "", text), logins.exists ? el("p", "dim", "It encrypts the backups too. It is not saved anywhere: when it is forgotten, clear it. All saved logins go with it and are typed again, encrypted backups stay and still need it.") : null].filter(Boolean), buttons, { wide: true, leave: "Close", careful: true });
+    }
+
+    async function editFile(name) {
+        const choose = el("select");
+        const text = el("textarea");
+        let file = null;
+        text.spellcheck = false;
+
+        for (const one of state.data.files) {
+            const option = el("option", "", one);
+            option.value = one;
+            choose.append(option);
+        }
+
+        const load = async (wanted) => {
+            const found = await get("/api/file" + query({ name: wanted }));
+
+            if (found) {
+                file = found;
+                choose.value = found.name;
+                text.value = found.text;
+            }
+        };
+
+        choose.addEventListener("change", () => {
+            if (text.value !== file.text && !text.dataset.sure) {
+                // The next choice drops what was typed
+                text.dataset.sure = "yes";
+                choose.value = file.name;
+                self.wrong("The changes here are not written. Choose again to drop them.");
+                return;
+            }
+
+            delete text.dataset.sure;
+            self.wrong("");
+            load(choose.value);
+        });
+        await load(name || "switches.conf");
+
+        if (!file) {
+            return;
+        }
+
+        const self = box("The files", [field("File", choose), field("Its text", text)], [
+            ["Write", "primary", async () => {
+                if (!await send("/api/file", { name: file.name, text: text.value, was: file.was }, self.wrong)) {
+                    return false;
+                }
+
+                toast(`${file.name} is written`);
+                return true;
+            }],
+        ], { wide: true });
+    }
+
+    // --- keys -----------------------------------------------------------------------------------------------
+
+    function showKeys() {
+        const list = el("div", "keys-list");
+
+        for (const [title, keys] of KEYS) {
+            const names = el("dl");
+
+            for (const [signs, what] of keys) {
+                add(names, add(el("dt"), ...signs.map((sign) => el("kbd", "", sign))), el("dd", "", what));
+            }
+
+            list.append(add(el("div"), el("h3", "", title), names));
+        }
+
+        box("Keyboard shortcuts", [list], [], { wide: true, leave: "Close" });
+    }
+
+    function rows() {
+        const boxes = state.view.type === "fleet" ? [$("fleet"), $("groups")] : [$("device")];
+        return boxes.flatMap((node) => [...node.querySelectorAll(".row[data-key]")]);
+    }
+
+    // The switches a key is for: those picked, or those of the row
+    function targets(current) {
+        if (state.view.type === "device") {
+            return members().map((one) => one.name);
+        }
+
+        if (state.view.type === "backups") {
+            return state.view.name ? [state.view.name] : [];
+        }
+
+        if (state.picked.size) {
+            return state.data.switches.map((one) => one.name).filter((name) => state.picked.has(name));
+        }
+
+        const [kind, name] = current ? current.dataset.key.split(/:(.*)/) : [];
+
+        if (kind === "stack") {
+            return state.data.stacks.find((one) => one.name === name).members;
+        }
+
+        return kind === "switch" ? [name] : [];
+    }
+
+    function step(current, by) {
+        const all = rows();
+        const next = all[current ? Math.max(0, Math.min(all.length - 1, all.indexOf(current) + by)) : 0];
+
+        if (next) {
+            next.focus();
+            next.scrollIntoView({ block: "nearest" });
+        }
+    }
+
+    function onKey(event) {
+        const typing = event.target.closest("input:not([type=checkbox]), textarea, select");
+
+        if (!state.data || event.ctrlKey || event.altKey || event.metaKey || document.querySelector("dialog[open]")) {
+            return;
+        }
+
+        if (typing) {
+            if (event.key === "Escape") {
+                event.target.blur();
+            }
+
+            return;
+        }
+
+        const current = event.target.closest(".row[data-key]");
+        const onButton = event.target.closest("button, a");
+        const fleet = state.view.type === "fleet";
+        let { key } = event;
+
+        // Enter and Space press the button that has the focus
+        if (onButton && (key === "Enter" || key === " ")) {
+            return;
+        }
+
+        key = { ArrowDown: "down", ArrowUp: "up" }[key] || key;
+
+        if (key === "down" || key === "up") {
+            step(current, key === "down" ? 1 : -1);
+        } else if (key === "Enter" && current) {
+            current.open();
+        } else if (key === " " && current) {
+            const pick = current.querySelector(".pick input");
+
+            if (pick) {
+                pick.click();
+                step(rows().find((one) => one.dataset.key === current.dataset.key), 1);
+            }
+        } else if (key === "Escape") {
+            if (state.panel) {
+                closePanel();
+            } else if (!fleet) {
+                go("");
+            }
+        } else if (key === "c") {
+            clearPicks();
+        } else if (key === "R") {
+            $("btn-refresh-all").click();
+        } else if (key === "B") {
+            backUp("");
+        } else if (key === "v") {
+            openPanel({ type: "jobs" });
+        } else if (key === "l") {
+            openLogins();
+        } else if (key === "e") {
+            editFile();
+        } else if (key === "?") {
+            showKeys();
+        } else if (fleet && key === "a") {
+            addSwitch();
+        } else if (fleet && key === "n") {
+            newGroup();
+        } else if (fleet && key === "/") {
+            $("search").focus();
+        } else if ("rpusgiIwtb".includes(key)) {
+            const names = targets(current);
+
+            if (names.length) {
+                act(key, names);
+            }
+        } else {
+            return;
+        }
+
+        event.preventDefault();
+    }
+
+    function clearPicks() {
+        state.picked.clear();
+        state.ports.clear();
+        render();
+
+        if (state.view.type === "device" && state.view.tab === "ports") {
+            renderPorts();
+        }
+    }
+
+    // --- the start ------------------------------------------------------------------------------------------
+
+    $("login-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const answer = await api("/api/login", { user: $("login-user").value.trim(), password: $("login-password").value });
+
+        if (answer.ok) {
+            $("login-password").value = "";
+            enter(answer.data);
+        } else {
+            showLogin(answer.data.error || "that did not work");
+        }
+    });
+
+    $("btn-logout").addEventListener("click", async () => {
+        await api("/api/logout", {});
+        showLogin();
+    });
+
+    $("btn-refresh-all").addEventListener("click", () => {
+        if (state.data.switches.length) {
+            start("/api/refresh", { names: state.data.switches.map((one) => one.name) });
+        }
+    });
+
+    $("search").addEventListener("input", () => {
+        state.query = $("search").value.trim();
+        render();
+    });
+
+    $("home").addEventListener("click", (event) => {
+        event.preventDefault();
+        go("");
+    });
+
+    $("btn-backups").addEventListener("click", () => goBackups(""));
+    $("btn-files").addEventListener("click", () => editFile());
+    $("btn-logins").addEventListener("click", openLogins);
+    $("btn-jobs").addEventListener("click", () => openPanel({ type: "jobs" }));
+    $("btn-keys").addEventListener("click", showKeys);
+    $("btn-add").addEventListener("click", addSwitch);
+    $("btn-group").addEventListener("click", newGroup);
+    $("place-back").addEventListener("click", () => go(""));
+    $("panel-close").addEventListener("click", closePanel);
+    $("tray-clear").addEventListener("click", clearPicks);
+    window.addEventListener("hashchange", readPlace);
+    document.addEventListener("keydown", onKey);
+
+    // How long ago the switches were asked goes on by itself
+    setInterval(render, 30000);
+    showLogin();
+    begin();
+}());

@@ -134,8 +134,8 @@ def overview(work):
     return head, rows
 
 
-def info_lines(work, name):
-    """Return all that is known of a switch itself, as (text, colour) lines."""
+def info_facts(work, name):
+    """Return all that is known of a switch itself, as (label, text, colour)."""
     switch = work.config.switches[name]
     state = work.states.get(name)
     way = work.other_way(name)
@@ -161,14 +161,19 @@ def info_lines(work, name):
             "Asked": f"{age(work.asked[name])} ago" + ("" if state.info else ", r in the overview asks it for more"),
         })
 
-    lines = [(name, PLAIN)] + [(f"  {label:<14} {text}", PLAIN) for label, text in about.items() if text]
+    facts = [(label, text, PLAIN) for label, text in about.items() if text]
 
     if name in work.failed:
-        lines.append((f"  {'Last time':<14} {work.failed[name]}", BAD))
+        facts.append(("Last time", work.failed[name], BAD))
     elif not state:
-        lines.append(("  never asked (r in the overview asks it)", WARN))
+        facts.append(("", "never asked (r in the overview asks it)", WARN))
 
-    return lines
+    return facts
+
+
+def info_lines(work, name):
+    """Return the same as (text, colour) lines."""
+    return [(name, PLAIN)] + [((f"  {label:<14} " if label else "  ") + text, colour) for label, text, colour in info_facts(work, name)]
 
 
 def backup_rows(backups):
@@ -224,19 +229,19 @@ def marks_text(marks):
     return " ".join(parts) or "no VLAN"
 
 
-def port_rows(work, stack):
-    """Return the ports of a stack as rows, the key is (switch, port).
+def port_facts(work, stack):
+    """Return what is known of each port of a stack, as dicts.
 
-    A port that is not yet as it should be shows both, with an arrow.
+    A switch that was never asked has one with no port. AFTER is what the
+    port gets with the next deploy, when that is not what it has NOW.
     """
-    head = f"{'PORT':<6} {'SWITCH':<10} {'LINK':<9} {'SET TO':<18} {'PVID':>4}  {'DESCRIPTION':<28} VLANS (U untagged, T tagged)"
-    rows = []
+    found = []
 
     for switch in work.config.stacks()[stack]:
         state = work.states.get(switch.name)
 
         if not state:
-            rows.append(("none", switch.name, f"{switch.member}/-    {switch.name}: never asked", WARN, "r in the overview asks it"))
+            found.append({"switch": switch.name, "member": switch.member, "port": None})
             continue
 
         try:
@@ -251,6 +256,7 @@ def port_rows(work, stack):
             now = marks_text(port_now(port, state))
             after = marks_text(port_after(port, line, state, vlans))
             pvid = state.pvids.get(port, "-")
+            coming = ""
             colour = GOOD if state.links.get(port) else PLAIN
             why = f"port {port} of {switch.name}" + (f", {line.description}" if line and line.description else "")
             wrong = port_error(port, line, state, vlans) if line and line.use != "-" else ""
@@ -260,11 +266,42 @@ def port_rows(work, stack):
             elif now != after or (use != "-" and line.vid not in (0, pvid)):
                 colour = WARN
                 why += f": waits for u, then it has {after}" + (f" and PVID {line.vid}" if line.vid not in (0, pvid) else "")
-                now += f"  ->  {after}" if now != after else ""
+                coming = after if now != after else ""
 
-            label = port if isinstance(port, str) else f"{switch.member}/{port}"
-            text = f"{label:<6} {switch.name:<10} {state.links.get(port) or '-':<9} {use:<18} {pvid:>4}  {(line.description if line else ''):<28.28} {now}"
-            rows.append(("port", (switch.name, port), text, colour, why))
+            found.append({
+                "switch": switch.name,
+                "member": switch.member,
+                "port": port,
+                "label": port if isinstance(port, str) else f"{switch.member}/{port}",
+                "link": state.links.get(port) or "",
+                "use": use,
+                "pvid": pvid,
+                "text": line.description if line else "",
+                "now": now,
+                "after": coming,
+                "colour": colour,
+                "why": why,
+            })
+
+    return found
+
+
+def port_rows(work, stack):
+    """Return the ports of a stack as rows, the key is (switch, port).
+
+    A port that is not yet as it should be shows both, with an arrow.
+    """
+    head = f"{'PORT':<6} {'SWITCH':<10} {'LINK':<9} {'SET TO':<18} {'PVID':>4}  {'DESCRIPTION':<28} VLANS (U untagged, T tagged)"
+    rows = []
+
+    for one in port_facts(work, stack):
+        if one["port"] is None:
+            rows.append(("none", one["switch"], f"{one['member']}/-    {one['switch']}: never asked", WARN, "r in the overview asks it"))
+            continue
+
+        vlans = one["now"] + (f"  ->  {one['after']}" if one["after"] else "")
+        text = f"{one['label']:<6} {one['switch']:<10} {one['link'] or '-':<9} {one['use']:<18} {one['pvid']:>4}  {one['text']:<28.28} {vlans}"
+        rows.append(("port", (one["switch"], one["port"]), text, one["colour"], one["why"]))
 
     return head, rows
 
@@ -275,19 +312,17 @@ def line_words(line):
     return ", ".join(words)
 
 
-def line_rows(work, name, kind):
+def line_facts(work, name, kind):
     """Return the lines of one kind for a device, and what only it has.
 
-    The key of a row is that of the line; "there" rows have the line itself.
+    Each is (line, is it in the files, label, mark, colour, why).
     """
     lines = work.config.of_kind(kind, name)
     state = work.states.get(name)
     plan = work.plan(name) if state else None
     others = [line for line in work.there(name).lines if line.kind == kind] if state else []
     labels = {id(line): line.key if kind in ("ssid", "tunnel") else line.name for line in lines + others}
-    width = max([14] + [len(label) for label in labels.values()])
-    head = f"{'NAME':<{width}} {'STATE':<9} WHAT"
-    rows = []
+    found = []
 
     for line in lines:
         steps = [step.text for step in plan.steps if step.about == line.key] if plan else []
@@ -303,12 +338,27 @@ def line_rows(work, name, kind):
         elif line.key not in plan.found:
             colour, mark, why = WARN, "-", f"not on {name}"
 
-        text = f"{labels[id(line)]:<{width}} {mark:<9} {line_words(line)}" + (f"   {line.text}" if line.text else "")
-        rows.append(("line", line.key, text, colour, why))
+        found.append((line, True, labels[id(line)], mark, colour, why))
 
     for line in others:
-        text = f"{labels[id(line)]:<{width}} {'not here':<9} {line_words(line)}"
-        rows.append(("there", line, text, PLAIN, f"on {name}, but not in the files: netconfig leaves it alone. Enter takes it into them"))
+        found.append((line, False, labels[id(line)], "not here", PLAIN, f"on {name}, but not in the files: netconfig leaves it alone. Enter takes it into them"))
+
+    return found
+
+
+def line_rows(work, name, kind):
+    """Return the same as rows.
+
+    The key of a row is that of the line; "there" rows have the line itself.
+    """
+    facts = line_facts(work, name, kind)
+    width = max([14] + [len(label) for _, _, label, _, _, _ in facts])
+    head = f"{'NAME':<{width}} {'STATE':<9} WHAT"
+    rows = []
+
+    for line, ours, label, mark, colour, why in facts:
+        text = f"{label:<{width}} {mark:<9} {line_words(line)}" + (f"   {line.text}" if line.text and ours else "")
+        rows.append(("line" if ours else "there", line.key if ours else line, text, colour, why))
 
     return head, rows
 

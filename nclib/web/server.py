@@ -1,0 +1,1075 @@
+"""The web server: the page, and what it asks and changes under /api.
+
+Only the standard library is used. It listens on this computer alone.
+"""
+
+import argparse
+import getpass
+import hashlib
+import hmac
+import http.cookies
+import http.server
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+
+from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
+from ..lines import KINDS, WORD_RE, Line, check_line
+from ..model import ConfigError, SwitchError, port_key
+from ..pages import check_password, password_there
+from ..routes import WAIT_S, Route, write_routes
+from . import data
+from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users
+from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, open_logins, rename_secret, restore, show_client, take, wifi_password
+
+STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
+PORT = 8481
+COOKIE = "netconfig_session"
+MIN_PASSWORD = 10
+BODY_MAX = 1024 * 1024
+
+# What wants the password of the page again
+CONFIRM = ("client", "deletebackup", "deploy", "export", "file", "logins", "restore", "save", "ways")
+
+# What the page consists of: nothing else is served from the disk
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+}
+
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
+
+
+class Refused(Exception):
+    """The answer is an error."""
+
+    def __init__(self, code, text, **more):
+        super().__init__(text)
+        self.code = code
+        self.more = more
+
+
+def text_of(body, key, longest=1000):
+    """Return a text of a request, on one line and without control signs.
+
+    It goes into a file with a thing on each line, so nothing in it may start
+    a new one.
+    """
+    value = body.get(key, "")
+
+    if not isinstance(value, str) or len(value) > longest:
+        raise Refused(400, f"{key} is no text, or too long")
+
+    return " ".join("".join(char if char.isprintable() else " " for char in value).split())
+
+
+def word_of(body, key, needed=True):
+    """Return a text without spaces."""
+    text = text_of(body, key)
+
+    if " " in text or (needed and not text):
+        raise Refused(400, f"{key} is needed, and has no spaces")
+
+    return text
+
+
+def list_of(body, key, longest=500):
+    """Return a list of a request."""
+    value = body.get(key)
+
+    if not isinstance(value, list) or len(value) > longest:
+        raise Refused(400, f"{key} is no list")
+
+    return value
+
+
+class App:
+    """What all requests share."""
+
+    def __init__(self, users, port, verbose=False):
+        self.users = users
+        self.sessions = Sessions()
+        self.limiter = Limiter()
+        self.verbose = verbose
+        self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+        self.origins = {"http://" + host for host in self.hosts}
+        self.audit_lock = threading.Lock()
+
+    def audit(self, user, address, what):
+        """Write down who did what."""
+        # Names and titles come from a page, and may not make a line of theirs
+        what = "".join(char if char.isprintable() else "?" for char in what)
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} user={user or '-'} from={address} {what}\n"
+        path = os.path.join(state_dir(), "web-audit.log")
+
+        with self.audit_lock:
+            try:
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as handle:
+                    handle.write(line)
+            except OSError as error:
+                print(f"netconfig-web: audit log: {error}", file=sys.stderr)
+
+    def tend(self):
+        """End the sessions that nobody uses, also when nobody asks."""
+        while True:
+            time.sleep(20)
+            self.sessions.sweep()
+
+    def finish(self, seconds):
+        """Let what runs at the switches come to its end."""
+        desks = [session.desk for session in self.sessions.live.values()]
+        self.sessions.clear()
+        until = time.monotonic() + seconds
+
+        while any(desk.running for desk in desks) and time.monotonic() < until:
+            time.sleep(0.2)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """One request."""
+
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    app = None
+
+    def version_string(self):
+        """Do not name the version of Python."""
+        return "netconfig-web"
+
+    def log_message(self, format, *args):
+        """Write a line for each request when that is wanted."""
+        if self.app.verbose:
+            print(f"{self.address_string()} {format % args}", file=sys.stderr)
+
+    # Answers
+
+    def reply(self, code, body, kind="application/json", more=()):
+        """Send a whole answer."""
+        self.send_response(code)
+
+        for name, value in [*HEADERS.items(), ("Content-Type", kind), ("Content-Length", str(len(body))), *more]:
+            self.send_header(name, value)
+
+        self.end_headers()
+
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def say(self, values, code=200, more=()):
+        """Send an answer as JSON."""
+        self.reply(code, json.dumps(values, separators=(",", ":")).encode("utf-8"), more=more)
+
+    def answer(self, what):
+        """Send what a function returns, or what went wrong in words."""
+        try:
+            values = what()
+        except Refused as error:
+            self.say({"error": str(error), **error.more}, error.code)
+        except (ConfigError, SwitchError) as error:
+            self.say({"error": str(error)}, 409)
+        else:
+            if values is not None:
+                self.say(values)
+
+    # Who asks
+
+    def session(self, use=True):
+        """Return the session of the cookie."""
+        try:
+            jar = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            jar = {}
+
+        session = self.app.sessions.get(jar[COOKIE].value if COOKIE in jar else "", use)
+
+        if not session:
+            raise Refused(401, "log in first")
+
+        return session
+
+    def check_host(self):
+        """Refuse another name that leads to this computer."""
+        if self.headers.get("Host", "") not in self.app.hosts:
+            self.close_connection = True
+            raise Refused(421, "this name is not served here, use http://localhost and the port that netconfig-web says")
+
+    def check_page(self):
+        """Refuse a change that does not come from the page itself."""
+        if self.headers.get("Origin") not in self.app.origins or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            self.close_connection = True
+            raise Refused(403, "not from this page")
+
+    def body(self):
+        """Return the JSON object of a request."""
+        size = self.headers.get("Content-Length", "")
+
+        if not size.isascii() or not size.isdigit() or int(size) > BODY_MAX:
+            self.close_connection = True
+            raise Refused(413, "no body, or too much of it")
+
+        raw = self.rfile.read(int(size))
+
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            raise Refused(415, "JSON only")
+
+        try:
+            values = json.loads(raw)
+        except (RecursionError, ValueError):
+            values = None
+
+        if not isinstance(values, dict):
+            raise Refused(400, "not a JSON object")
+
+        return values
+
+    def step_up(self, session, body, what):
+        """Ask for the password again, unless it was given just now."""
+        if time.time() < session.password_until:
+            return
+
+        password = body.get("password")
+        key = "user:" + session.user
+
+        if not isinstance(password, str) or not password:
+            raise Refused(403, "your password again, to confirm", password=True)
+
+        if len(password) > 1024 or self.app.limiter.blocked(key) or not self.app.users.verify(session.user, password):
+            self.app.limiter.fail(key)
+            self.audit(session, f"{what} refused, wrong password")
+            time.sleep(0.5)
+            raise Refused(403, "wrong password", password=True)
+
+        self.app.limiter.good(key)
+        session.password_until = time.time() + STEP_UP_S
+
+    def audit(self, session, what):
+        """Write down what a session did."""
+        self.app.audit(session.user, self.client_address[0], what)
+
+    # Looking
+
+    def do_GET(self):
+        """Send the page, or something for it."""
+        self.answer(self.get)
+
+    do_HEAD = do_GET
+
+    def get(self):
+        """Answer a GET."""
+        self.check_host()
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
+
+        if path in FILES:
+            self.page(*FILES[path])
+            return None
+
+        if path == "/api/events":
+            # Looking on is no use of the session: it ends as without
+            self.events(self.session(use=False))
+            return None
+
+        if not path.startswith("/api/"):
+            raise Refused(404, "nothing here")
+
+        session = self.session()
+        look = getattr(self, "get_" + path[len("/api/"):], None) if re.fullmatch(r"/api/[a-z]+", path) else None
+
+        if not look:
+            raise Refused(404, "nothing here")
+
+        words = {key: values[0] for key, values in urllib.parse.parse_qs(url.query).items()}
+
+        with session.desk.lock:
+            session.desk.sync()
+            return look(session, words)
+
+    def page(self, name, kind):
+        """Send a file of the page."""
+        with open(os.path.join(STATIC, name), "rb") as handle:
+            self.reply(200, handle.read(), kind)
+
+    def events(self, session):
+        """Send the overview anew whenever something changed."""
+        self.send_response(200)
+
+        for name, value in [*HEADERS.items(), ("Content-Type", "text/event-stream; charset=utf-8"), ("X-Accel-Buffering", "no"), ("Connection", "close")]:
+            self.send_header(name, value)
+
+        self.end_headers()
+        self.close_connection = True
+        count = -1
+
+        try:
+            while True:
+                if session.desk.closed or session.over:
+                    self.wfile.write(b"event: over\ndata: {}\n\n")
+                    self.wfile.flush()
+                    return
+
+                now = session.desk.wait(count, 10)
+
+                if session.desk.closed:
+                    continue
+
+                if now == count:
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+                    continue
+
+                with session.desk.lock:
+                    values = data.state(session.desk)
+
+                count = values["count"]
+                self.wfile.write(f"event: state\ndata: {json.dumps({**values, 'clock': time.time()}, separators=(',', ':'))}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except OSError:
+            # The page was closed
+            return
+
+    @staticmethod
+    def switch(session, name):
+        """Return the name of a switch there is."""
+        if not isinstance(name, str) or name not in session.desk.work.config.switches:
+            raise Refused(404, "there is no such switch any more")
+
+        return name
+
+    def device(self, session, name):
+        """Return the name of an OpenWrt device."""
+        if session.desk.work.config.switches[self.switch(session, name)].kind != "openwrt":
+            raise Refused(400, f"{name} is no OpenWrt device")
+
+        return name
+
+    @staticmethod
+    def kind(name):
+        """Return a kind of line there is."""
+        if name not in KINDS:
+            raise Refused(400, "no such kind")
+
+        return name
+
+    def get_session(self, session, _):
+        """Who is logged in."""
+        return {"user": session.user, "token": session.page_token}
+
+    def get_state(self, session, _):
+        """The overview."""
+        return {**data.state(session.desk), "clock": time.time()}
+
+    def get_info(self, session, words):
+        """About a switch."""
+        return {"facts": data.info(session.desk.work, self.switch(session, words.get("name")))}
+
+    def get_ports(self, session, words):
+        """The ports of a stack."""
+        return {"ports": data.ports(session.desk.work, words.get("stack", ""))}
+
+    def get_table(self, session, words):
+        """Which port is in which VLAN."""
+        return data.table(session.desk.work, words.get("stack", ""))
+
+    def get_port(self, session, words):
+        """What can be chosen for a port."""
+        name, port = self.port(session, [words.get("name"), port_key(words.get("port", ""))])
+        return data.port_choice(session.desk.work, name, port)
+
+    def get_groups(self, session, words):
+        """The groups of a stack."""
+        return data.group_choice(session.desk.work, self.stack(session, words.get("stack")))
+
+    def get_ways(self, session, words):
+        """The ways to a switch, or the jump hosts for a new one."""
+        name = words.get("name", "")
+        return data.ways(session.desk.work, self.switch(session, name) if name else "")
+
+    def get_lines(self, session, words):
+        """The lines of a kind for a device."""
+        kind = words.get("kind")
+
+        # The ports are no lines, then only the numbers are wanted
+        return data.lines(session.desk.work, self.device(session, words.get("name")), kind if kind == "ports" else self.kind(kind))
+
+    def get_form(self, session, words):
+        """The fields of a line."""
+        return data.form(session.desk.work, self.device(session, words.get("name")), self.kind(words.get("kind")), words.get("key", ""))
+
+    def get_file(self, session, words):
+        """One of the files as a text."""
+        name = words.get("name")
+
+        if name not in data.FILE_HEADS:
+            raise Refused(404, "no such file")
+
+        found = session.desk.work.config.lines(name)
+        return {"name": name, "text": "\n".join(found) + "\n" if found else data.FILE_HEADS[name], "was": self.sum(found)}
+
+    @staticmethod
+    def sum(lines):
+        """Return what tells whether a file is still the same."""
+        return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+    def get_job(self, session, words):
+        """A job with all of its lines."""
+        return data.job_all(session.desk.job(self.number(words.get("id"))))
+
+    def get_backups(self, session, words):
+        """The backups of a device, or all of them."""
+        return {"backups": data.backups(session.desk.work, words.get("name", ""))}
+
+    def get_restore(self, session, words):
+        """What to know before a backup is restored."""
+        return {"notes": [{"text": data.without_keys(text), "warn": text.startswith("[warn]")} for text in session.desk.work.restore_notes(self.backup(session, words.get("id")))]}
+
+    def get_download(self, session, words):
+        """The file of an export."""
+        name, content = session.desk.job(self.number(words.get("id"))).file or (None, None)
+
+        if name is None:
+            raise Refused(404, "there is no file")
+
+        self.audit(session, f"downloaded {name}")
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+        self.reply(200, content, "application/octet-stream", [("Content-Disposition", f'attachment; filename="{name}"')])
+
+    @staticmethod
+    def backup(session, wanted):
+        """Return a backup by its id."""
+        found = next((backup for backup in session.desk.work.backups.list() if backup.id == wanted), None)
+
+        if not found:
+            raise Refused(404, "there is no such backup any more")
+
+        return found
+
+    @staticmethod
+    def number(value):
+        """Return the number of a job."""
+        if isinstance(value, int) or (isinstance(value, str) and value.isascii() and value.isdigit()):
+            return int(value)
+
+        raise Refused(400, "no number")
+
+    # Changing
+
+    def do_POST(self):
+        """Change something."""
+        self.answer(self.post)
+
+    def post(self):
+        """Answer a POST."""
+        self.check_host()
+        self.check_page()
+        body = self.body()
+        path = self.path
+
+        if path == "/api/login":
+            return self.login(body)
+
+        session = self.session()
+
+        if not hmac.compare_digest(self.headers.get("X-Netconfig-Token", "").encode("utf-8"), session.page_token.encode("utf-8")):
+            raise Refused(403, "the page is out of date: load it again")
+
+        if path == "/api/logout":
+            self.app.sessions.drop(session)
+            self.audit(session, "logout")
+            self.say({}, more=[("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+            return None
+
+        change = getattr(self, "post_" + path[len("/api/"):], None) if re.fullmatch(r"/api/[a-z_]+", path) else None
+
+        if not change:
+            raise Refused(404, "nothing here")
+
+        # Before the lock: it takes its time, and other tabs go on meanwhile
+        if path[len("/api/"):] in CONFIRM and body.get("what") != "open":
+            self.step_up(session, body, path)
+
+        with session.desk.lock:
+            session.desk.sync()
+            values = change(session, body)
+            session.desk.bump()
+
+        return values or {}
+
+    def login(self, body):
+        """Start a session for a user and a password."""
+        user, password = body.get("user"), body.get("password")
+        address = self.client_address[0]
+
+        if not isinstance(user, str) or not isinstance(password, str) or len(password) > 1024:
+            raise Refused(400, "a user and a password")
+
+        shown = user if USER_RE.match(user) else "?"
+        keys = ("user:" + shown, "from:" + address)
+        wait = max(self.app.limiter.blocked(key) for key in keys)
+
+        if wait:
+            self.app.audit(shown, address, "login refused, too many failed")
+            raise Refused(429, f"too many failed logins: try again in {wait // 60 + 1} minutes")
+
+        if shown == "?" or not self.app.users.verify(user, password):
+            for key in keys:
+                self.app.limiter.fail(key)
+
+            self.app.audit(shown, address, "login failed")
+            time.sleep(0.5)
+            raise Refused(401, "wrong user or password")
+
+        for key in keys:
+            self.app.limiter.good(key)
+
+        session = Session(user, Desk(lambda what: self.app.audit(user, address, what)))
+        self.app.sessions.add(session)
+        self.app.audit(user, address, "login")
+        self.say({"user": user, "token": session.page_token}, more=[("Set-Cookie", f"{COOKIE}={session.token}; Path=/; HttpOnly; SameSite=Strict")])
+        return None
+
+    def names(self, session, body):
+        """Return the switches that a request is about."""
+        names = [self.switch(session, name) for name in list_of(body, "names")]
+
+        if not names:
+            raise Refused(400, "no switch chosen")
+
+        # In the order of the files, as the full screen does it
+        return [name for name in session.desk.work.config.switches if name in names]
+
+    @staticmethod
+    def stack(session, name):
+        """Return the name of a stack there is."""
+        if not isinstance(name, str) or name not in session.desk.work.config.stacks():
+            raise Refused(404, "there is no such stack any more")
+
+        return name
+
+    def port(self, session, value):
+        """Return a port there is, as (switch, port)."""
+        if not isinstance(value, list) or len(value) != 2:
+            raise Refused(400, "no port")
+
+        name, port = self.switch(session, value[0]), value[1]
+        state = session.desk.work.states.get(name)
+
+        if not state or port not in state.ports or isinstance(port, bool):
+            raise Refused(404, f"{name} has no such port, or was never asked")
+
+        return name, port
+
+    @staticmethod
+    def started(job):
+        """Tell the page which job to follow."""
+        return {"job": job.number}
+
+    # What takes a job
+
+    def post_refresh(self, session, body):
+        """Ask switches."""
+        return self.started(session.desk.refresh(self.names(session, body)))
+
+    def post_changes(self, session, body):
+        """Show what would change."""
+        return self.started(session.desk.changes(self.names(session, body)))
+
+    def post_deploy(self, session, body):
+        """Make the changes that were shown."""
+        job = session.desk.deploy(self.number(body.get("job")), body.get("save") is True)
+        self.audit(session, job.title)
+        return self.started(job)
+
+    def post_save(self, session, body):
+        """Save on switches what they run."""
+        job = session.desk.save(self.names(session, body))
+        self.audit(session, job.title)
+        return self.started(job)
+
+    def post_answer(self, session, body):
+        """The answer to what a job asks."""
+        text = body.get("text")
+
+        if text is not None and (not isinstance(text, str) or len(text) > 1024):
+            raise Refused(400, "no text")
+
+        session.desk.answer(self.number(body.get("job")), text)
+
+    def post_import(self, session, body):
+        """Take what a switch has into the files."""
+        name = self.switch(session, body.get("name"))
+        group = word_of(body, "group", needed=session.desk.work.config.switches[name].kind != "openwrt")
+
+        if group and not NAME_RE.match(group):
+            raise Refused(400, "the name of a group has letters, digits and _ . - only")
+
+        return self.started(session.desk.start("import", f"Import {name}", import_one, name, group))
+
+    def post_logins(self, session, body):
+        """The logins, and the master password."""
+        what = body.get("what")
+
+        if what in ("set", "forget"):
+            name = self.switch(session, body.get("name"))
+            job = session.desk.start("login", f"Login of {name}", log_in, name, word_of(body, "user")) if what == "set" else session.desk.start("login", f"Clear the password for {name}", forget, name)
+        elif what in ("open", "change", "clear"):
+            title, work = {"open": ("Open the saved logins", open_logins), "change": ("Change the master password", change_master), "clear": ("Clear the master password", clear_master)}[what]
+            job = session.desk.start("logins", title, work)
+        else:
+            raise Refused(400, "no such thing")
+
+        self.audit(session, job.title)
+        return self.started(job)
+
+    def post_take(self, session, body):
+        """Take one thing of a device into the files."""
+        name = self.device(session, body.get("name"))
+        key = word_of(body, "key")
+
+        if name not in session.desk.work.states:
+            raise Refused(409, f"{name} was never asked")
+
+        return self.started(session.desk.start("take", f"Take {key} into the files", take, name, key))
+
+    def post_password(self, session, body):
+        """Set the password of a WiFi network."""
+        line = self.line(session, "ssid", body.get("key"))
+        text = body.get("text")
+
+        if not isinstance(text, str):
+            raise Refused(400, "no text")
+
+        if not line["security"].startswith("wpa"):
+            raise ConfigError(f"{line.key} has no password, its security is {line['security']}")
+
+        check_password(text)
+        return self.started(session.desk.start("password", f"Password of {line.key}", wifi_password, line.key, text))
+
+    def post_phone(self, session, body):
+        """Add a phone to a tunnel."""
+        name = self.device(session, body.get("name"))
+        options = {"via": name, "address": word_of(body, "address"), "full": "yes" if body.get("full") is True else ""}
+        tunnel, member = self.word(body, "tunnel"), self.word(body, "member")
+        check_line(Line("tunnel", f"{tunnel}/{member}", {key: value for key, value in options.items() if value}), f"{tunnel}/{member}")
+        return self.started(session.desk.start("phone", f"Add {member} to {tunnel}", add_client, tunnel, member, options))
+
+    def post_client(self, session, body):
+        """Show the file for a phone, with its key."""
+        line = self.line(session, "tunnel", body.get("key"))
+        job = session.desk.start("client", f"WireGuard for {line.name}", show_client, line.key)
+        self.audit(session, job.title)
+        return self.started(job)
+
+    # Backups
+
+    def post_backup(self, session, body):
+        """Make a backup of switches now."""
+        names = self.names(session, body)
+        return self.started(session.desk.start("backup", f"Back up {names[0] if len(names) == 1 else f'{len(names)} switches'}", back_up, names))
+
+    def post_compare(self, session, body):
+        """Show what is different since a backup, or between two."""
+        old = self.backup(session, body.get("id"))
+
+        if not body.get("other"):
+            return self.started(session.desk.start("compare", f"{old.name} now, against {old.id}", compare, old, None))
+
+        # What came later is always the new one
+        old, new = sorted((old, self.backup(session, body["other"])), key=lambda one: one.when)
+        return self.started(session.desk.start("compare", f"From {old.id} to {new.id}", compare, old, new))
+
+    def post_restore(self, session, body):
+        """Give a device a backup back."""
+        backup = self.backup(session, body.get("id"))
+        job = session.desk.start("restore", f"Restore {backup.id}", restore, backup)
+        self.audit(session, job.title)
+        return self.started(job)
+
+    def post_export(self, session, body):
+        """Open a backup for a download."""
+        backup = self.backup(session, body.get("id"))
+        job = session.desk.start("export", f"Download {backup.id}", export, backup)
+
+        # An older one is not kept open for longer than it is needed
+        for other in session.desk.jobs[:-1]:
+            other.file = None
+
+        self.audit(session, job.title)
+        return self.started(job)
+
+    def post_encrypt(self, session, _):
+        """Encrypt the backups that are not."""
+        return self.started(session.desk.start("encrypt", "Encrypt the backups", encrypt))
+
+    def post_deletebackup(self, session, body):
+        """Delete a backup."""
+        backup = self.backup(session, body.get("id"))
+        session.desk.work.backups.remove(backup)
+        self.audit(session, f"deleted the backup {backup.id}")
+
+    # What only changes the files
+
+    def post_add(self, session, body):
+        """Add a switch."""
+        config = session.desk.work.config
+        name, address = word_of(body, "name"), word_of(body, "address")
+        kind = body.get("kind")
+
+        if not NAME_RE.match(name):
+            raise Refused(400, "a name has letters, digits and _ . - only")
+
+        if name in config.switches or name in config.stacks():
+            raise Refused(409, f"{name} is there already")
+
+        if kind not in data.find_drivers():
+            raise Refused(400, "no such kind")
+
+        user, stack = word_of(body, "user", False), word_of(body, "stack", False)
+        options = {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": word_of(body, "via", False), "user": user, "location": text_of(body, "location")}
+        config.put_switch(name, address, options)
+        self.audit(session, f"added {name} {address}")
+
+    def post_location(self, session, body):
+        """Set where switches are."""
+        location = text_of(body, "location")
+
+        for name in self.names(session, body):
+            session.desk.work.config.put_location(name, location)
+
+    def post_ways(self, session, body):
+        """Set the ways to a switch."""
+        name = self.switch(session, body.get("name"))
+        routes = []
+
+        for way in list_of(body, "ways", 9):
+            if not isinstance(way, dict) or isinstance(way.get("wait"), bool) or not isinstance(way.get("wait", WAIT_S), int) or not 1 <= way.get("wait", WAIT_S) <= 600:
+                raise Refused(400, "the seconds are a number from 1 to 600")
+
+            routes.append(Route("", word_of(way, "address"), word_of(way, "via", False), way.get("wait", WAIT_S)))
+
+        if not routes:
+            raise Refused(400, "it needs an address")
+
+        config = session.desk.work.config
+        config.put_switch(name, routes[0].address, {**config.switches[name].options, **write_routes(routes)})
+        self.audit(session, f"ways to {name}: {', '.join(route.text for route in routes)}")
+
+    def post_groups(self, session, body):
+        """Set the groups of a stack, new ones are made."""
+        config = session.desk.work.config
+        stack = self.stack(session, body.get("stack"))
+        groups = [word_of({"group": group}, "group") for group in list_of(body, "groups")]
+
+        if not all(NAME_RE.match(group) for group in groups):
+            raise Refused(400, "the name of a group has letters, digits and _ . - only")
+
+        for group in groups:
+            if group not in config.groups:
+                config.put_vlans(group, [])
+
+        # A member that still had an old group would give it to the whole
+        # stack, so all of them get the same line
+        for name in [switch.name for switch in config.stacks()[stack]]:
+            switch = config.switches[name]
+            config.put_switch(name, switch.address, dict(switch.options, groups=",".join(groups)))
+
+    def post_group(self, session, body):
+        """Make a VLAN group."""
+        config = session.desk.work.config
+        group = word_of(body, "group")
+
+        if group in config.groups:
+            raise Refused(409, f"{group} is there already")
+
+        config.put_vlans(group, [])
+
+    def post_vlan(self, session, body):
+        """Add a VLAN to a group, or change it."""
+        config = session.desk.work.config
+        group = body.get("group")
+
+        if not isinstance(group, str) or group not in config.groups:
+            raise Refused(404, "there is no such group any more")
+
+        vid = parse_vid(word_of(body, "vid"), "VLAN")
+
+        if body.get("new") is True and vid in config.groups[group]:
+            raise Refused(409, f"VLAN {vid} is in the group already")
+
+        config.put_vlans(group, [GroupVlan(vid, word_of(body, "name", False), text_of(body, "text"))])
+
+    def post_port(self, session, body):
+        """Choose the VLANs of ports, or what they are for."""
+        config = session.desk.work.config
+        ports = [self.port(session, value) for value in list_of(body, "ports")]
+        use = self.use_of(session, ports, body) if "mode" in body else None
+        text = text_of(body, "text") if "text" in body else None
+
+        for name, port in ports:
+            line = config.ports.get((name, port))
+            config.put_port(name, port, use or (line.text if line else "-"), (line.description if line else "") if text is None else text)
+
+    @staticmethod
+    def use_of(session, ports, body):
+        """Return the USE of ports.conf for what was chosen."""
+        mode = body["mode"]
+
+        if mode == "leave":
+            return "-"
+
+        config = session.desk.work.config
+
+        if not all(config.vlans_of(config.switches[name]) for name, _ in ports):
+            raise ConfigError("the switch has no VLANs from a group yet: import them from a switch, or choose its groups")
+
+        if mode == "all":
+            return "tagged"
+
+        untagged = body.get("untagged") or 0
+        tagged = list_of(body, "tagged", 4094) if mode == "some" else []
+
+        if not all(isinstance(vid, int) and not isinstance(vid, bool) and 0 <= vid <= 4094 for vid in [untagged, *tagged]) or 0 in tagged:
+            raise Refused(400, "a VLAN id is 1 to 4094")
+
+        if mode == "some" and tagged:
+            return Port("trunk", untagged, "", tuple(sorted(set(tagged)))).text
+
+        if mode not in ("all_one", "some", "one") or not untagged:
+            raise Refused(400, "choose at least one VLAN")
+
+        return f"{'trunk' if mode == 'all_one' else 'access'}={untagged}"
+
+    # The lines about routers
+
+    @staticmethod
+    def word(body, key):
+        """Return a part of the name of a line."""
+        text = word_of(body, key)
+
+        if not WORD_RE.match(text):
+            raise Refused(400, "a name has letters, digits and _ . - only")
+
+        return text
+
+    @staticmethod
+    def line(session, kind, key):
+        """Return a line of the files."""
+        line = next((line for line in session.desk.work.config.of_kind(kind) if line.key == key), None)
+
+        if not line:
+            raise Refused(404, "that is not there any more")
+
+        return line
+
+    def post_line(self, session, body):
+        """Add a line, or change one."""
+        work = session.desk.work
+        kind = self.kind(body.get("kind"))
+        name = self.device(session, body.get("name"))
+        old = self.line(session, kind, body["key"]) if body.get("key") else None
+        short = self.word(body, "short")
+        options = body.get("options")
+
+        if old and old.write() != body.get("was"):
+            raise Refused(409, f"{old.key} was changed by somebody else meanwhile: open it again")
+
+        if not isinstance(options, dict):
+            raise Refused(400, "no options")
+
+        # A tunnel keeps its name, and a line of a device its device
+        if kind == "ssid":
+            key = short
+        elif old:
+            key = old.key.rpartition("/")[0] + "/" + short
+        elif kind == "tunnel":
+            key = f"{self.word(body, 'tunnel')}/{short}"
+        else:
+            key = f"{name}/{short}" if kind in ("network", "radio") else f"{name}/{kind}/{short}"
+
+        values = {field.key: text_of(options, field.key) for field in KINDS[kind].fields}
+        line = Line(kind, key, {field: value for field, value in values.items() if value}, text_of(body, "text"))
+        check_line(line, key)
+
+        if not old and key in work.config.lines_of[KINDS[kind].file]:
+            raise ConfigError(f"{key} is there already")
+
+        if old and old.key != key and kind in ("ssid", "tunnel") and session.desk.running:
+            raise ConfigError(f"wait for this to end first: {session.desk.running.title}")
+
+        work.config.put(line, old.key if old else None)
+        answer = {"key": key, "password": kind == "ssid" and not password_there(work, line)}
+
+        if old and old.key != key and kind in ("ssid", "tunnel"):
+            answer["job"] = session.desk.start("rename", f"Rename {old.key}", rename_secret, kind, old.key, key).number
+
+        return answer
+
+    def post_describe(self, session, body):
+        """Set the description of a line."""
+        line = self.line(session, self.kind(body.get("kind")), body.get("key"))
+        session.desk.work.config.put(Line(line.kind, line.key, line.options, text_of(body, "text")))
+
+    def post_remove(self, session, body):
+        """Remove a line, from the devices too when that is wanted."""
+        work = session.desk.work
+        line = self.line(session, self.kind(body.get("kind")), body.get("key"))
+
+        # What netconfig made goes with its line, what was there before
+        # needs a word about it
+        if body.get("there") is True and "there" in work.on_devices(line).values():
+            work.config.put(Line(line.kind, line.key, dict(line.options, remove="yes"), line.text))
+        else:
+            work.config.drop(line)
+
+    def post_move(self, session, body):
+        """Let a rule of the firewall change places with its neighbour."""
+        config = session.desk.work.config
+        line = self.line(session, "rule", body.get("key"))
+        lines = config.of_kind("rule", line.device)
+        place = [one.key for one in lines].index(line.key) + (1 if body.get("down") is True else -1)
+
+        if 0 <= place < len(lines):
+            config.swap(line, lines[place])
+
+    def post_file(self, session, body):
+        """Write one of the files, all of it."""
+        config = session.desk.work.config
+        name, text = body.get("name"), body.get("text")
+
+        if name not in data.FILE_HEADS or not isinstance(text, str):
+            raise Refused(400, "no such file")
+
+        if self.sum(config.lines(name)) != body.get("was"):
+            raise Refused(409, "the file was changed by somebody else meanwhile: open it again")
+
+        config.store(name, text.rstrip().splitlines())
+        self.audit(session, f"wrote {name}")
+
+
+class Server(http.server.ThreadingHTTPServer):
+    """A thread for each request. None of them keeps the program going."""
+
+    daemon_threads = True
+
+
+def users_file():
+    """Return the path of the accounts."""
+    return os.path.join(config_dir(), "web-users")
+
+
+def ask_password(name):
+    """Ask for a new password twice."""
+    first = getpass.getpass(f"Password for {name}: ")
+
+    if len(first) < MIN_PASSWORD:
+        raise ConfigError(f"at least {MIN_PASSWORD} characters")
+
+    if getpass.getpass("Once more: ") != first:
+        raise ConfigError("not the same twice")
+
+    return first
+
+
+def command_line():
+    """Read the options."""
+    parser = argparse.ArgumentParser(prog="netconfig-web", description="netconfig as a web page, on this computer only.")
+    parser.add_argument("--add-user", metavar="NAME", help="an account for the page, or a new password for one")
+    parser.add_argument("--remove-user", metavar="NAME", help="remove an account")
+    parser.add_argument("--users", action="store_true", help="the accounts there are")
+    parser.add_argument("--listen", default="127.0.0.1", choices=("127.0.0.1", "::1"), help="the address, of this computer only")
+    parser.add_argument("--port", type=int, default=PORT, help=f"the port ({PORT})")
+    parser.add_argument("--verbose", action="store_true", help="a line for each request")
+    return parser.parse_args()
+
+
+def serve(options, users):
+    """Serve the page until the program is ended."""
+    app = App(users, options.port, options.verbose)
+    handler = type("Bound", (Handler,), {"app": app})
+
+    if ":" in options.listen:
+        Server.address_family = socket.AF_INET6
+
+    try:
+        server = Server((options.listen, options.port), handler)
+    except OSError as error:
+        raise ConfigError(f"port {options.port} cannot be used: {error.strerror}") from error
+
+    threading.Thread(target=app.tend, daemon=True).start()
+    shown = f"[{options.listen}]" if ":" in options.listen else options.listen
+    print(f"netconfig-web: http://{shown}:{options.port}/ (Ctrl-C ends it)", flush=True)
+
+    def ended(*_):
+        """End like with Ctrl-C."""
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, ended)
+    signal.signal(signal.SIGHUP, ended)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        # A change at a switch is not left half done if it can be helped
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        app.finish(60)
+
+
+def main():
+    """Do what the options say."""
+    options = command_line()
+    users = Users(users_file())
+
+    try:
+        for path in move_old_files():
+            print(f"netconfig-web: the files of switchctl are in {path} now", file=sys.stderr)
+
+        for name in (options.add_user, options.remove_user):
+            if name is not None and not USER_RE.match(name):
+                raise ConfigError("a name has lower case letters, digits and . _ - and starts with a letter")
+
+        if options.users:
+            print("\n".join(sorted(users.load())) or "no accounts yet: netconfig-web --add-user NAME")
+        elif options.add_user:
+            password = ask_password(options.add_user)
+
+            with locked("web-users"):
+                users.add(options.add_user, password)
+
+            print(f"{options.add_user} can log in now")
+        elif options.remove_user:
+            with locked("web-users"):
+                found = users.remove(options.remove_user)
+
+            if not found:
+                raise ConfigError(f"there is no account {options.remove_user}")
+
+            print(f"{options.remove_user} is removed")
+        elif not users.load():
+            raise ConfigError("no account yet: netconfig-web --add-user NAME makes one")
+        else:
+            serve(options, users)
+
+        return 0
+    except ConfigError as error:
+        print(f"netconfig-web: {error}", file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 130

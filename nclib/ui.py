@@ -9,12 +9,12 @@ from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import user_of
-from .known import ALONE, group_entries, location_entries, value_of
+from .known import ALONE, group_entries, jump_entries, location_entries, value_of
 from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
 from .pages import RouterPages
 from .plan import port_after
-from .routes import Route, split_address, write_routes
+from .routes import Route, write_routes
 from .view import text_width
 
 KEYS = """\
@@ -808,22 +808,7 @@ class Overview(BackupPages, RouterPages, Screen):
 
     def jump_hosts(self, name, now):
         """Let the jump hosts be chosen; return them, None for Esc."""
-        found = {"": "None, directly"}
-
-        # A device that is behind another one is passed after that one
-        for switch in self.work.config.switches.values():
-            if switch.kind == "openwrt" and switch.name != name:
-                host, port = split_address(switch.address)
-                hop = f"{user_of(switch)}@{f'[{host}]' if ':' in host else host}" + (f":{port}" if port else "")
-                via = switch.options.get("via")
-                hops = f"{via},{hop}" if via else hop
-                found.setdefault(hops, f"{switch.name:<14} {hops}")
-
-        # And those in use for other devices
-        for switch in self.work.config.switches.values():
-            for route in switch.routes:
-                found.setdefault(route.via, f"{'':<14} {route.via}")
-
+        found = jump_entries(self.work.config, name)
         values = list(found)
         place = self.choose(f"Reach {name} through", list(found.values()) + ["Another one, or several: type it"], values.index(now) if now in values else 0)
 

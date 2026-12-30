@@ -945,7 +945,7 @@ class Work:
         if backup.about.get("unsaved"):
             lines.append(f"[warn] Not saved on the switch then, so likely not in the backup: {', '.join(backup.about['unsaved'])}.")
 
-        return lines + ["The files of netconfig stay as they are: p shows afterwards what is different from them."]
+        return lines + ["The files of netconfig stay as they are. A look at the changes afterwards (p) shows what is different from them."]
 
     @staticmethod
     def same_device(backup, kind, state):

@@ -1,0 +1,65 @@
+#!/sbin/openrc-run
+# netconfig-web - the web page of netconfig as a service. It runs as the user
+# named in /etc/conf.d/netconfig-web, with that user's files in
+# ~/.config/netconfig, never as root.
+
+description="netconfig as a web page, on this computer only"
+
+: "${NETCONFIG_WEB_USER:=}"
+: "${NETCONFIG_WEB_DIR:=}"
+: "${NETCONFIG_WEB_PORT:=8481}"
+: "${NETCONFIG_WEB_OPTS:=}"
+: "${NETCONFIG_WEB_LOG:=/var/log/netconfig-web.log}"
+
+command="${NETCONFIG_WEB_DIR}/netconfig-web"
+command_args="--port ${NETCONFIG_WEB_PORT} ${NETCONFIG_WEB_OPTS}"
+command_user="${NETCONFIG_WEB_USER}"
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=5
+respawn_period=120
+output_log="${NETCONFIG_WEB_LOG}"
+error_log="${NETCONFIG_WEB_LOG}"
+
+# A deploy that is running gets a minute to end
+retry="TERM/70/KILL/5"
+
+depend() {
+    need localmount
+    use net logger
+    after bootmisc
+}
+
+# home_of USER - the home directory of USER, empty when there is no such user
+home_of() {
+    awk -F: -v u="$1" '$1 == u { print $6 }' /etc/passwd
+}
+
+start_pre() {
+    # Only what a start needs is checked here, so that a stop always works
+    if [ -z "$NETCONFIG_WEB_USER" ] || [ "$NETCONFIG_WEB_USER" = root ]; then
+        eerror "NETCONFIG_WEB_USER in /etc/conf.d/${RC_SVCNAME} names your own user, not root"
+        return 1
+    fi
+
+    _home=$(home_of "$NETCONFIG_WEB_USER")
+
+    if [ -z "$_home" ]; then
+        eerror "no user ${NETCONFIG_WEB_USER} (NETCONFIG_WEB_USER in /etc/conf.d/${RC_SVCNAME})"
+        return 1
+    fi
+
+    if [ ! -x "$command" ]; then
+        eerror "no ${command}: NETCONFIG_WEB_DIR in /etc/conf.d/${RC_SVCNAME} is the directory netconfig was cloned to"
+        return 1
+    fi
+
+    # Without an account nobody can log in
+    if [ ! -s "$_home/.config/netconfig/web-users" ]; then
+        eerror "no account for the page yet: as ${NETCONFIG_WEB_USER}, ${command} --add-user NAME"
+        return 1
+    fi
+
+    checkpath --file --owner "$NETCONFIG_WEB_USER" --mode 0640 "$NETCONFIG_WEB_LOG"
+    supervise_daemon_args="--env HOME=$_home --env USER=$NETCONFIG_WEB_USER --env LOGNAME=$NETCONFIG_WEB_USER"
+}

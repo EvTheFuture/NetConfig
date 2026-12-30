@@ -1,0 +1,1473 @@
+/* netconfig-web: the page, with the colours and parts of autoupgrade-web.
+   Nothing is loaded from elsewhere. */
+
+:root {
+    /* Night water: the page, panels on it, what is raised, the seams between */
+    --ink: #0b1720;
+    --hull: #101f2b;
+    --deck: #172c3b;
+    --seam: #24404f;
+    /* Text, and text that steps back */
+    --foam: #e3eef2;
+    --fog: #8ea7b4;
+    /* What can be pressed */
+    --ice: #79c8f2;
+    /* States: fine, wants a look, needs you */
+    --kelp: #57d6a6;
+    --sodium: #f3c14f;
+    --flare: #ff7468;
+    /* What goes out, next to the ice of what comes in */
+    --dusk: #c3a6f7;
+
+    --ui: Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif;
+    --mono: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    --step: 1.4rem;
+    --bar: 3.25rem;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html {
+    background: var(--ink);
+    color: var(--foam);
+    font: 100%/1.45 var(--ui);
+    -webkit-text-size-adjust: 100%;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    background:
+        radial-gradient(70rem 26rem at 18% -8rem, rgba(46, 104, 128, 0.32), transparent 70%),
+        var(--ink);
+    background-attachment: fixed;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+h1,
+h2,
+p,
+ul {
+    margin: 0;
+}
+
+:focus-visible {
+    outline: 2px solid var(--ice);
+    outline-offset: 2px;
+}
+
+/* --- small parts --------------------------------------------------------- */
+
+.mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    font: 600 1.05rem/1 var(--mono);
+    letter-spacing: -0.02em;
+    color: var(--foam);
+}
+
+.btn {
+    font: 600 0.9rem/1 var(--ui);
+    color: var(--foam);
+    background: var(--deck);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    padding: 0.6rem 0.85rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.btn:hover {
+    border-color: var(--ice);
+}
+
+.btn.quiet {
+    background: transparent;
+    border-color: transparent;
+    color: var(--fog);
+}
+
+.btn.quiet:hover {
+    color: var(--foam);
+    background: var(--deck);
+}
+
+.btn.primary {
+    background: var(--ice);
+    border-color: var(--ice);
+    color: #06202e;
+}
+
+.btn.primary:hover {
+    background: #a3dbf7;
+}
+
+.btn.danger {
+    border-color: rgba(255, 116, 104, 0.55);
+    color: var(--flare);
+}
+
+.btn.wide {
+    width: 100%;
+    padding: 0.8rem;
+}
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.count {
+    margin-left: 0.4rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 1rem;
+    background: var(--sodium);
+    color: #2b2105;
+    font-size: 0.75rem;
+}
+
+.field {
+    display: grid;
+    gap: 0.3rem;
+    font-size: 0.85rem;
+    color: var(--fog);
+}
+
+.field input,
+.search {
+    font: 1rem/1.2 var(--ui);
+    color: var(--foam);
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    width: 100%;
+}
+
+.field input:focus,
+.search:focus {
+    border-color: var(--ice);
+    outline: none;
+}
+
+.form-error {
+    color: var(--flare);
+    font-size: 0.9rem;
+}
+
+/* --- log in ---------------------------------------------------------------- */
+
+.login {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 1.5rem;
+}
+
+.login-card {
+    width: min(22rem, 100%);
+    display: grid;
+    gap: 1rem;
+    padding: 1.75rem;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.9rem;
+}
+
+.login-card .mark {
+    font-size: 1.35rem;
+}
+
+.login-lead {
+    color: var(--fog);
+}
+
+/* --- the bar at the top ---------------------------------------------------- */
+
+.bar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    min-height: var(--bar);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.4rem 1rem;
+    background: rgba(11, 23, 32, 0.88);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--seam);
+}
+
+.bar-id {
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
+    min-width: 0;
+}
+
+.way {
+    color: var(--fog);
+    font-size: 0.85rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bar-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+}
+
+/* --- which hosts ------------------------------------------------------------ */
+
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 1rem 1rem 0.75rem;
+}
+
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.chip {
+    font: 600 0.85rem/1 var(--ui);
+    color: var(--fog);
+    background: transparent;
+    border: 1px solid var(--seam);
+    border-radius: 2rem;
+    padding: 0.5rem 0.8rem;
+    cursor: pointer;
+}
+
+.chip b {
+    margin-left: 0.35rem;
+    color: var(--foam);
+    font-variant-numeric: tabular-nums;
+}
+
+.chip[aria-pressed="true"] {
+    background: var(--deck);
+    border-color: var(--ice);
+    color: var(--foam);
+}
+
+.chip.warn b {
+    color: var(--sodium);
+}
+
+.chip.bad b {
+    color: var(--flare);
+}
+
+.search {
+    width: min(16rem, 100%);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9rem;
+}
+
+.notice {
+    margin: 0 1rem 0.75rem;
+    padding: 0.7rem 0.9rem;
+    border: 1px solid rgba(255, 116, 104, 0.5);
+    border-radius: 0.5rem;
+    color: var(--flare);
+    background: rgba(255, 116, 104, 0.07);
+}
+
+.empty {
+    padding: 3rem 1rem;
+    text-align: center;
+    color: var(--fog);
+}
+
+/* --- the hosts ---------------------------------------------------------------- */
+
+.fleet {
+    margin: 0 1rem 6rem;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+}
+
+.row {
+    display: grid;
+    grid-template-columns: 2.4rem minmax(13rem, 1.7fr) 10.5rem 4.5rem 7rem 8.5rem 3.5rem 3.5rem 4rem 3.2rem minmax(9rem, 2fr);
+    align-items: stretch;
+    border-bottom: 1px solid rgba(36, 64, 79, 0.55);
+    font-size: 0.9rem;
+}
+
+.row:last-child {
+    border-bottom: 0;
+}
+
+.row > *,
+.cells > * {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding: 0.5rem 0.6rem;
+}
+
+.cells {
+    display: contents;
+}
+
+.row.head {
+    position: sticky;
+    top: var(--bar);
+    z-index: 2;
+    background: var(--hull);
+    color: var(--fog);
+    font-size: 0.8rem;
+    border-bottom: 1px solid var(--seam);
+    border-radius: 0.75rem 0.75rem 0 0;
+}
+
+.row.host {
+    cursor: pointer;
+}
+
+.row.host:hover,
+.row.group:hover {
+    background: rgba(23, 44, 59, 0.7);
+}
+
+.row.picked {
+    background: rgba(121, 200, 242, 0.09);
+    box-shadow: inset 3px 0 0 var(--ice);
+}
+
+.row.open {
+    background: var(--deck);
+}
+
+.pick {
+    justify-content: center;
+    padding-right: 0;
+}
+
+/* Pick all shown: the box in the head of the table; on a phone, where
+   the head is not shown, a button next to the search */
+.pick-shown {
+    display: none;
+}
+
+.pick input {
+    width: 1.05rem;
+    height: 1.05rem;
+    accent-color: var(--ice);
+    cursor: pointer;
+}
+
+/* The rail: a line down from every host that has hosts under it, and a
+   station on it for each of them. The shape of a station says its state. */
+.who {
+    position: relative;
+    gap: 0.45rem;
+    padding-left: calc(0.25rem + var(--d, 0) * var(--step));
+}
+
+/* Only drawn: a click on them is for what is below, the fold button */
+.rails {
+    pointer-events: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(2.35rem - 1px);
+    display: flex;
+}
+
+.rails i {
+    width: var(--step);
+    border-left: 2px solid var(--seam);
+}
+
+.rails i.gap {
+    border-left-color: transparent;
+}
+
+.d1 { --d: 1; }
+
+.d2 { --d: 2; }
+
+.node {
+    flex: none;
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 50%;
+    background: var(--kelp);
+}
+
+.sev-1 .node {
+    background: var(--hull);
+    box-shadow: inset 0 0 0 0.2rem var(--sodium);
+}
+
+.sev-2 .node {
+    border-radius: 0.12rem;
+    transform: rotate(45deg) scale(0.92);
+    background: var(--flare);
+}
+
+.asked-never .node {
+    background: transparent;
+    box-shadow: none;
+    border: 2px dashed var(--fog);
+}
+
+@keyframes turn {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.note.busy {
+    background: rgba(121, 200, 242, 0.14);
+    color: var(--ice);
+}
+
+.btn.is-busy {
+    color: var(--ice);
+}
+
+.name {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: inherit;
+    font: 500 0.9rem/1.2 var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.row.group .name {
+    font: 600 0.95rem/1.2 var(--ui);
+}
+
+.row.group .inside {
+    grid-column: 3 / -1;
+    gap: 0.9rem;
+    color: var(--fog);
+    font-size: 0.85rem;
+}
+
+.c {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+    gap: 0.4rem;
+}
+
+.c .dim {
+    color: var(--fog);
+}
+
+.t-1 {
+    color: var(--sodium);
+}
+
+.t-2 {
+    color: var(--flare);
+}
+
+.t-good {
+    color: var(--kelp);
+}
+
+.notes {
+    flex-wrap: wrap;
+    gap: 0.3rem;
+}
+
+.note {
+    padding: 0.15rem 0.5rem;
+    border-radius: 0.35rem;
+    font-size: 0.8rem;
+    background: rgba(142, 167, 180, 0.12);
+    color: var(--fog);
+}
+
+.note.s1 {
+    background: rgba(243, 193, 79, 0.13);
+    color: var(--sodium);
+}
+
+.note.s2 {
+    background: rgba(255, 116, 104, 0.13);
+    color: var(--flare);
+}
+
+/* --- what is picked ------------------------------------------------------------ */
+
+.tray {
+    position: fixed;
+    left: 50%;
+    bottom: max(1rem, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 6;
+    max-width: calc(100vw - 1.5rem);
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.5rem 0.6rem 0.5rem 1rem;
+    background: var(--deck);
+    border: 1px solid var(--ice);
+    border-radius: 0.8rem;
+    box-shadow: 0 0.8rem 2.5rem rgba(0, 0, 0, 0.55);
+}
+
+.tray-count {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.tray-actions {
+    display: flex;
+    gap: 0.4rem;
+    overflow-x: auto;
+}
+
+/* --- a host, or the runs, at the side --------------------------------------------- */
+
+.panel {
+    position: fixed;
+    top: var(--bar);
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    width: min(36rem, 100vw);
+    display: flex;
+    flex-direction: column;
+    background: var(--hull);
+    border-left: 1px solid var(--seam);
+    box-shadow: -1.5rem 0 3rem rgba(0, 0, 0, 0.4);
+}
+
+.panel-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 0.75rem 0.75rem 1.1rem;
+    border-bottom: 1px solid var(--seam);
+}
+
+.panel-head h2 {
+    flex: 1;
+    min-width: 0;
+    font: 600 1.05rem/1.25 var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.panel-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1rem 1.1rem 2rem;
+    display: grid;
+    align-content: start;
+    /* Each part as tall as what is in it: a log longer than the panel
+       is scrolled, not squeezed into what is left of it */
+    grid-auto-rows: max-content;
+    gap: 1.1rem;
+}
+
+.panel-notes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.panel-notes .note {
+    font-size: 0.9rem;
+    padding: 0.3rem 0.6rem;
+}
+
+.facts {
+    display: grid;
+    grid-template-columns: 8.5rem 1fr;
+    gap: 0.45rem 0.9rem;
+    margin: 0;
+}
+
+.facts dt {
+    color: var(--fog);
+}
+
+.facts dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.facts .mono {
+    font-family: var(--mono);
+    font-size: 0.9rem;
+}
+
+.panel-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.log {
+    margin: 0;
+    padding: 0.8rem;
+    min-height: 12rem;
+    background: #060f15;
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    font: 0.8rem/1.45 var(--mono);
+    color: #c9d8de;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.log .a-red { color: var(--flare); }
+
+.log .a-green { color: var(--kelp); }
+
+.log .a-yellow { color: var(--sodium); }
+
+.dim {
+    color: var(--fog);
+}
+
+.chip-act {
+    margin-left: 0.4rem;
+    padding: 0.4rem 0.9rem;
+    color: var(--sodium);
+    border-color: rgba(243, 193, 79, 0.45);
+    border-radius: 999px;
+}
+
+/* --- asking before it is done -------------------------------------------------------- */
+
+.confirm {
+    width: min(30rem, calc(100vw - 2rem));
+    padding: 0;
+    color: var(--foam);
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.9rem;
+    box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.6);
+}
+
+.confirm::backdrop {
+    background: rgba(4, 10, 14, 0.7);
+}
+
+.confirm form {
+    display: grid;
+    gap: 0.9rem;
+    padding: 1.4rem;
+}
+
+.confirm h2 {
+    font-size: 1.15rem;
+}
+
+/* The keyboard shortcuts: a key, what it does */
+.keys-help {
+    width: min(46rem, calc(100vw - 2rem));
+}
+
+.keys-help form {
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+}
+
+.keys-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.2rem 2rem;
+}
+
+.keys-list h3 {
+    margin-bottom: 0.4rem;
+    color: var(--fog);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.keys-list dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.35rem 0.8rem;
+    align-items: baseline;
+    font-size: 0.9rem;
+}
+
+.keys-list dt {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+
+kbd {
+    min-width: 1.5rem;
+    padding: 0.15rem 0.4rem;
+    font: 600 0.8rem/1.2 var(--mono);
+    color: var(--foam);
+    text-align: center;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-bottom-width: 2px;
+    border-radius: 0.35rem;
+}
+
+.confirm-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+.toasts {
+    position: fixed;
+    bottom: max(5rem, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9;
+    display: grid;
+    gap: 0.5rem;
+    width: min(26rem, calc(100vw - 2rem));
+}
+
+.toast {
+    padding: 0.7rem 0.9rem;
+    background: var(--deck);
+    border: 1px solid var(--seam);
+    border-left: 3px solid var(--ice);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.6rem 2rem rgba(0, 0, 0, 0.5);
+}
+
+.toast.bad {
+    border-left-color: var(--flare);
+}
+
+/* --- what this page has of its own ---------------------------------------- */
+
+h3 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+a {
+    color: var(--ice);
+}
+
+.row {
+    grid-template-columns: 2.4rem minmax(11rem, 1.3fr) minmax(8rem, 1fr) 8.5rem 5rem minmax(6rem, 0.8fr) 3.8rem 4rem 4.2rem minmax(0, 0.8fr) minmax(11rem, 2fr);
+}
+
+.row:focus-visible {
+    outline-offset: -2px;
+}
+
+.row.group .inside {
+    grid-column: 3 / -1;
+}
+
+.row.member {
+    --d: 1;
+}
+
+.rails {
+    left: calc(0.95rem - 1px);
+}
+
+.mono {
+    font-family: var(--mono);
+    font-size: 0.85rem;
+}
+
+.num {
+    justify-content: flex-end;
+}
+
+.head .num {
+    text-align: right;
+}
+
+.section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 1rem 0.6rem;
+}
+
+.section-head h2 {
+    flex: 1;
+    font-size: 1.05rem;
+}
+
+.fleet.near {
+    margin-bottom: 1.6rem;
+}
+
+.fleet.groups .row {
+    grid-template-columns: 0.6rem minmax(9rem, 1fr) 6rem minmax(12rem, 3fr);
+}
+
+/* A job that goes on: a ring that turns, in the bar */
+.turning::before {
+    content: "";
+    display: inline-block;
+    width: 0.7rem;
+    height: 0.7rem;
+    margin-right: 0.45rem;
+    vertical-align: -0.05rem;
+    border: 2px solid var(--seam);
+    border-top-color: var(--ice);
+    border-radius: 50%;
+    animation: turn 0.8s linear infinite;
+}
+
+/* --- one device, or a stack shown as one ----------------------------------- */
+
+.place {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 0.9rem;
+    padding: 1rem 1rem 0.75rem;
+}
+
+.place h2 {
+    font: 600 1.25rem/1.2 var(--mono);
+}
+
+.place .place-sub {
+    flex: 1;
+    color: var(--fog);
+    font-size: 0.9rem;
+}
+
+.place-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+/* The front of the switches, a socket for each port */
+.fronts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin: 0 1rem 1rem;
+}
+
+.front {
+    display: grid;
+    gap: 0.6rem;
+    padding: 0.75rem 0.9rem 0.85rem;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+}
+
+.front-head {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-size: 0.85rem;
+    color: var(--fog);
+}
+
+.front-head .name {
+    color: var(--foam);
+    cursor: pointer;
+}
+
+.front-head .name:hover {
+    color: var(--ice);
+}
+
+.sockets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.socket {
+    min-width: 2.5rem;
+    padding: 0.4rem 0.45rem 0.35rem;
+    display: grid;
+    justify-items: center;
+    gap: 0.3rem;
+    font: 600 0.8rem/1 var(--mono);
+    color: var(--fog);
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.4rem;
+    cursor: pointer;
+}
+
+.socket::before {
+    content: "";
+    width: 1.1rem;
+    height: 0.3rem;
+    border-radius: 0.15rem;
+    background: var(--seam);
+}
+
+.socket.up {
+    color: var(--foam);
+}
+
+.socket.up::before {
+    background: var(--kelp);
+}
+
+/* The state is told by its frame as well, not only by its colour */
+.socket.waits {
+    border: 1px dashed var(--sodium);
+}
+
+.socket.wrong {
+    border: 2px solid var(--flare);
+}
+
+.socket:hover {
+    border-color: var(--ice);
+}
+
+.socket[aria-pressed="true"] {
+    background: rgba(121, 200, 242, 0.18);
+    box-shadow: 0 0 0 2px var(--ice);
+}
+
+.tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0 1rem 0.75rem;
+}
+
+.fleet.ports .row {
+    grid-template-columns: 2.4rem 5rem 7rem 6rem 10rem 4rem minmax(9rem, 1.2fr) minmax(12rem, 2fr);
+}
+
+.fleet.lines .row {
+    grid-template-columns: 1rem minmax(9rem, 1fr) 6rem minmax(14rem, 3fr) minmax(8rem, 1.2fr) 11rem;
+}
+
+.fleet.backups .row {
+    grid-template-columns: 0.6rem minmax(11rem, 1.2fr) 4rem minmax(6rem, 1fr) minmax(7rem, 1fr) 6rem 5rem 6rem 18rem;
+}
+
+.fleet.lines .c {
+    white-space: normal;
+}
+
+.fleet .row .wrap {
+    flex-wrap: wrap;
+    white-space: normal;
+}
+
+.after {
+    color: var(--sodium);
+}
+
+.row-tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.25rem;
+}
+
+.row-tools .btn {
+    padding: 0.35rem 0.5rem;
+    font-size: 0.8rem;
+}
+
+.matrix-box {
+    margin: 0 1rem 6rem;
+    overflow-x: auto;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+}
+
+.matrix {
+    border-collapse: collapse;
+    font: 0.85rem/1.2 var(--mono);
+}
+
+.matrix th,
+.matrix td {
+    padding: 0.4rem 0.55rem;
+    text-align: center;
+    border-bottom: 1px solid rgba(36, 64, 79, 0.55);
+}
+
+.matrix th {
+    color: var(--fog);
+    font-weight: 600;
+}
+
+.matrix .left {
+    position: sticky;
+    left: 0;
+    text-align: left;
+    white-space: nowrap;
+    background: var(--hull);
+}
+
+.matrix .first {
+    border-left: 2px solid var(--seam);
+}
+
+.matrix .m-t {
+    color: var(--ice);
+    background: rgba(121, 200, 242, 0.1);
+}
+
+.matrix .m-u {
+    color: var(--kelp);
+    background: rgba(87, 214, 166, 0.14);
+}
+
+.legend {
+    margin: 0 1rem 0.6rem;
+    color: var(--fog);
+    font-size: 0.85rem;
+}
+
+/* --- boxes with something to fill in --------------------------------------- */
+
+.confirm.wide {
+    width: min(48rem, calc(100vw - 2rem));
+}
+
+.confirm .log {
+    min-height: 5rem;
+    max-height: 55vh;
+    overflow: auto;
+}
+
+.log .good { color: var(--kelp); }
+.log .warn { color: var(--sodium); }
+.log .bad { color: var(--flare); }
+
+.field select,
+.field textarea {
+    font: 1rem/1.2 var(--ui);
+    color: var(--foam);
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    padding: 0.6rem 0.75rem;
+    width: 100%;
+}
+
+.field textarea {
+    min-height: 22rem;
+    font: 0.85rem/1.5 var(--mono);
+    white-space: pre;
+    resize: vertical;
+}
+
+.field select:focus,
+.field textarea:focus {
+    border-color: var(--ice);
+    outline: none;
+}
+
+.field .hint {
+    font-size: 0.8rem;
+}
+
+.pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.9rem;
+    align-items: start;
+}
+
+.combo {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.35rem;
+}
+
+.combo .btn {
+    padding: 0.5rem 0.75rem;
+}
+
+.combo-list {
+    grid-column: 1 / -1;
+    display: grid;
+    max-height: 13rem;
+    overflow-y: auto;
+    padding: 0.25rem;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.combo-list button,
+.choice {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.4rem 0.55rem;
+    font: 0.9rem/1.3 var(--ui);
+    color: var(--foam);
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 0.35rem;
+    cursor: pointer;
+}
+
+.combo-list button:hover,
+.choice:hover {
+    background: var(--deck);
+}
+
+.combo-list button[aria-pressed="true"] {
+    background: rgba(121, 200, 242, 0.14);
+    color: var(--ice);
+}
+
+.choices {
+    display: grid;
+}
+
+.choice input {
+    accent-color: var(--ice);
+}
+
+.vlan-list {
+    max-height: 40vh;
+    overflow-y: auto;
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.vlan-line {
+    display: grid;
+    grid-template-columns: 3.2rem minmax(5rem, 1fr) minmax(0, 2fr) auto auto;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.9rem;
+    border-bottom: 1px solid rgba(36, 64, 79, 0.55);
+}
+
+.vlan-line label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--fog);
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.vlan-line input {
+    accent-color: var(--ice);
+}
+
+.vlan-line .text {
+    color: var(--fog);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.check {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    font-size: 0.9rem;
+    cursor: pointer;
+}
+
+.check input {
+    accent-color: var(--ice);
+}
+
+.job {
+    display: grid;
+    grid-template-columns: 0.8rem 1fr auto;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.7rem 0.8rem;
+    font: inherit;
+    text-align: left;
+    color: var(--foam);
+    background: var(--ink);
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+    cursor: pointer;
+}
+
+.job:hover {
+    border-color: var(--ice);
+}
+
+.job.sev-2 .last {
+    color: var(--flare);
+}
+
+.job .last {
+    display: block;
+    color: var(--fog);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.job.runs .node {
+    background: transparent;
+    border: 2px solid var(--seam);
+    border-top-color: var(--ice);
+    border-radius: 50%;
+    animation: turn 0.8s linear infinite;
+}
+
+.vlan-row {
+    display: grid;
+    grid-template-columns: 3.2rem 7rem 1fr;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.45rem 0.6rem;
+    font: 0.9rem/1.3 var(--ui);
+    color: var(--foam);
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--seam);
+    cursor: pointer;
+}
+
+.vlan-row:hover {
+    background: var(--deck);
+}
+
+.way-box {
+    display: grid;
+    gap: 0.6rem;
+    padding: 0.8rem;
+    border: 1px solid var(--seam);
+    border-radius: 0.5rem;
+}
+
+.tray {
+    flex-wrap: wrap;
+}
+
+/* --- a phone: every row a card ---------------------------------------------- */
+
+@media (max-width: 62rem) {
+    .bar {
+        padding: 0.4rem 0.6rem;
+        row-gap: 0;
+    }
+
+    .way,
+    .rails,
+    .row.head,
+    .keys-button {
+        display: none;
+    }
+
+    :root {
+        --step: 0.8rem;
+    }
+
+    .bar-tools .btn {
+        padding: 0.6rem 0.5rem;
+    }
+
+    .filters {
+        padding: 0.75rem 0.6rem 0.6rem;
+    }
+
+    .search {
+        width: 100%;
+    }
+
+    .fleet {
+        margin: 0 0.6rem 6rem;
+    }
+
+    .pick-shown {
+        display: inline-flex;
+    }
+
+    .keys-list {
+        grid-template-columns: 1fr;
+    }
+
+    .row {
+        padding: 0.3rem 0;
+    }
+
+    .row > *,
+    .cells > * {
+        padding: 0.2rem 0.6rem;
+    }
+
+    .who {
+        grid-column: 2;
+        min-height: 1.9rem;
+        padding-left: calc(0.25rem + var(--d, 0) * var(--step));
+    }
+
+    .pick {
+        grid-row: 1 / span 3;
+        align-items: flex-start;
+        padding-top: 0.5rem;
+    }
+
+    .cells {
+        grid-column: 2;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.1rem 1rem;
+        padding: 0 0.6rem 0 calc(0.85rem + var(--d, 0) * var(--step));
+        color: var(--fog);
+        font-size: 0.85rem;
+    }
+
+    .cells > * {
+        padding: 0;
+    }
+
+    .cells > .c::before {
+        content: attr(data-label);
+        color: var(--fog);
+        opacity: 0.75;
+    }
+
+    .notes,
+    .row.group .inside {
+        grid-column: 2;
+        padding-left: calc(0.85rem + var(--d, 0) * var(--step));
+    }
+
+    .panel {
+        width: 100vw;
+        border-left: 0;
+    }
+
+    .facts {
+        grid-template-columns: 7rem 1fr;
+    }
+}
+
+@media (max-width: 62rem) {
+    .row,
+    .fleet.groups .row,
+    .fleet.ports .row,
+    .fleet.lines .row,
+    .fleet.backups .row {
+        grid-template-columns: 2.4rem 1fr;
+    }
+
+    .fleet.groups .row > *,
+    .fleet.lines .row > *,
+    .fleet.backups .row > * {
+        grid-column: 2;
+    }
+
+    .fleet.lines .row > .mark-cell,
+    .fleet.backups .row > .mark-cell,
+    .fleet.groups .row > .mark-cell {
+        grid-column: 1;
+        justify-content: center;
+    }
+
+    .num {
+        justify-content: flex-start;
+    }
+
+    .cells > .c.empty-cell {
+        display: none;
+    }
+
+    .row-tools {
+        justify-content: flex-start;
+    }
+
+    .place,
+    .tabs {
+        padding-left: 0.6rem;
+        padding-right: 0.6rem;
+    }
+
+    .fronts,
+    .tabs,
+    .matrix-box,
+    .section-head,
+    .legend {
+        margin-left: 0.6rem;
+        margin-right: 0.6rem;
+    }
+
+    .tabs {
+        padding: 0;
+    }
+
+    .pair {
+        grid-template-columns: 1fr;
+    }
+
+    .vlan-line {
+        grid-template-columns: 2.6rem 1fr auto auto;
+    }
+
+    .vlan-line .text {
+        display: none;
+    }
+
+    .bar,
+    .bar-tools {
+        flex-wrap: wrap;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .turning::before,
+    .job.runs .node {
+        animation: none;
+    }
+}
+
+/* A long form scrolls inside its box, with its buttons in sight */
+.confirm .panel-body {
+    max-height: 62vh;
+    padding: 0.1rem 0.4rem 0.1rem 0;
+}
+
+.mark {
+    text-decoration: none;
+}
+
+.panel-notes:empty {
+    display: none;
+}
