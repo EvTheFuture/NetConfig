@@ -683,6 +683,9 @@ turned off. To bring it to 10.0.20.5 in VLAN 20:
    VLAN 20. netconfig waits up to 10 minutes, checks that it is the same switch,
    and only then saves. switches.conf has the new address.
 
+While it goes on every step is shown with its time. Esc stops the looking for
+the switch at its new place, nothing else.
+
 The switch has no single setting for both, so it gets the address first and the
 VLAN last, and is asked in between. When contact is lost there, it is told where
 the switch is; `m` again does the rest.

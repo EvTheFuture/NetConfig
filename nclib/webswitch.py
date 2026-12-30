@@ -235,10 +235,17 @@ class WebSwitch:
     def at_once(self, requests, wait=TIMEOUT_S):
         """Send requests, (path, body), so that they arrive together.
 
+        WAIT is for all the answers together. Returns them, None for a lost
+        one.
+        """
+        return patiently(lambda: self.send_together(requests, wait), 2 * TIMEOUT_S + wait, self.tick)
+
+    def send_together(self, requests, wait):
+        """Send requests, (path, body), so that they arrive together.
+
         Each one has its own connection and all but its last byte is sent
         first. So the switch has all of them before the first one counts,
-        also when that one cuts it off. Returns the answers, None for a lost
-        one.
+        also when that one cuts it off.
         """
         host, port = split_address(self.switch.address, self.PORT(self.switch))
         place = (host, port)
@@ -254,7 +261,7 @@ class WebSwitch:
 
         try:
             for path, body in requests:
-                one = socket.create_connection(place, wait)
+                one = socket.create_connection(place, TIMEOUT_S)
                 sockets.append(one)
                 one.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
@@ -275,8 +282,11 @@ class WebSwitch:
             for one, byte in zip(sockets, last):
                 one.sendall(byte)
 
+            end = time.monotonic() + wait
+
             for one in sockets:
                 try:
+                    one.settimeout(max(0.1, end - time.monotonic()))
                     reply = http.client.HTTPResponse(one)
                     reply.begin()
                     answers.append(reply.read())

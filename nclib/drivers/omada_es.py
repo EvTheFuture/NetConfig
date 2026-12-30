@@ -34,7 +34,7 @@ MARKS = {UNTAGGED: "0", TAGGED: "1", None: "2"}
 LOGIN_TRIES = 5
 
 # Seconds for an answer after which the switch may be somewhere else
-LAST_S = 10
+LAST_S = 4
 
 # Where the address and the management VLAN are set
 ADDRESS = "/system_summary/ip_settings_status"

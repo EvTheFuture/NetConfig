@@ -12,8 +12,10 @@ import time
 
 from .config import number_list
 from .drivers import driver_of, port_of
-from .model import TAGGED, UNTAGGED, ConfigError, LoginError, LoginUnclear, SwitchError
+from .model import TAGGED, UNTAGGED, ConfigError, LoginError, LoginUnclear, Stopped, SwitchError
+from .patience import TICK_S, patiently
 from .routes import join_address, split_address, write_routes
+from .view import BAD, GOOD, PLAIN, WARN
 
 ROUTE_TABLE = "/proc/net/route"
 
@@ -192,6 +194,26 @@ def wrong_way(work, old_host, target):
     return lines + [f"  doas ip addr add {spare}/32 dev {now[0]}", f"  doas ip route add {target.host}/32 dev {now[0]} src {spare}", f"({network} is on {then[0]}, there the switch is only after the move)"]
 
 
+def step_lines(steps, now, seconds, failed=False):
+    """Return the steps of a move as (text, colour) lines.
+
+    NOW is the number of the one that is being done, SECONDS has how long each
+    one took until now.
+    """
+    width = max(len(step) for step in steps)
+    lines = []
+
+    for number, step in enumerate(steps):
+        mark, colour = ("[ ok ]", GOOD) if number < now else ("[    ]", PLAIN)
+
+        if number == now:
+            mark, colour = ("[FAIL]", BAD) if failed else ("[ .. ]", WARN)
+
+        lines.append((f"{mark} {step:<{width}}  " + (f"{int(seconds[number]):>3} s" if number < len(seconds) else "     "), colour))
+
+    return lines
+
+
 class Move:
     """The way of one switch to its new place."""
 
@@ -209,6 +231,21 @@ class Move:
 
         # Both changes at once, because nothing could be done in between
         self.together = False
+
+        # What is done one after the other, which one now, how long each took,
+        # and when this one began
+        self.steps = []
+        self.now = -1
+        self.seconds = []
+        self.began = 0
+
+        # Called while it goes on; when it returns True and nobody but us is
+        # waiting, the looking ends
+        self.watch = None
+        self.looking = False
+
+        # How the switch was when it was found
+        self.after = None
 
         # Of the session before a change, and why the last login failed
         self.token = ""
@@ -298,8 +335,69 @@ class Move:
         routes = self.switch.routes
         return next((route for route in routes if route.name == self.work.taken.get(self.name)), routes[0])
 
-    def run(self, say, save):
-        """Do it. What was shown is checked again before."""
+    def plan_steps(self, now, save):
+        """Return what will be done, as texts."""
+        target = self.target
+        there = f"find it at {target.host} in VLAN {target.vid}"
+        steps = ["ask the switch how it is now", "make a backup"]
+
+        if self.together:
+            steps += ["send the address and the VLAN together", there]
+        else:
+            if now.address != target.address or now.gateway != target.gateway:
+                steps += ["give it the new address", f"find it at {target.host} in VLAN {now.vid}"]
+
+            if now.vid != target.vid:
+                steps += ["set the management VLAN", there]
+
+        return steps + ["check that it took all of it"] + (["save on the switch"] if save else []) + ["log out"]
+
+    def step(self):
+        """Go on to the next step."""
+        self.tick()
+        self.now += 1
+        self.seconds.append(0)
+        self.began = time.monotonic()
+        self.tick()
+
+    def tick(self, *_):
+        """Tell how far it is. May end the looking for the switch."""
+        if self.seconds:
+            self.seconds[-1] = time.monotonic() - self.began
+
+        if self.watch and self.watch(self) and self.looking:
+            raise Stopped()
+
+    def pause(self, seconds):
+        """Wait a little."""
+        end = time.monotonic() + seconds
+
+        while time.monotonic() < end:
+            time.sleep(min(TICK_S, seconds))
+            self.tick()
+
+    def run(self, say, save, watch=None):
+        """Do it. What was shown is checked again before.
+
+        WATCH gets this Move about ten times a second, to show the progress.
+        """
+        work = self.work
+        self.watch = watch
+        self.steps = self.plan_steps(place_now(work.states[self.name]) or self.target, save) if self.name in work.states else ["ask the switch how it is now"]
+        self.step()
+        usual = work.reading, work.patience
+
+        # Every request of the drivers calls it then
+        if watch:
+            work.reading, work.patience = True, self.tick
+
+        try:
+            self.do_it(say, save)
+        finally:
+            work.reading, work.patience = usual
+
+    def do_it(self, say, save):
+        """Do the steps."""
         work = self.work
         name = self.name
         driver = None
@@ -315,6 +413,8 @@ class Move:
                 raise SwitchError(" ".join(line.strip() for line in errors))
 
             now = place_now(state)
+            self.steps = self.plan_steps(now, save)
+            self.step()
             work.backup(name, driver, state, say, "before a move")
 
             if self.together:
@@ -325,7 +425,8 @@ class Move:
             if now.vid != self.target.vid and not self.together:
                 driver = self.new_vlan(driver, state, say)
 
-            state = driver.read()
+            self.step()
+            state = self.after or driver.read()
             there = place_now(state)
             work.keep(name, state)
 
@@ -333,9 +434,11 @@ class Move:
                 raise SwitchError(f"the switch did not take all of it: it has {there.address if there else 'no address'} in VLAN {state.management_vlan} now")
 
             if save:
+                self.step()
                 driver.save()
                 work.keep_saved(name, state)
 
+            self.step()
             say(f"{name}: is at {self.target.host} in VLAN {self.target.vid}, checked" + (" and saved" if save else ", NOT saved on the switch (s saves)"))
         except SwitchError as error:
             work.failed[name] = str(error)
@@ -349,6 +452,7 @@ class Move:
         target = self.target
         before = self.switch
         old = split_address(self.route().address, port_of(self.switch))
+        self.step()
         say(f"{self.name}: address {target.address} and management VLAN {target.vid}, both at once")
         driver.set_place(target.host, str(target.address.netmask), target.gateway or "0.0.0.0", target.vid)
         self.write_address(state)
@@ -371,6 +475,7 @@ class Move:
         before = self.switch
         host, port = split_address(self.route().address, port_of(self.switch))
         direct = not driver.through
+        self.step()
         say(f"{self.name}: address {target.address}")
         driver.set_address(target.host, str(target.address.netmask), target.gateway or "0.0.0.0")
         self.write_address(state)
@@ -388,6 +493,7 @@ class Move:
     def new_vlan(self, driver, state, say):
         """Give it the management VLAN, and wait until it is reached in it."""
         target = self.target
+        self.step()
         say(f"{self.name}: management VLAN {target.vid}")
         driver.set_management(target.vid)
         words = f"MOVE THE CABLE of this computer to {plug_text(state, target.vid)} (VLAN {target.vid})"
@@ -413,36 +519,55 @@ class Move:
         # The old session cannot be ended any more
         self.token, driver.token = driver.token, ""
         end = time.monotonic() + seconds
+        self.step()
+        self.looking = True
+
+        try:
+            return self.look_until(end, driver.held, state, tell, old)
+        except Stopped:
+            self.why = " (you stopped looking for it)"
+            return None
+        finally:
+            self.looking = False
+
+    def look_until(self, end, held, state, tell, old):
+        """Look for it until END, a time."""
         told = None
 
         while True:
             # It takes a moment until the old place is gone
-            time.sleep(self.look_s)
+            self.pause(self.look_s)
             found = self.look()
 
             if found:
-                found.held = driver.held
+                found.held = held
                 return self.same(found, state)
 
             left = int(end - time.monotonic())
 
-            if left <= 0 or (old and answers(*old)):
+            if left <= 0 or (old and self.answers(*old)):
                 return None
 
             if told is None or told - left >= 30:
                 tell(left)
                 told = left
 
+    def answers(self, host, port):
+        """Tell whether anything answers there, and tick meanwhile."""
+        return patiently(lambda: answers(host, port), LOOK_S + 1, self.tick)
+
     def look(self):
         """Log in at the new place; return the driver, None for no answer."""
         route = self.route()
 
         # Without a jump host this is much faster than a login that fails
-        if not route.via and not answers(*split_address(route.address, port_of(self.switch))):
+        if not route.via and not self.answers(*split_address(route.address, port_of(self.switch))):
             return None
 
         try:
             return self.work.enter(self.name)
+        except Stopped:
+            raise
         except (LoginError, LoginUnclear) as error:
             raise SwitchError(f"something answers at {self.target.host}, but the login failed: {error}") from error
         except SwitchError as error:
@@ -461,6 +586,8 @@ class Move:
             driver.token = self.token
             driver.read()
             return driver
+        except Stopped:
+            raise
         except SwitchError:
             if driver:
                 self.work.close(driver.through)
@@ -469,7 +596,8 @@ class Move:
 
     def same(self, driver, state):
         """Return the driver when it is the same switch."""
-        there = driver.read().info.get("MAC address")
+        self.after = driver.read()
+        there = self.after.info.get("MAC address")
 
         if there != state.info.get("MAC address"):
             self.work.close(driver.through)

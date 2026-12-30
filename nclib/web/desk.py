@@ -21,7 +21,7 @@ from ..detect import ODD_CERTIFICATE, detect
 from ..drivers import label_of
 from ..lines import ROUTERS
 from ..model import Cancelled, ConfigError, SwitchError
-from ..move import Move, stopped
+from ..move import Move, step_lines, stopped
 from ..pages import client_lines, import_lines
 from ..work import Work
 
@@ -355,8 +355,26 @@ def show_move(work, job, name, target):
 
 def move_switch(work, job, name, target, save):
     """Move a switch, as it was shown."""
-    Move(work, name, target).run(job.say, save)
-    job.say("Done", view.GOOD)
+    move = Move(work, name, target)
+    said = []
+
+    def watch(move, failed=False):
+        lines = [*step_lines(move.steps, move.now, move.seconds, failed), *([("", view.PLAIN)] if said else []), *said]
+
+        with job.desk.changed:
+            if job.lines != lines:
+                job.lines = lines
+                job.desk.bump()
+
+    try:
+        move.run(lambda text: said.append((text, view.PLAIN)), save, watch)
+    except SwitchError:
+        watch(move, True)
+        raise
+
+    move.now = len(move.steps)
+    said.append(("Done", view.GOOD))
+    watch(move)
 
 
 def save_all(work, job, names):

@@ -157,6 +157,33 @@ class MoveTest(Quick, unittest.TestCase):
         self.assertEqual((self.new.management, self.new.saved), (20, 1))
         self.assertEqual(Config().switches["sw2"].address, f"127.0.0.7:{self.port}")
 
+    def test_the_progress(self):
+        self.through_another()
+        seen = []
+
+        def watch(one):
+            seen.append((one.now, one.looking, one.work.reading))
+
+        self.work.refresh("sw2")
+        mover = Move(self.work, "sw2", read_target("127.0.0.7/8", "", 20))
+        mover.run(self.said.append, True, watch)
+        self.assertEqual(mover.now, len(mover.steps) - 1)
+        self.assertEqual(len(mover.seconds), len(mover.steps))
+        self.assertEqual(sorted({now for now, _, _ in seen}), list(range(-1, len(mover.steps))))
+        self.assertEqual({mover.steps[now] for now, looking, _ in seen if looking}, {"find it at 127.0.0.7 in VLAN 20"})
+        self.assertFalse(self.work.reading)
+        self.assertEqual(move.step_lines(["one", "two", "three"], 1, [3.7, 2])[0][0], "[ ok ] one      3 s")
+
+    def test_stop_looking(self):
+        self.through_another()
+        self.new.seen = {("127.0.0.1", 1)}
+
+        # Only the looking can be stopped, so a true answer before is ignored
+        with self.assertRaisesRegex(SwitchError, "you stopped looking.*power off and on"):
+            Move(self.work, "sw2", read_target("127.0.0.7/8", "", 20)).run(self.said.append, True, lambda _: True)
+
+        self.assertEqual(len(self.new.writes), 2)
+
     def test_not_taken_at_once(self):
         self.through_another()
         self.new.ignore_places = True

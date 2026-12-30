@@ -17,7 +17,7 @@ from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, Stopped, SwitchError
-from .move import Move, place_now, read_target, stopped
+from .move import Move, place_now, read_target, step_lines, stopped
 from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, write_routes
@@ -597,6 +597,9 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         self.marks = set()
         self.chosen = 0
 
+        # What the box of a move shows
+        self.moving = None
+
     def targets(self, row):
         """Return the switches a command is for."""
         if self.marks:
@@ -736,13 +739,43 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         said = []
 
         try:
-            move.run(lambda text: (said.append((text, view.PLAIN)), self.say(text)), answer == "s")
+            move.run(lambda text: said.append((text, view.PLAIN)), answer == "s", lambda one: self.watch_move(one, said))
         except (ConfigError, SwitchError) as error:
             # A line that is too long for the box would be cut
             said += [(line, view.BAD) for line in textwrap.wrap(f"[FAIL] {name}: {error}", max(20, self.window.getmaxyx()[1] - 10))]
+            said[:0] = [*step_lines(move.steps, move.now, move.seconds, True), ("", view.PLAIN)]
+        else:
+            said[:0] = [*step_lines(move.steps, len(move.steps), move.seconds), ("", view.PLAIN)]
 
         self.note = ""
+
+        # What was pressed meanwhile is not for this box
+        curses.flushinp()
         self.show("Done" if said[-1][1] != view.BAD else "Stopped", said)
+
+    def watch_move(self, move, said):
+        """Show how far a move is; return True when Esc was pressed."""
+        lines = step_lines(move.steps, move.now, move.seconds)
+        last = next((text for text, _ in reversed(said) if "waiting" in text or "now:" in text), "") if move.looking else ""
+        lines += [("", view.PLAIN), (last, view.WARN)] if last else []
+        shown = (move.looking, lines)
+
+        if shown != self.moving:
+            self.moving = shown
+            self.box(f"Moving {move.name}", "Esc stops looking for it" if move.looking else "Working, please wait", lines)
+            self.window.refresh()
+
+        self.window.timeout(0)
+
+        try:
+            while True:
+                if self.window.get_wch() == "\x1b":
+                    return True
+        except curses.error:
+            # No key was pressed
+            return False
+        finally:
+            self.window.timeout(-1)
 
     def save(self, names):
         """Save the settings on switches, on a yes."""
