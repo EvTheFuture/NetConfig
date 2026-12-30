@@ -683,9 +683,19 @@ turned off. To bring it to 10.0.20.5 in VLAN 20:
    VLAN 20. netconfig waits up to 10 minutes, checks that it is the same switch,
    and only then saves. switches.conf has the new address.
 
-The switch takes no more than one of the two at a time, so it gets the address
-first and the VLAN last. When contact is lost in between, it is told where the
-switch is; `m` again does the rest. Without a full screen:
+The switch has no single setting for both, so it gets the address first and the
+VLAN last, and is asked in between. When contact is lost there, it is told where
+the switch is; `m` again does the rest.
+
+A computer that reaches the switch through another one, like a virtual machine
+through its host, or that gets to the new network over a VPN only, cannot do
+anything in between. Then both changes are sent at once, on two connections:
+the switch has the whole of both before the first one counts. No cable and no
+address of the computer has to change. When the switch is not found at its new
+place nothing is saved, and switching its power off and on is the way back. It
+may keep the new address then, in the old VLAN; that is not known yet.
+
+Without a full screen:
 
 ```sh
 netconfig sw3 --move 10.0.20.5/24 --vlan 20 --gateway 10.0.20.1 --save

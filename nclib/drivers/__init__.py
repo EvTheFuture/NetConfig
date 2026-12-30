@@ -20,6 +20,10 @@ check_name(name), and these methods, which raise SwitchError when it fails:
                        lost, the switch is looked for after it. Without these
                        two it cannot be moved from here
 
+    set_place(address, mask, gateway, vid)
+                       both together, for when the switch is not reached in
+                       between; needed with the two above
+
     probe(wait)        look if it answers at all, within WAIT seconds to connect;
                        only asked of a switch with more than one route
 

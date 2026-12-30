@@ -36,6 +36,10 @@ LOGIN_TRIES = 5
 # Seconds for an answer after which the switch may be somewhere else
 LAST_S = 10
 
+# Where the address and the management VLAN are set
+ADDRESS = "/system_summary/ip_settings_status"
+MANAGEMENT = "/qvlan/management_vlan_status"
+
 LOGIN_ERRORS = {
     7401: "the user name or the password is wrong",
     7402: "the user is not allowed to log in",
@@ -275,7 +279,7 @@ class OmadaEs(WebSwitch):
                 speed = port["port_speed_actual"]
                 links[int(port["port_id"])] = "" if speed == "Link Down" else speed
 
-            management = int(self.call("/qvlan/management_vlan_status")["management_vlan_id"]) if enabled else 1
+            management = int(self.call(MANAGEMENT)["management_vlan_id"]) if enabled else 1
             vlans = self.read_vlans() if enabled else {}
 
             # What a port does at the moment, like its speed, is no setting
@@ -385,14 +389,31 @@ class OmadaEs(WebSwitch):
 
     def set_address(self, address, mask, gateway):
         """Give the switch a fixed address. It answers there from then on."""
-        path = "/system_summary/ip_settings_status"
-        now = self.call(path)
-        body = {"dhcp_settings": "0", "auto_dns": "0", "ip_address": address, "subnet_mask": mask, "default_gateway": gateway, "dns_server": now.get("dns_server") or "0.0.0.0"}
-        self.last_call(path, body)
+        self.last_call(ADDRESS, self.address_body(address, mask, gateway))
+
+    def address_body(self, address, mask, gateway):
+        """Return what sets the address."""
+        now = self.call(ADDRESS)
+        return {"dhcp_settings": "0", "auto_dns": "0", "ip_address": address, "subnet_mask": mask, "default_gateway": gateway, "dns_server": now.get("dns_server") or "0.0.0.0"}
 
     def set_management(self, vid):
         """Let the switch be managed from another VLAN only."""
-        self.last_call("/qvlan/management_vlan_status", {"management_vlan_id": str(vid)})
+        self.last_call(MANAGEMENT, {"management_vlan_id": str(vid)})
+
+    def set_place(self, address, mask, gateway, vid):
+        """Set both without being reached in between.
+
+        The VLAN goes first: when the switch takes that one only, a restart
+        surely takes it back.
+        """
+        bodies = {MANAGEMENT: {"management_vlan_id": str(vid)}, ADDRESS: self.address_body(address, mask, gateway)}
+
+        # Only asking, to see that it takes two requests together
+        for raw in self.at_once([(path, None) for path in bodies]):
+            if raw is None or b'"error_code"' not in raw:
+                raise SwitchError("the switch does not take two requests at once, so nothing was changed")
+
+        self.at_once([(path, json.dumps(body).encode("utf-8")) for path, body in bodies.items()], LAST_S)
 
     def last_call(self, path, body):
         """Send what may end the connection before the answer is here."""

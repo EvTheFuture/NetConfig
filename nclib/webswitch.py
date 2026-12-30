@@ -14,6 +14,9 @@ from .routes import ANSWER_S, split_address
 
 TIMEOUT_S = 20
 
+# Between the beginning and the last byte of requests that go together
+HOLD_S = 0.3
+
 
 class HttpError(SwitchError):
     """An answer with an HTTP error, and what the switch said in it."""
@@ -161,6 +164,7 @@ class WebSwitch:
         else:
             handlers.append(QuickHandler())
 
+        self.context = context
         self.opener = urllib.request.build_opener(*handlers)
 
         # How long each request took, a line for each
@@ -227,3 +231,61 @@ class WebSwitch:
         except (OSError, http.client.HTTPException) as error:
             what = f" for {self.doing}" if self.doing else ""
             raise NoAnswer(f"no answer{what}: {getattr(error, 'reason', error)}") from error
+
+    def at_once(self, requests, wait=TIMEOUT_S):
+        """Send requests, (path, body), so that they arrive together.
+
+        Each one has its own connection and all but its last byte is sent
+        first. So the switch has all of them before the first one counts,
+        also when that one cuts it off. Returns the answers, None for a lost
+        one.
+        """
+        host, port = split_address(self.switch.address, self.PORT(self.switch))
+        place = (host, port)
+
+        if self.switch.through:
+            self.switch.through.ensure()
+            place = ("127.0.0.1", self.switch.through.port)
+
+        cookies = "; ".join(f"{cookie.name}={cookie.value}" for cookie in self.cookies)
+        sockets = []
+        last = []
+        answers = []
+
+        try:
+            for path, body in requests:
+                one = socket.create_connection(place, wait)
+                sockets.append(one)
+                one.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+                if self.context:
+                    sockets[-1] = one = self.context.wrap_socket(one, server_hostname=host)
+
+                headers = {"Host": self.switch.address, "Connection": "close", **self.headers(path, body)}
+                headers.update({"Cookie": cookies} if cookies else {})
+                headers.update({"Content-Length": str(len(body))} if body is not None else {})
+                lines = [f"{'GET' if body is None else 'POST'} {path} HTTP/1.1", *(f"{name}: {value}" for name, value in headers.items()), "", ""]
+                whole = "\r\n".join(lines).encode("latin-1") + (body or b"")
+                one.sendall(whole[:-1])
+                last.append(whole[-1:])
+
+            # What was sent until now has to be there
+            time.sleep(HOLD_S)
+
+            for one, byte in zip(sockets, last):
+                one.sendall(byte)
+
+            for one in sockets:
+                try:
+                    reply = http.client.HTTPResponse(one)
+                    reply.begin()
+                    answers.append(reply.read())
+                except (OSError, http.client.HTTPException):
+                    answers.append(None)
+        except OSError as error:
+            raise NoAnswer(f"no answer: {error}") from error
+        finally:
+            for one in sockets:
+                one.close()
+
+        return answers

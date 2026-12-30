@@ -13,7 +13,7 @@ from .config import Config, config_dir, move_old_files
 from .imports import kinds_text
 from .lines import ROUTERS
 from .model import ConfigError, SwitchError
-from .move import Move, place_now, read_target
+from .move import Move, place_now, read_target, stopped
 from .work import Work
 
 COLOURS = {view.GOOD: "\033[32m", view.WARN: "\033[33m", view.BAD: "\033[31m"}
@@ -134,7 +134,7 @@ def move_command(work, options, names):
     move = Move(work, name, read_target(options.move, gateway, options.vlan or now.vid))
     lines, errors = move.check(state)
 
-    for text, colour in [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}", view.BAD) for line in errors]:
+    for text, colour in [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}".rstrip(), view.BAD) for line in stopped(errors)]:
         print(paint(text, colour))
 
     if errors:

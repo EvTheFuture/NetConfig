@@ -166,21 +166,20 @@ def spare_address(work, target):
     return next((address for address in free if address not in used), "ADDRESS")
 
 
-def wrong_way(work, old_host, target, changes):
+def stopped(errors):
+    """Return what stands against a move as lines that say what that means."""
+    return ["STOPPED, nothing was changed:", *errors, "", "Put that right, then move it again."] if errors else []
+
+
+def wrong_way(work, old_host, target):
     """Return the lines on what this computer needs first, none when all is well."""
     now = way_to(old_host)
     then = way_to(target.host)
     network = target.address.network
 
-    # Then nothing is known about it, or it is some hops away already
-    if not now or (then and then[0] == now[0] and not then[1]):
+    # Then nothing is known about it, or another computer is in between
+    if not now or now[1] or (then and then[0] == now[0] and not then[1]):
         return []
-
-    if now[1] and not changes:
-        return []
-
-    if now[1]:
-        return [f"this computer reaches {old_host} through {now[1]}. In between the", f"switch has {target.host} in the old VLAN: only a computer in that VLAN", f"with an address in {network} reaches it there"]
 
     spare = spare_address(work, target)
     lines = [f"this computer needs an address in {network} on {now[0]} too.", "Once, before the move, with an address that nobody has:"]
@@ -207,6 +206,9 @@ class Move:
         self.name = name
         self.target = target
         self.switch = work.config.switches[name]
+
+        # Both changes at once, because nothing could be done in between
+        self.together = False
 
         # Of the session before a change, and why the last login failed
         self.token = ""
@@ -248,7 +250,7 @@ class Move:
 
         if moves and now.address.ip != target.address.ip and not used.via:
             port = split_address(used.address)[1] or port_of(self.switch)
-            errors += wrong_way(self.work, str(now.address.ip), target, changes)
+            errors += wrong_way(self.work, str(now.address.ip), target)
 
             # All the loopback addresses are this computer itself
             if not errors and answers(target.host, port, not target.address.ip.is_loopback):
@@ -258,11 +260,21 @@ class Move:
             return lines, errors
 
         lines.append("")
+        way = None if used.via else way_to(str(now.address.ip))
+        self.together = bool(moves and changes and way and way[1])
 
         if used.via:
             lines += [f"It is reached through {used.via}: that one has to be in", "the network and the VLAN that the switch has after each step"]
 
-        if changes:
+        if self.together:
+            lines += [
+                f"This computer reaches the switch through {way[1]}, so both changes",
+                "are sent at once. Then contact is lost, until the switch is reached at",
+                f"{target.host} in VLAN {target.vid}. netconfig looks for it for {self.plug_s // 60} minutes, and",
+                "saves only when it is there. If it is not found, switch its power off",
+                f"and on: that brings back VLAN {now.vid}, and should bring back {now.address.ip}.",
+            ]
+        elif changes:
             if moves:
                 lines += ["The address comes first, then the VLAN. Until then leave this computer", "where it is connected now."]
 
@@ -272,6 +284,12 @@ class Move:
                 *([f"The route made for this has to go then: doas ip route del {target.host}/32"] if own_route(target.host) else []),
                 f"netconfig waits {self.plug_s // 60} minutes for that, and saves only after it.",
             ]
+
+        if changes and not any(state.links.get(port) for port in state.vlans[target.vid].ports):
+            lines += ["", f"NOTE: no port with VLAN {target.vid} has a link now"]
+
+        if changes and self.work.saved(self.name)[0] is not True:
+            lines += ["", "NOTE: not known to be saved. A power cycle would forget the VLANs too,", "s saves them before (Esc, then s)"]
 
         return lines, []
 
@@ -299,10 +317,12 @@ class Move:
             now = place_now(state)
             work.backup(name, driver, state, say, "before a move")
 
-            if now.address != self.target.address or now.gateway != self.target.gateway:
+            if self.together:
+                driver = self.both(driver, state, say)
+            elif now.address != self.target.address or now.gateway != self.target.gateway:
                 driver = self.new_address(driver, state, say)
 
-            if now.vid != self.target.vid:
+            if now.vid != self.target.vid and not self.together:
                 driver = self.new_vlan(driver, state, say)
 
             state = driver.read()
@@ -323,6 +343,27 @@ class Move:
         finally:
             work.route = usual
             work.leave(driver)
+
+    def both(self, driver, state, say):
+        """Give it the address and the VLAN together; return the new driver."""
+        target = self.target
+        before = self.switch
+        old = split_address(self.route().address, port_of(self.switch))
+        say(f"{self.name}: address {target.address} and management VLAN {target.vid}, both at once")
+        driver.set_place(target.host, str(target.address.netmask), target.gateway or "0.0.0.0", target.vid)
+        self.write_address(state)
+        found = self.find(driver, state, self.plug_s, lambda left: say(f"{self.name}: looking for it at {target.host} in VLAN {target.vid}, {left} s left"), old)
+
+        if found:
+            return found
+
+        # A power cycle brings it back there
+        self.work.config.put_switch(self.name, before.address, before.options)
+
+        if answers(*old):
+            raise SwitchError(f"the switch answers at {old[0]} again, so it did not take the change or was restarted. Nothing was saved")
+
+        raise SwitchError(f"the switch is not reached at {target.host} in VLAN {target.vid}{self.why}. NOTHING WAS SAVED. Switch its power off and on: it should be back at {old[0]}, which is in switches.conf again. If it is not there either, it kept the new address: then it is at {target.host} in VLAN {state.management_vlan}")
 
     def new_address(self, driver, state, say):
         """Give it the address, and go on there; return the new driver."""
@@ -361,10 +402,11 @@ class Move:
 
         return found
 
-    def find(self, driver, state, seconds, tell):
+    def find(self, driver, state, seconds, tell, old=None):
         """Look for the switch until it answers; return its new driver.
 
-        None is for when it did not. The lock goes on to the new driver.
+        None is for when it did not, or when it is back at the OLD place. The
+        lock goes on to the new driver.
         """
         self.work.close(driver.through)
 
@@ -384,7 +426,7 @@ class Move:
 
             left = int(end - time.monotonic())
 
-            if left <= 0:
+            if left <= 0 or (old and answers(*old)):
                 return None
 
             if told is None or told - left >= 30:

@@ -142,6 +142,41 @@ class MoveTest(Quick, unittest.TestCase):
         self.assertEqual(self.work.saved("sw2"), (True, []))
         self.assertNotIn("CABLE", " ".join(self.said))
 
+    def through_another(self):
+        """Reach it through another computer, at its two places only."""
+        self.new.here = None
+        self.new.seen = {("127.0.0.1", 1), ("127.0.0.7", 20)}
+        patch = mock.patch.object(move, "way_to", lambda _: ("eth0", "192.0.2.1", 0))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_without_contact_in_between(self):
+        self.through_another()
+        self.move(save=True)
+        self.assertEqual([path for path, _ in self.new.writes], ["/qvlan/management_vlan_status", "/system_summary/ip_settings_status"])
+        self.assertEqual((self.new.management, self.new.saved), (20, 1))
+        self.assertEqual(Config().switches["sw2"].address, f"127.0.0.7:{self.port}")
+
+    def test_not_taken_at_once(self):
+        self.through_another()
+        self.new.ignore_places = True
+
+        with self.assertRaisesRegex(SwitchError, "answers at 127.0.0.1 again"):
+            self.move(save=True)
+
+        self.assertEqual(Config().switches["sw2"].address, self.new.address)
+        self.assertEqual(self.new.saved, 0)
+
+    def test_not_found_afterwards(self):
+        self.through_another()
+        self.new.seen = {("127.0.0.1", 1)}
+
+        with mock.patch.object(Move, "plug_s", 0.3), self.assertRaisesRegex(SwitchError, "power off and on"):
+            self.move(save=True)
+
+        self.assertEqual(Config().switches["sw2"].address, self.new.address)
+        self.assertEqual(self.new.saved, 0)
+
     def test_only_one_session(self):
         self.new.here = None
         self.new.one_session = True
@@ -214,7 +249,7 @@ class MoveTest(Quick, unittest.TestCase):
                 handle.write(ROUTES + "".join(lines))
 
             with mock.patch.object(move, "ROUTE_TABLE", path):
-                return "\n".join(move.wrong_way(self.work, "10.0.0.1", target, True))
+                return "\n".join(move.wrong_way(self.work, "10.0.0.1", target))
 
         near = route("eth0", "10.0.0.0")
         self.assertIn("doas ip addr add 10.0.20.250/24 dev eth0", needs(near))
@@ -226,7 +261,7 @@ class MoveTest(Quick, unittest.TestCase):
         self.assertIn("doas ip addr add 10.0.20.250/32 dev eth0", text)
         self.assertIn("doas ip route add 10.0.20.5/32 dev eth0 src 10.0.20.250", text)
         self.assertEqual(needs(near, route("wlan0", "10.0.20.0"), route("eth0", "10.0.20.5", length=32)), "")
-        self.assertIn("through 192.0.2.1", needs(route("eth0", "0.0.0.0", "192.0.2.1", 0)))
+        self.assertEqual(needs(route("eth0", "0.0.0.0", "192.0.2.1", 0)), "")
 
     def test_the_command(self):
         self.new.here = None

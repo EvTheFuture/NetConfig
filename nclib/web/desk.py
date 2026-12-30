@@ -21,7 +21,7 @@ from ..detect import ODD_CERTIFICATE, detect
 from ..drivers import label_of
 from ..lines import ROUTERS
 from ..model import Cancelled, ConfigError, SwitchError
-from ..move import Move
+from ..move import Move, stopped
 from ..pages import client_lines, import_lines
 from ..work import Work
 
@@ -346,7 +346,7 @@ def show_move(work, job, name, target):
     lines, errors = Move(work, name, target).check(work.states[name])
 
     with job.desk.lock:
-        job.lines = [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}", view.BAD) for line in errors]
+        job.lines = [(name, view.PLAIN)] + [(f"  {line}".rstrip(), view.PLAIN) for line in lines] + [(f"  {line}".rstrip(), view.BAD) for line in stopped(errors)]
         job.move = (name, target)
         job.ready = not errors
 

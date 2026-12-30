@@ -71,6 +71,9 @@ class FakeSwitch:
         self.enabled = True
         self.place = {"dhcp_settings": "1", "auto_dns": "1", "ip_address": "10.0.0.1", "subnet_mask": "255.255.255.0", "default_gateway": "", "dns_server": "0.0.0.0"}
         self.here = None
+
+        # The only places it is reached at, as (address, VLAN)
+        self.seen = ()
         self.ignore_places = False
         self.after_enable = {port: "U" for port in range(1, PORTS + 1)}
 
@@ -84,6 +87,9 @@ class FakeSwitch:
         """Be where the settings say, or not be there."""
         host, port = self.server.server_address
         wanted = self.place["ip_address"] if self.here in (None, self.management) else ""
+
+        if self.seen and (wanted, self.management) not in self.seen:
+            wanted = ""
 
         # A new one at the same place could find it still in use
         if self.open and host == wanted:
@@ -262,8 +268,11 @@ class FakeSwitch:
 
         if path == "/qvlan/management_vlan_status":
             assert self.enabled and int(body["management_vlan_id"]) in self.vlans
-            self.management = int(body["management_vlan_id"])
-            self.go()
+
+            if not self.ignore_places:
+                self.management = int(body["management_vlan_id"])
+                self.go()
+
             return {}
 
         if path == "/qvlan/port_config_status":

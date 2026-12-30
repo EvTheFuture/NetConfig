@@ -17,7 +17,7 @@ from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, Stopped, SwitchError
-from .move import Move, place_now, read_target
+from .move import Move, place_now, read_target, stopped
 from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, write_routes
@@ -722,10 +722,10 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
         move = Move(self.work, name, read_target(address, gateway, vid))
         lines, errors = move.check(state)
-        shown = [(line, view.PLAIN) for line in lines] + ([("", view.PLAIN)] if lines and errors else []) + [(line, view.BAD) for line in errors]
+        shown = [(line, view.WARN if line.startswith("NOTE") else view.PLAIN) for line in lines] + ([("", view.PLAIN)] if lines and errors else []) + [(line, view.BAD) for line in stopped(errors)]
 
         if errors:
-            self.show(title, shown)
+            self.show(f"{name} is NOT moved", shown)
             return
 
         answer = self.show(f"{title}?", shown, answers="m move, s move and save on the switch")
