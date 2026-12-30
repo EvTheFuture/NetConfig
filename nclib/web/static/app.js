@@ -622,6 +622,11 @@
 
     // --- jobs -------------------------------------------------------------------
 
+    // The title, and how far it is
+    function jobTitle(job) {
+        return job.title + (job.state !== "running" ? "" : job.waits ? ", waiting" : job.total ? `, ${job.at} of ${job.total}` : "");
+    }
+
     // Follow a job in a box. It goes on when the box is closed.
     function openJob(id) {
         if (state.jobBox) {
@@ -668,7 +673,7 @@
         }
 
         const job = answer.data;
-        const shown = job.state === "running" && job.kind === "changes" ? "Asking" : job.title;
+        const shown = job.state === "running" && job.kind === "changes" && !job.waits ? "Asking" : jobTitle(job);
         const low = one.log.scrollTop + one.log.clientHeight >= one.log.scrollHeight - 8;
         const key = JSON.stringify(job);
 
@@ -709,7 +714,11 @@
                 link.click();
             }]], "Close");
         } else {
-            one.buttons([], job.state === "running" ? "Leave it running" : "Close");
+            const stop = async () => {
+                await send("/api/stop", { job: job.id }, one.wrong);
+                return false;
+            };
+            one.buttons(job.stops ? [["Stop", "", stop]] : [], job.state === "running" ? "Leave it running" : "Close");
         }
     }
 
@@ -1072,11 +1081,11 @@
         }
 
         const { data } = state;
-        const running = data.jobs.find((job) => job.state === "running");
+        const running = data.jobs.filter((job) => job.state === "running");
         $("bar-way").textContent = `${state.user}, ${data.logins.open ? "saved logins open" : data.logins.exists ? "saved logins closed" : "no saved logins"}`;
-        $("btn-jobs").textContent = running ? running.title : "Log";
-        $("btn-jobs").classList.toggle("turning", Boolean(running));
-        $("btn-jobs").classList.toggle("is-busy", Boolean(running));
+        $("btn-jobs").textContent = running.length > 1 ? `${running.length} tasks` : running.length ? jobTitle(running[0]) : "Log";
+        $("btn-jobs").classList.toggle("turning", running.length > 0);
+        $("btn-jobs").classList.toggle("is-busy", running.length > 0);
         $("notice").hidden = !data.broken;
         $("notice").textContent = data.broken ? `A mistake in the files: ${data.broken}. What was read before is shown; Files has the text.` : "";
         $("view-fleet").hidden = state.view.type !== "fleet";
@@ -2111,7 +2120,7 @@
         return [...jobs].reverse().map((job) => {
             const node = el("button", "job " + (job.state === "running" ? "runs" : `sev-${job.state === "failed" ? 2 : 0}`));
             node.type = "button";
-            add(node, el("span", "node"), add(el("span"), document.createTextNode(job.title), el("span", "last", job.last)), el("span", "dim", clock(job.started)));
+            add(node, el("span", "node"), add(el("span"), document.createTextNode(jobTitle(job)), el("span", "last", job.last)), el("span", "dim", clock(job.started)));
             node.addEventListener("click", () => openJob(job.id));
             return node;
         });

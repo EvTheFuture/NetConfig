@@ -273,9 +273,9 @@ class SwitchBackups(unittest.TestCase):
         screen.command("b", ("switch", "sw1"))
         titles = [title for title, _ in screen.boxes]
         self.assertEqual(titles[0], "Backups of sw1: 0")
-        self.assertIn("Restored", titles)
+        self.assertTrue(any(title.startswith("Restore sw1") and title.endswith(": done") for title in titles))
         self.assertEqual((screen.keys, self.old.restored), ([], 1))
-        self.assertTrue(any(any("files are not the same" in line for line in lines) for _, lines in screen.boxes))
+        self.assertTrue(any("files are not the same" in " ".join(line.strip() for line in lines) for _, lines in screen.boxes))
 
         # On a usual terminal nothing of the warning is cut off
         warning = next(lines for title, lines in screen.boxes if title.startswith("Restore sw1"))

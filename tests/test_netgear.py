@@ -182,7 +182,7 @@ class Case(unittest.TestCase):
         screen.prompt = lambda title, question, *_: asked.append(question) or texts[question]
         screen.jump_hosts = lambda *_: ""
         screen.ask_stack = lambda *_: ""
-        screen.refresh_all = lambda names: [self.work.refresh(name) for name in names]
+        screen.login = self.work.refresh
         screen.add_switch()
         self.assertEqual(self.config.switches["gs2"].kind, "netgear-gs")
         self.assertEqual(self.work.states["gs2"].model, "GS108Tv2")

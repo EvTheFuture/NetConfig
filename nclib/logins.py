@@ -51,6 +51,11 @@ class Logins:
         self.stamp = None
         self.lock = threading.RLock()
 
+        # Who asks for the master password now, and whether the user wants to
+        # go on without it
+        self.asking = threading.RLock()
+        self.skipped = not self.usable
+
     @property
     def usable(self):
         """Tell whether the package that encrypts is installed."""

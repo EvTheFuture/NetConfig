@@ -1,10 +1,8 @@
 """The page with the backups: make, compare, restore, export, remove."""
 
-import textwrap
 import time
 
 from . import view
-from .model import ConfigError, SwitchError
 
 ACTIONS = (
     ("c", "c  compare it with another one, or with the device as it is now"),
@@ -55,27 +53,7 @@ class BackupPages:
 
     def make_backups(self, names):
         """Make a backup of devices now."""
-        said = []
-        wrong = self.work.take_backups(names, self.keep_said(said))
-        self.note = ""
-
-        if wrong or len(names) > 1:
-            self.show("Backups", self.whole([(text, view.BAD if ": no backup: " in text else colour) for text, colour in said if not text.endswith("...")]))
-        else:
-            self.note = said[-1][0]
-
-    def keep_said(self, said):
-        """Return a function that shows a line, and keeps it for a box."""
-        def say(text):
-            said.append((text, view.PLAIN))
-            self.say(text)
-
-        return say
-
-    def whole(self, lines):
-        """Return lines cut into more of them, where they are too long."""
-        width = max(20, self.window.getmaxyx()[1] - 8)
-        return [(part, colour) for text, colour in lines for part in textwrap.wrap(text, width, subsequent_indent="  ")]
+        self.open_task(self.desk.back_up(names))
 
     def encrypt_backups(self):
         """Encrypt the backups that are not."""
@@ -115,36 +93,20 @@ class BackupPages:
             return
 
         if place == 0:
-            self.say(f"asking {backup.name}...")
-            lines = self.work.compare_backups(backup)
-            title = f"{backup.name}: since {backup.id}"
-        else:
-            # What came later is always the new one
-            old, new = sorted((backup, others[place - 1]), key=lambda one: one.when)
-            lines = self.work.compare_backups(old, new)
-            title = f"From {old.id} to {new.id}"
+            self.open_task(self.desk.compare(backup))
+            return
 
-        self.note = ""
-        self.show(title, view.compare_lines(lines))
+        # What came later is always the new one
+        old, new = sorted((backup, others[place - 1]), key=lambda one: one.when)
+        lines = self.work.compare_backups(old, new)
+        self.show(f"From {old.id} to {new.id}", view.compare_lines(lines))
 
     def restore_backup(self, backup):
         """Give a device a backup back, on a yes."""
         lines = [(text, view.note_colour(text)) for text in self.work.restore_notes(backup)]
 
-        if not self.show(f"Restore {backup.id}?", self.whole(lines), confirm=True):
-            return
-
-        said = []
-        title = "Restored"
-
-        try:
-            self.work.restore(backup, self.keep_said(said))
-        except (ConfigError, SwitchError) as error:
-            said.append((f"[FAIL] {backup.name}: {error}", view.BAD))
-            title = "Stopped"
-
-        self.note = ""
-        self.show(title, self.whole(said))
+        if self.show(f"Restore {backup.id}?", self.whole(lines), confirm=True):
+            self.open_task(self.desk.restore(backup))
 
     def export_backup(self, backup):
         """Write the file for the web page of the device."""

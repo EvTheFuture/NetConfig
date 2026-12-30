@@ -462,7 +462,7 @@ class Move:
             return found
 
         # A power cycle brings it back there
-        self.work.config.put_switch(self.name, before.address, before.options)
+        self.put_back(before)
 
         if answers(*old):
             raise SwitchError(f"the switch answers at {old[0]} again, so it did not take the change or was restarted. Nothing was saved")
@@ -485,7 +485,7 @@ class Move:
             return found
 
         if direct and host != target.host and answers(host, port):
-            self.work.config.put_switch(self.name, before.address, before.options)
+            self.put_back(before)
             raise SwitchError(f"the switch did not take the address, it is still at {host}")
 
         raise SwitchError(f"the switch got the address {target.host}, but it is not reached there{self.why}. It is still in VLAN {state.management_vlan} and NOTHING WAS SAVED. switches.conf has the new address: when this computer reaches it, do the move again for the rest")
@@ -605,9 +605,19 @@ class Move:
 
         return driver
 
+    def put_back(self, before):
+        """Put the address from before the move into switches.conf again."""
+        config = self.work.config
+        config.sync()
+        config.put_switch(self.name, before.address, before.options)
+
     def write_address(self, state):
         """Put the new address into switches.conf, and use that route only."""
         work = self.work
+
+        # Somebody may have changed the files since the move began
+        work.config.sync()
+        self.switch = work.config.switches.get(self.name, self.switch)
         record = work.record(self.name)
         name = self.route().name
         routes = self.switch.routes
@@ -617,7 +627,12 @@ class Move:
 
         # Another way that had this address before is the same now
         routes = [route for route in routes if route is used or (route.address, route.via) != (used.address, used.via)]
-        work.config.put_switch(self.name, routes[0].address, {**self.switch.options, **write_routes(routes)})
+
+        try:
+            work.config.put_switch(self.name, routes[0].address, {**self.switch.options, **write_routes(routes)})
+        except ConfigError as error:
+            raise SwitchError(f"the new address was sent to the switch, but it could not be put into switches.conf: {error}. Put {self.target.host} there by hand. NOTHING WAS SAVED on the switch") from error
+
         self.switch = work.config.switches[self.name]
         name = next(route.name for route in self.switch.routes if (route.address, route.via) == (used.address, used.via))
         work.route = work.taken[self.name] = name

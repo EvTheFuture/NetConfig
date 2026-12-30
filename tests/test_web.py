@@ -338,14 +338,29 @@ class Switches(Web, unittest.TestCase):
         self.job("/api/refresh", {"names": ["sw1"]}, "failed")
         self.assertEqual(self.row("sw1")["severity"], 2)
 
-    def test_one_job_at_a_time(self):
+    def test_jobs_side_by_side(self):
         self.page.login()
         number = self.good("/api/refresh", {"names": ["sw1"]})["job"]
 
-        while not self.good(f"/api/job?id={number}")["question"]:
+        # The master password is for all of them, the other one for sw1 only
+        while "for the user" not in ((question := self.good(f"/api/job?id={number}")["question"]) or {}).get("text", ""):
+            if question:
+                self.good("/api/answer", {"job": number, "text": ""})
+
             time.sleep(0.02)
 
-        self.bad(409, "wait for this", "/api/refresh", {"names": ["sw2"]})
+        # The same switch has to wait, another one goes on
+        second = self.good("/api/changes", {"names": ["sw1"]})["job"]
+        self.job("/api/refresh", {"names": ["sw2"]})
+        shown = self.good(f"/api/job?id={second}")
+        self.assertEqual((shown["state"], shown["waits"], shown["stops"]), ("running", True, True))
+        self.assertIn("waits until this is done: Ask sw1", self.text(shown))
+        self.good("/api/stop", {"job": second})
+
+        while self.good(f"/api/job?id={second}")["state"] == "running":
+            time.sleep(0.02)
+
+        self.bad(409, "cannot be stopped", "/api/stop", {"job": second})
 
         # The files can be changed meanwhile
         self.good("/api/location", {"names": ["sw2"], "location": "Attic"})

@@ -47,7 +47,11 @@ def job_summary(job):
         "state": job.state,
         "started": job.started,
         "ended": job.ended,
-        "last": job.lines[-1][0] if job.lines else "",
+        "last": job.last[0],
+        "at": job.at,
+        "total": job.total,
+        "waits": bool(job.behind),
+        "stops": job.stops,
         "question": {"title": title, "text": text} if job.question else None,
     }
 

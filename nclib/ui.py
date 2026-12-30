@@ -1,28 +1,34 @@
 """The full screen: a frame, lists, and boxes over them."""
 
+import contextlib
 import curses
 import ipaddress
 import os
 import shlex
 import subprocess
-import textwrap
+import sys
 import time
 
 from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, number_list, parse_vid, write_private
+from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
 from .grid import first_untagged
 from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, Stopped, SwitchError
-from .move import Move, place_now, read_target, step_lines, stopped
+from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
+from .move import Move, place_now, read_target, stopped
 from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, write_routes
+from .task_pages import IDLE_MS, TICK_MS, TaskPages
 from .view import text_width
+
+# So many seconds the switches have to end their sessions, when it quits
+GOODBYE_S = 5
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -31,7 +37,10 @@ Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
         host: its firewall
 Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
-r  R    ask the switch how it is configured; R every switch, Esc stops it
+r  R    ask the switch how it is configured; R every switch. It goes on in
+        the background, Esc stops it
+v       the tasks: what goes on in the background, how far it is, and how it
+        ended. Enter opens one, x stops one that only asks. On every page
 p       show what would change, change nothing
 u       show what would change, then deploy it: with or without saving it on
         the switch
@@ -60,6 +69,12 @@ l       logins: change or clear the password of the switch, and the
         master password
 e       edit the files
 q       quit
+
+While a task goes on in a box, b leaves it alone: it goes on in the
+background, and the line at the bottom of every page has how far it is. Tasks
+for different switches go on side by side, one for a switch that is busy waits
+for its turn. A change at a switch cannot be stopped halfway, and q waits for
+it when you want that.
 
 In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
                 clears, Ctrl-K cuts to the end
@@ -137,10 +152,26 @@ def edit_line(value, place, key):
 class Screen:
     """The terminal, with what every page of the program needs."""
 
-    def __init__(self, window, work):
+    def __init__(self, window, desk):
         self.window = window
-        self.work = work
+        self.desk = desk
+        self.work = work = desk.work
         self.note = ""
+
+        # The note that the page shows, which stays when it is drawn again
+        self.noted = ""
+
+        # The rows that a box covers, the task that is followed in one, and
+        # what was taken in of the tasks
+        self.covered = (0, 0)
+        self.followed = None
+        self.news = 0
+
+        # Whether the page with all tasks is there
+        self.listed = False
+
+        # Whether a key is waited for that often only to follow a task
+        self.following = False
         self.colours = dict.fromkeys((view.PLAIN, view.GOOD, view.WARN, view.BAD), 0)
         self.backdrop = None
         self.waiting = False
@@ -157,10 +188,7 @@ class Screen:
 
         work.tell = self.say
         work.ask = self.ask
-        work.patience = self.wait_for
-
-        # What is waited for, since when, and when that was looked at last
-        self.waits = ("", 0, 0)
+        work.meanwhile = self.answer_tasks
 
     def ask(self, title, question):
         """Ask for a password, and take the box away before it goes on."""
@@ -169,30 +197,6 @@ class Screen:
         finally:
             self.redraw()
             self.window.refresh()
-
-    def wait_for(self, name, doing):
-        """Show that a switch is waited for; Esc stops it."""
-        now = time.monotonic()
-
-        # After a pause it is another question
-        since = self.waits[1] if self.waits[0] == name and now - self.waits[2] < 1 else now
-        self.waits = (name, since, now)
-        text = f"asking {name}{' for ' if doing else ''}{doing}... {int(now - since)} s, Esc stops"
-
-        if text != self.note:
-            self.say(text)
-
-        self.window.timeout(0)
-
-        try:
-            while True:
-                if self.window.get_wch() == "\x1b":
-                    raise Stopped(doing)
-        except curses.error:
-            # No key was pressed
-            pass
-        finally:
-            self.window.timeout(-1)
 
     def put(self, row, column, text, style=0):
         """Write text, cut at the right edge."""
@@ -207,6 +211,8 @@ class Screen:
 
     def frame(self, title, foot):
         """Draw the frame with its title and the keys at the bottom."""
+        self.noted = self.note
+        self.covered = (0, 0)
         self.window.erase()
         rows, columns = self.window.getmaxyx()
 
@@ -220,6 +226,7 @@ class Screen:
 
         self.put(0, 2, f" {title} "[:columns - 4], curses.A_BOLD)
         self.put(rows - 2, 2, foot[:columns - 4])
+        self.draw_status()
 
     def list_page(self, title, foot, head, rows, chosen, marks=()):
         """Draw a list: the heading, the rows, the reason of the row."""
@@ -267,13 +274,20 @@ class Screen:
         self.window.refresh()
 
         while True:
+            self.window.timeout(TICK_MS if self.following or self.desk.live else IDLE_MS if self.waiting else -1)
+
             try:
                 key = self.window.get_wch()
             except curses.error:
-                if self.waiting and self.work.sync():
-                    self.note = self.work.config.broken
+                # No key was pressed
+                if self.waiting and self.meanwhile():
                     return "changed"
 
+                if self.following:
+                    return "tick"
+
+                self.draw_status()
+                self.window.refresh()
                 continue
 
             names = {
@@ -285,20 +299,36 @@ class Screen:
             }
             return names.get(key, key if isinstance(key, str) else "other")
 
-    def page_key(self, editing=False):
+    def page_key(self, editing=False, live=False):
         """The same for a page without a box over it.
 
-        When another netconfig or an editor changed something meanwhile it
-        returns too, so that the page is drawn again as it is now.
+        When another netconfig, an editor or a task changed something
+        meanwhile it returns too, so that the page is drawn again as it is
+        now. With LIVE that is all the time while tasks go on.
         """
-        self.window.timeout(1000)
         self.waiting = True
+        self.following = live and bool(self.desk.live)
 
         try:
-            return self.key(editing)
+            key = self.key(editing)
         finally:
-            self.waiting = False
-            self.window.timeout(-1)
+            self.waiting = self.following = False
+
+        # The tasks are there on every page
+        if key == "v" and not live:
+            self.tasks()
+            return "changed"
+
+        return key
+
+    def follow_key(self):
+        """The same for a box that follows a task: "tick" is for no key."""
+        self.following = True
+
+        try:
+            return self.key()
+        finally:
+            self.following = False
 
     def move(self, key, chosen, count):
         """Return the row after a key that moves, None for another key."""
@@ -318,6 +348,7 @@ class Screen:
         height = min(rows - 2, len(lines) + 4)
         inner = max(1, height - 4)
         first, left = (rows - height) // 2, (columns - width) // 2
+        self.covered = (first, first + height)
 
         for row in range(height):
             self.put(first + row, left, " " * width)
@@ -600,16 +631,13 @@ class Screen:
         self.work.load_cache()
 
 
-class Overview(BackupPages, GridPage, RouterPages, Screen):
+class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
     """The first page and the pages behind it."""
 
-    def __init__(self, window, work):
-        super().__init__(window, work)
+    def __init__(self, window, desk):
+        super().__init__(window, desk)
         self.marks = set()
         self.chosen = 0
-
-        # What the box of a move shows
-        self.moving = None
 
     def targets(self, row):
         """Return the switches a command is for."""
@@ -631,71 +659,16 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
         return row[1] if row[0] == "stack" else self.work.config.switches[row[1]].stack
 
-    def refresh_all(self, names):
-        """Ask switches; return those that answered."""
-        good = []
-
-        for name in names:
-            self.say(f"asking {name}...")
-
-            try:
-                self.work.refresh(name)
-                good.append(name)
-                self.note = ""
-            except SwitchError as error:
-                self.note = f"{name}: {error}"
-
-                if isinstance(error, Cancelled):
-                    break
-
-        return good
-
     def changes(self, names, do_it):
-        """Show what would change, and do it on a yes."""
-        good = self.refresh_all(names)
-
-        if not good:
-            return
-
-        self.work.unlock_for(good)
-        plans = {name: self.work.plan(name) for name in good}
-        lines = [line for name, plan in plans.items() for line in view.plan_lines(name, plan)]
-        ready = do_it and good == names and any(plan.steps for plan in plans.values()) and not any(plan.errors for plan in plans.values())
-
-        if not ready:
-            self.show("What would change", lines)
-            return
-
-        answer = self.show("Deploy these changes?", lines, answers="d deploy, s deploy and save on the switch")
-
-        if not answer:
-            return
-
-        said = []
-
-        for name, plan in plans.items():
-            if not plan.steps:
-                continue
-
-            try:
-                self.work.apply(name, [step.text for step in plan.steps], lambda text: (said.append((text, view.PLAIN)), self.say(text)), answer == "s")
-            except (ConfigError, SwitchError) as error:
-                said.append((f"[FAIL] {name}: {error}", view.BAD))
-                break
-
-        self.note = ""
-
-        # The key of a new tunnel is known to the others only now
-        waiting = [name for name in self.work.config.switches if name in self.work.states and any(step.text.startswith("WireGuard") for step in self.work.plan(name).steps)]
-
-        if waiting and said[-1][1] != view.BAD:
-            said.append((f"The tunnels need one more change, now that the keys are known: u for {', '.join(waiting)}", view.WARN))
-
-        self.show("Done" if view.BAD not in [colour for _, colour in said] else "Stopped", said)
+        """Show what would change, and with DO_IT do it on a yes."""
+        job = self.desk.changes(names)
+        job.offer = do_it
+        self.open_task(job)
 
     def move_switch(self, name):
         """Ask for another address and management VLAN, show it and do it."""
-        if not self.refresh_all([name]):
+        # The questions are about how it is now, so this has to be waited for
+        if not self.open_task(self.desk.ask_now(name), back=False):
             return
 
         state = self.work.states[name]
@@ -747,65 +720,15 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if not answer:
             return
 
-        said = []
-
-        try:
-            move.run(lambda text: said.append((text, view.PLAIN)), answer == "s", lambda one: self.watch_move(one, said))
-        except (ConfigError, SwitchError) as error:
-            # A line that is too long for the box would be cut
-            said += [(line, view.BAD) for line in textwrap.wrap(f"[FAIL] {name}: {error}", max(20, self.window.getmaxyx()[1] - 10))]
-            said[:0] = [*step_lines(move.steps, move.now, move.seconds, True), ("", view.PLAIN)]
-        else:
-            said[:0] = [*step_lines(move.steps, len(move.steps), move.seconds), ("", view.PLAIN)]
-
-        self.note = ""
-
-        # What was pressed meanwhile is not for this box
-        curses.flushinp()
-        self.show("Done" if said[-1][1] != view.BAD else "Stopped", said)
-
-    def watch_move(self, move, said):
-        """Show how far a move is; return True when Esc was pressed."""
-        lines = step_lines(move.steps, move.now, move.seconds)
-        last = next((text for text, _ in reversed(said) if "waiting" in text or "now:" in text), "") if move.looking else ""
-        lines += [("", view.PLAIN), (last, view.WARN)] if last else []
-        shown = (move.looking, lines)
-
-        if shown != self.moving:
-            self.moving = shown
-            self.box(f"Moving {move.name}", "Esc stops looking for it" if move.looking else "Working, please wait", lines)
-            self.window.refresh()
-
-        self.window.timeout(0)
-
-        try:
-            while True:
-                if self.window.get_wch() == "\x1b":
-                    return True
-        except curses.error:
-            # No key was pressed
-            return False
-        finally:
-            self.window.timeout(-1)
+        self.open_task(self.desk.move_now(name, move.target, answer == "s"))
 
     def save(self, names):
         """Save the settings on switches, on a yes."""
         lines = [(name + ": " + {True: "saved already", False: "not saved, changed: " + ", ".join(differ), None: "not known if it is saved"}[saved], view.PLAIN) for name in names for saved, differ in [self.work.saved(name)]]
         lines += [("", view.PLAIN), ("What each switch runs now is what it starts with from then on.", view.PLAIN)]
 
-        if not self.show("Save on the switch?", lines, confirm=True):
-            return
-
-        for name in names:
-            self.say(f"saving {name}...")
-
-            # The first that fails stops the rest, with its name
-            try:
-                self.work.save(name)
-            except SwitchError as error:
-                raise SwitchError(f"{name}: {error}") from error
-
-        self.note = f"saved: {', '.join(names)}"
+        if self.show("Save on the switch?", lines, confirm=True):
+            self.open_task(self.desk.save(names))
 
     def groups(self, stack):
         """Ask for the groups of a stack and write them on every member."""
@@ -868,6 +791,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
     def rename_switch(self, old):
         """Ask for another name of a switch, until it is right."""
+        # A task knows it by the name of now
+        self.desk.need_idle()
         name = old
         wrong = ""
 
@@ -887,7 +812,9 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             return
 
         said = []
+        self.desk.need_idle()
         self.work.rename(old, name, said.append)
+        self.desk.renamed(old)
         self.marks = {name if one == old else one for one in self.marks}
         self.note = ". ".join(said)
 
@@ -936,7 +863,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             self.work.config.put_switch(name, address, {"type": kind, "via": via})
 
             # A key of ssh may be enough, else the password is asked for
-            self.refresh_all([name])
+            self.open_task(self.desk.refresh([name]))
             return
 
         stack = self.ask_stack(name)
@@ -1089,6 +1016,9 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
         key = keys[chosen][0]
 
+        # A task may be about to use them
+        self.desk.need_idle(name if key in ("s", "c") else None)
+
         if key == "s":
             self.login(name)
         elif key == "c":
@@ -1112,8 +1042,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             user = self.prompt(f"Login of {name}", f"{name}: the user to log in as", user)
 
         if user and len(user.split()) == 1:
-            self.work.new_login(name, user.strip())
-            self.refresh_all([name])
+            self.open_task(self.desk.log_in(name, user.strip()))
 
     def import_one(self, name):
         """Take the VLANs and ports of a switch into the files."""
@@ -1126,18 +1055,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if group is None or (not group and not router):
             return
 
-        self.say(f"asking {name}...")
-        odd = self.work.import_switch(name, group)
-
-        if router:
-            self.imported(name, odd)
-            return
-
-        self.note = f"{name}: its VLANs are in [{group}]"
-
-        if self.work.import_notes:
-            lines = [(text, view.WARN) for text in self.work.import_notes]
-            self.show(f"Import {name}", lines + ["", "The files have these ports in another way than the switch, which stays as it", "is until they are deployed: p shows what that would change."])
+        self.open_task(self.desk.import_one(name, group))
 
     def copy_from(self, name):
         """Give a switch the VLANs and ports of another one, on a yes."""
@@ -1371,9 +1289,11 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         stack = self.stack_of(row)
 
         if key == "r" and names:
-            self.refresh_all(names)
-        elif key == "R":
-            self.refresh_all(list(self.work.config.switches))
+            self.desk.refresh(names)
+        elif key == "R" and self.work.config.switches:
+            self.desk.refresh(list(self.work.config.switches))
+        elif key == "esc":
+            self.stop_asking()
         elif key in ("p", "u") and names:
             self.changes(names, key == "u")
         elif key == "s" and names:
@@ -1444,7 +1364,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             if place is not None:
                 self.chosen = place
             elif key in ("q", "Q"):
-                return 0
+                if self.may_quit():
+                    return 0
             else:
                 self.guard(self.command, key, rows[self.chosen] if rows else None)
 
@@ -1453,4 +1374,53 @@ def run(work):
     """Start the full screen."""
     # A lone Esc should not wait for the rest of a key sequence for long
     os.environ.setdefault("ESCDELAY", "50")
-    return curses.wrapper(lambda window: Overview(window, work).loop())
+
+    # A question for a password waits for as long as it takes
+    desk = Desk(work=work, answer_s=float("inf"))
+    trouble = []
+    desk.trouble = trouble.append
+
+    try:
+        return curses.wrapper(lambda window: Overview(window, desk).loop())
+    finally:
+        finish(desk)
+
+        # Not before the screen is gone, it would be drawn over
+        for text in trouble:
+            tell(text)
+
+
+def tell(text):
+    """Write a line to the terminal, when that is still there."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except OSError:
+        pass
+
+
+def finish(desk):
+    """Let what goes on at the switches come to its end.
+
+    That is for when the terminal was closed, or Ctrl-C was pressed: a switch
+    shall not be left in the middle of a change. Another Ctrl-C ends it.
+    """
+    until = time.monotonic() + GOODBYE_S
+    told = None
+
+    while desk.live:
+        for job in desk.live:
+            # What only looks, and what did not begin yet
+            if job.stops:
+                with contextlib.suppress(ConfigError):
+                    desk.stop(job.number)
+
+        changing = next((job for job in desk.live if job.kind not in LOOKING), None)
+
+        if not changing and time.monotonic() > until:
+            return
+
+        if changing and changing is not told:
+            told = changing
+            tell(f"netconfig: waiting until this is over: {changing.title} (Ctrl-C does not wait)")
+
+        time.sleep(0.05)

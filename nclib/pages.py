@@ -475,7 +475,3 @@ class RouterPages:
     def client(self, line):
         """Show the file for a phone, as a picture too."""
         self.show(f"WireGuard for {line.name}", client_lines(self.work, line))
-
-    def imported(self, name, odd):
-        """Show what an import took and what it did not."""
-        self.show(f"Import of {name}", import_lines(self.work, odd))

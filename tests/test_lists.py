@@ -4,6 +4,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -12,6 +13,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 from nclib import view  # noqa: E402
 from nclib.config import Config, GroupVlan  # noqa: E402
+from nclib.desk import Desk  # noqa: E402
 from nclib.known import closed, suggest, takes_many, value_of  # noqa: E402
 from nclib.lines import KINDS, Line, read_line  # noqa: E402
 from nclib.model import ConfigError, State, Vlan  # noqa: E402
@@ -34,7 +36,11 @@ class Script(Overview):
     def __init__(self, work):
         self.window = Window()
         self.work = work
-        self.note = ""
+        self.desk = Desk(work=work)
+        self.followed = None
+        self.waiting = False
+        self.news = 0
+        self.note = self.noted = ""
         self.marks = set()
         self.keys = []
         self.boxes = []
@@ -52,6 +58,18 @@ class Script(Overview):
         """Take the next key as the text."""
         self.boxes.append((title, [question, value]))
         return self.keys.pop(0)
+
+    def follow_key(self):
+        """Press nothing while a task goes on."""
+        time.sleep(0.02)
+        return "tick"
+
+    def ask(self, title, question):
+        """Ask for a password like the work does."""
+        return self.work.ask(title, question)
+
+    def flush(self):
+        """Leave the keys of the list."""
 
     def say(self, text):
         """Show nothing."""

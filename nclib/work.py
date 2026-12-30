@@ -48,7 +48,6 @@ class Work:
 
         # What was typed, by switch and user: a password is never tried on
         # another switch than the one it was typed for
-        self.without_saved = not self.logins.usable
         self.passwords = {}
 
         # Passwords of WiFi and keys of phones, when they are not saved
@@ -75,12 +74,25 @@ class Work:
         self.patience = None
         self.reading = False
 
+        # Called while another task asks for the master password. The one that
+        # talks to the user has to let that task ask
+        self.meanwhile = lambda: None
+
         # The route that worked last, by switch
         self.taken = {}
 
         # The files of the cache as they were last read or written
         self.seen = {}
         self.load_cache()
+
+    @property
+    def without_saved(self):
+        """Whether the user wants to go on without the saved logins."""
+        return self.logins.skipped
+
+    @without_saved.setter
+    def without_saved(self, skipped):
+        self.logins.skipped = skipped
 
     def sync(self):
         """Take in what another netconfig or an editor changed; tell if so.
@@ -404,8 +416,19 @@ class Work:
     def unlock(self):
         """Ask for the master password, once, when it is needed.
 
-        Without one the program goes on, but nothing is remembered.
+        Without one the program goes on, but nothing is remembered. Of several
+        tasks only one asks, the answer is for all of them.
         """
+        while not self.logins.asking.acquire(timeout=0.2):
+            self.meanwhile()
+
+        try:
+            self.ask_master()
+        finally:
+            self.logins.asking.release()
+
+    def ask_master(self):
+        """Do that, when no other task did it meanwhile."""
         if self.logins.is_open or self.without_saved:
             return
 
@@ -817,6 +840,9 @@ class Work:
 
     def forget_removed(self, name):
         """Drop the lines with remove=yes when there is nothing left of it."""
+        # The files may have been changed while the switch was
+        self.config.sync()
+
         for kind in KINDS:
             for line in self.config.of_kind(kind, name):
                 if line.removed and not self.on_devices(line) and all(place in self.states for place in self.places(line)):
@@ -954,9 +980,13 @@ class Work:
 
         return made
 
-    def look(self, name, what):
-        """Log in to a switch, read it, and return WHAT(driver, state)."""
+    def look(self, name, what, only=False):
+        """Log in to a switch, read it, and return WHAT(driver, state).
+
+        With ONLY nothing else than that is done, so it can be stopped.
+        """
         driver = None
+        self.reading = only
 
         try:
             driver = self.connect(name)
@@ -967,6 +997,7 @@ class Work:
             self.failed[name] = str(error)
             raise
         finally:
+            self.reading = False
             self.leave(driver)
 
     def take_backups(self, names, say):
@@ -1038,7 +1069,7 @@ class Work:
         if old.name not in self.config.switches:
             raise ConfigError(f"{old.name} is not in switches.conf any more")
 
-        return compare(before, self.look(old.name, lambda driver, state: self.snapshot(old.name, driver, state, "")[1:]))
+        return compare(before, self.look(old.name, lambda driver, state: self.snapshot(old.name, driver, state, "")[1:], True))
 
     def backup_file(self, backup):
         """Return the name and the content for the web page of the device."""
@@ -1191,6 +1222,9 @@ class Work:
         the files cannot say. GROUP may be empty for a device without VLANs.
         """
         state = self.refresh(name)
+
+        # Asking can take a minute, the files may be others now
+        self.config.sync()
         self.import_notes = []
         odd = self.import_vlans(name, group, state) if group else []
 

@@ -35,7 +35,8 @@ cd NetConfig
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
 | `N` | [another name](#another-name) for the switch, or on the row of a stack for the stack; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
-| `r`, `R` | ask the switch how it is configured; every switch. The line below shows what it is asked for and for how long, `Esc` stops it. |
+| `r`, `R` | ask the switch how it is configured; every switch. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
+| `v` | the [tasks](#tasks-in-the-background): what goes on in the background, and how it ended |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
 | `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
@@ -52,6 +53,31 @@ Without the full screen: `netconfig --plan`, `--apply` (with
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
 each for the switches or stacks named, or for all. For one backup:
 `--compare`, `--restore`, `--export`.
+
+## Tasks in the background
+
+What takes its time at a switch is a task: asking it, a deploy, a save, a move,
+a backup, a restore, an import. A box shows how far it is. `b` leaves it alone:
+it goes on in the background, and the line at the bottom of every page has its
+progress and its time. `r` and `R` go there at once.
+
+- `v` on any page lists the tasks since the start, also those that are over.
+  Enter opens one: what it did, or the changes that it found, to deploy them
+  from there. `x` stops one.
+- Tasks for different switches go on side by side. One for a switch that is
+  busy waits for its turn, in the order they were started.
+- What only asks can be stopped at any time, and so can what still waits. A
+  change at a switch cannot: nobody would know how the switch is then. Of a
+  move the looking for the switch can be stopped.
+- The files can be changed meanwhile. A deploy makes what its list showed; when
+  the files or the switch are not as they were then, it does nothing.
+- When a task needs a password it is asked for on the page you are on. In the
+  middle of a box or a text it waits until that is closed.
+- `q` during a change asks whether to stay, or to quit as soon as it is over. When
+  the terminal is closed the change comes to its end too, and what still waited
+  for its turn is not started.
+
+The web page has the same: the button at the top, or `v`.
 
 ## Another name
 
@@ -544,7 +570,7 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
   shows in the other within a second or two. A change made on top of files that
   somebody else has just changed is refused, not written over theirs. Only one
   at a time talks to a device, the other waits for it.
-- A deploy goes on when the browser is closed, the log (`v`) shows how it went.
+- [Tasks](#tasks-in-the-background) go on when the browser is closed, the log (`v`) shows how they went.
 - Who did what is in `~/.local/state/netconfig/web-audit.log`.
 
 ### A stronger login
@@ -701,8 +727,9 @@ turned off. To bring it to 10.0.20.5 in VLAN 20:
    VLAN 20. netconfig waits up to 10 minutes, checks that it is the same switch,
    and only then saves. switches.conf has the new address.
 
-While it goes on every step is shown with its time. Esc stops the looking for
-the switch at its new place, nothing else.
+While it goes on every step is shown with its time, also
+[in the background](#tasks-in-the-background). Esc stops the looking for the switch
+at its new place, nothing else.
 
 The switch has no single setting for both, so it gets the address first and the
 VLAN last, and is asked in between. When contact is lost there, it is told where
@@ -790,6 +817,7 @@ python3 tests/test_move.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
 python3 tests/test_strong.py
+python3 tests/test_tasks.py
 python3 tests/test_tls.py
 python3 tests/test_web.py
 ```

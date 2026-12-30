@@ -25,6 +25,7 @@ import urllib.parse
 from collections import Counter
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
+from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
 from ..grid import Grid
 from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, check_line
@@ -34,7 +35,6 @@ from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
-from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, look_at, open_logins, rename_secret, rename_switch, restore, show_client, take, wifi_password
 
 STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
 PORT = 8481
@@ -952,7 +952,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def post_look(self, session, body):
         """Look what kind of device a new one is."""
         address = word_of(body, "address")
-        return self.started(session.desk.start("look", f"Look what {address} is", look_at, address, word_of(body, "via", False), word_of(body, "user", False)))
+        return self.started(session.desk.start("look", f"Look what {address} is", [], look_at, address, word_of(body, "via", False), word_of(body, "user", False)))
 
     def post_changes(self, session, body):
         """Show what would change."""
@@ -969,6 +969,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         job = session.desk.save(self.names(session, body))
         self.audit(session, job.title)
         return self.started(job)
+
+    def post_stop(self, session, body):
+        """Stop a job that only looks, or that waits."""
+        session.desk.stop(self.number(body.get("job")))
 
     def post_answer(self, session, body):
         """The answer to what a job asks."""
@@ -987,7 +991,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if group and not NAME_RE.match(group):
             raise Refused(400, "the name of a group has letters, digits and _ . - only")
 
-        return self.started(session.desk.start("import", f"Import {name}", import_one, name, group))
+        return self.started(session.desk.import_one(name, group))
 
     def post_logins(self, session, body):
         """The logins, and the master password."""
@@ -995,10 +999,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if what in ("set", "forget"):
             name = self.switch(session, body.get("name"))
-            job = session.desk.start("login", f"Login of {name}", log_in, name, word_of(body, "user")) if what == "set" else session.desk.start("login", f"Clear the password for {name}", forget, name)
+            job = session.desk.log_in(name, word_of(body, "user")) if what == "set" else session.desk.start("login", f"Clear the password for {name}", [name], forget, name)
         elif what in ("open", "change", "clear"):
             title, work = {"open": ("Open the saved logins", open_logins), "change": ("Change the master password", change_master), "clear": ("Clear the master password", clear_master)}[what]
-            job = session.desk.start("logins", title, work)
+            job = session.desk.start("logins", title, [] if what == "open" else None, work)
         else:
             raise Refused(400, "no such thing")
 
@@ -1013,7 +1017,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name not in session.desk.work.states:
             raise Refused(409, f"{name} was never asked")
 
-        return self.started(session.desk.start("take", f"Take {key} into the files", take, name, key))
+        return self.started(session.desk.start("take", f"Take {key} into the files", [name], take, name, key))
 
     def post_password(self, session, body):
         """Set the password of a WiFi network."""
@@ -1027,7 +1031,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise ConfigError(f"{line.key} has no password, its security is {line['security']}")
 
         check_password(text)
-        return self.started(session.desk.start("password", f"Password of {line.key}", wifi_password, line.key, text))
+        return self.started(session.desk.start("password", f"Password of {line.key}", [], wifi_password, line.key, text))
 
     def post_phone(self, session, body):
         """Add a phone to a tunnel."""
@@ -1035,12 +1039,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         options = {"via": name, "address": word_of(body, "address"), "full": "yes" if body.get("full") is True else ""}
         tunnel, member = self.word(body, "tunnel"), self.word(body, "member")
         check_line(Line("tunnel", f"{tunnel}/{member}", {key: value for key, value in options.items() if value}), f"{tunnel}/{member}")
-        return self.started(session.desk.start("phone", f"Add {member} to {tunnel}", add_client, tunnel, member, options))
+        return self.started(session.desk.start("phone", f"Add {member} to {tunnel}", [], add_client, tunnel, member, options))
 
     def post_client(self, session, body):
         """Show the file for a phone, with its key."""
         line = self.line(session, "tunnel", body.get("key"))
-        job = session.desk.start("client", f"WireGuard for {line.name}", show_client, line.key)
+        job = session.desk.start("client", f"WireGuard for {line.name}", [], show_client, line.key)
         self.audit(session, job.title)
         return self.started(job)
 
@@ -1048,31 +1052,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def post_backup(self, session, body):
         """Make a backup of switches now."""
-        names = self.names(session, body)
-        return self.started(session.desk.start("backup", f"Back up {names[0] if len(names) == 1 else f'{len(names)} switches'}", back_up, names))
+        return self.started(session.desk.back_up(self.names(session, body)))
 
     def post_compare(self, session, body):
         """Show what is different since a backup, or between two."""
         old = self.backup(session, body.get("id"))
 
         if not body.get("other"):
-            return self.started(session.desk.start("compare", f"{old.name} now, against {old.id}", compare, old, None))
+            return self.started(session.desk.compare(old))
 
         # What came later is always the new one
         old, new = sorted((old, self.backup(session, body["other"])), key=lambda one: one.when)
-        return self.started(session.desk.start("compare", f"From {old.id} to {new.id}", compare, old, new))
+        return self.started(session.desk.compare(old, new))
 
     def post_restore(self, session, body):
         """Give a device a backup back."""
         backup = self.backup(session, body.get("id"))
-        job = session.desk.start("restore", f"Restore {backup.id}", restore, backup)
+        job = session.desk.restore(backup)
         self.audit(session, job.title)
         return self.started(job)
 
     def post_export(self, session, body):
         """Open a backup for a download."""
         backup = self.backup(session, body.get("id"))
-        job = session.desk.start("export", f"Download {backup.id}", export, backup)
+        job = session.desk.start("export", f"Download {backup.id}", [], export, backup)
 
         # An older one is not kept open for longer than it is needed
         for other in session.desk.jobs[:-1]:
@@ -1083,7 +1086,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def post_encrypt(self, session, _):
         """Encrypt the backups that are not."""
-        return self.started(session.desk.start("encrypt", "Encrypt the backups", encrypt))
+        return self.started(session.desk.start("encrypt", "Encrypt the backups", None, encrypt))
 
     def post_deletebackup(self, session, body):
         """Delete a backup."""
@@ -1184,7 +1187,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if wrong:
             raise ConfigError(wrong)
 
-        job = session.desk.start("rename", f"Rename {old} to {new}", rename_switch, old, new)
+        job = session.desk.start("rename", f"Rename {old} to {new}", None, rename_switch, old, new)
         self.audit(session, job.title)
         return self.started(job)
 
@@ -1359,7 +1362,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         answer = {"key": key, "password": kind == "ssid" and not password_there(work, line)}
 
         if old and old.key != key and kind in ("ssid", "tunnel"):
-            answer["job"] = session.desk.start("rename", f"Rename {old.key}", rename_secret, kind, old.key, key).number
+            answer["job"] = session.desk.start("rename", f"Rename {old.key}", None, rename_secret, kind, old.key, key).number
 
         return answer
 
