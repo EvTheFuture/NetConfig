@@ -12,6 +12,10 @@
         data: null,
         // Seconds the clock of the server is ahead of this one
         skew: 0,
+        // The same for the times of signed requests, known before any login
+        clockOff: 0,
+        // This browser can come in again without the password
+        remembered: false,
         filter: "all",
         query: "",
         // The switches picked in the overview, and the ports of a stack
@@ -54,6 +58,7 @@
             [["B"], "make a backup of every switch"],
             [["v"], "what was done since you logged in"],
             [["l"], "the saved logins and the master password"],
+            [["A"], "your own login here: codes, passkeys, remembered browsers"],
             [["e"], "the files as text"],
             [["?"], "these keys"],
         ]],
@@ -190,7 +195,94 @@
         }
     }
 
-    async function api(path, body) {
+    // --- the key of this browser -----------------------------------------------
+
+    // It signs every request, so a copied cookie is of no use elsewhere. The
+    // browser keeps the private half and gives it to nobody, this page neither.
+    let keyPromise = null;
+
+    function pack(bytes) {
+        const text = [...new Uint8Array(bytes)].map((one) => String.fromCharCode(one)).join("");
+        return btoa(text).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    }
+
+    function unpack(text) {
+        return Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (one) => one.charCodeAt(0));
+    }
+
+    function done(request) {
+        return new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async function findKey() {
+        if (!window.crypto || !crypto.subtle) {
+            return null;
+        }
+
+        const make = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+        let pair;
+
+        try {
+            const open = indexedDB.open("netconfig", 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("keys");
+            const store = await done(open);
+            const read = () => done(store.transaction("keys").objectStore("keys").get("browser"));
+            pair = await read();
+
+            if (!pair) {
+                try {
+                    const made = await make();
+                    await done(store.transaction("keys", "readwrite").objectStore("keys").add(made, "browser"));
+                } catch (error) {
+                    // Another tab was faster, its key is there now
+                }
+
+                pair = await read();
+            }
+
+            store.close();
+        } catch (error) {
+            pair = null;
+        }
+
+        // Without a place to keep it, it is good until the page is loaded again
+        pair = pair || await make();
+        return { sign: pair.privateKey, text: pack(await crypto.subtle.exportKey("spki", pair.publicKey)) };
+    }
+
+    function browserKey() {
+        keyPromise = keyPromise || findKey().catch(() => null);
+        return keyPromise;
+    }
+
+    // What proves that a request comes from this browser
+    async function proof(method, path, body) {
+        const key = await browserKey();
+
+        if (!key) {
+            return "";
+        }
+
+        const encode = (text) => new TextEncoder().encode(text);
+        const when = Math.floor(Date.now() / 1000 + state.clockOff);
+        const nonce = pack(crypto.getRandomValues(new Uint8Array(16)));
+        const sum = [...new Uint8Array(await crypto.subtle.digest("SHA-256", encode(body || "")))].map((one) => one.toString(16).padStart(2, "0")).join("");
+        const text = ["netconfig-request", method, path, when, nonce, sum].join("\n");
+        return `${when}.${nonce}.${pack(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.sign, encode(text)))}`;
+    }
+
+    // An address for what the browser fetches by itself
+    async function signedPath(path) {
+        return `${path}${path.includes("?") ? "&" : "?"}proof=${await proof("GET", path)}`;
+    }
+
+    // These tell by themselves what a refused login means
+    const LOGIN_PATHS = ["/api/login", "/api/resume", "/api/session"];
+
+    async function api(path, body, again) {
         const options = { credentials: "same-origin", headers: {} };
 
         if (body !== undefined) {
@@ -198,6 +290,12 @@
             options.headers["Content-Type"] = "application/json";
             options.headers["X-Netconfig-Token"] = state.token;
             options.body = JSON.stringify(body);
+        }
+
+        const signed = await proof(options.method || "GET", path, options.body);
+
+        if (signed) {
+            options.headers["X-Netconfig-Proof"] = signed;
         }
 
         let response;
@@ -216,7 +314,13 @@
             data = {};
         }
 
-        if (response.status === 401 && path !== "/api/login") {
+        // The clock here is wrong: go by that of the server
+        if (response.status === 401 && data.clock && !again) {
+            state.clockOff = data.clock - Date.now() / 1000;
+            return api(path, body, true);
+        }
+
+        if (response.status === 401 && !LOGIN_PATHS.includes(path)) {
             showLogin();
         }
 
@@ -244,13 +348,13 @@
         let answer = await api(path, body);
 
         while (!answer.ok && answer.data.password) {
-            const password = await askPassword(answer.data.error);
+            const given = await askPassword(answer.data.error, answer.data.passkey);
 
-            if (password === null) {
+            if (given === null) {
                 return null;
             }
 
-            answer = await api(path, { ...body, password });
+            answer = await api(path, { ...body, ...given });
         }
 
         if (!answer.ok) {
@@ -452,19 +556,62 @@
         return node;
     }
 
-    // The password of the page once more; null when it was not given
-    function askPassword(text) {
+    // The password of the page once more, or a passkey; null for neither
+    function askPassword(text, passkey) {
         return new Promise((resolve) => {
             const input = textInput("", "password");
+            const first = text.endsWith("to confirm");
             let given = null;
             input.autocomplete = "current-password";
-            box("Confirm it", [field("The password you log in here with", input, text === "wrong password" ? "" : "It is not asked for again for two minutes.")], [
+            const self = box("Confirm it", [field("The password you log in here with", input, first ? "It is not asked for again for two minutes." : "")], [
                 ["Go on", "primary", () => {
-                    given = input.value;
+                    given = input.value ? { password: input.value } : null;
                 }],
-            ], { onClose: () => resolve(given || null) }).wrong(text === "wrong password" ? text : "");
+            ], { onClose: () => resolve(given) });
+
+            if (passkey && window.PublicKeyCredential) {
+                self.foot.prepend(button("Use a passkey", async () => {
+                    try {
+                        given = { passkey: await usePasskey(passkey) };
+                        self.close();
+                    } catch (error) {
+                        self.wrong(passkeyError(error));
+                    }
+                }));
+            }
+
+            self.wrong(first ? "" : text);
             input.focus();
         });
+    }
+
+    // --- passkeys ----------------------------------------------------------------
+
+    function passkeyError(error) {
+        return error.name === "NotAllowedError" ? "No passkey was given." : error.name === "InvalidStateError" ? "That device has a passkey for you already." : `That did not work: ${error.message}`;
+    }
+
+    // Let a passkey sign what the server asks for
+    async function usePasskey(ask) {
+        const one = await navigator.credentials.get({ publicKey: { challenge: unpack(ask.challenge), rpId: ask.host, userVerification: "required" } });
+        const { response } = one;
+        return { id: pack(one.rawId), client: pack(response.clientDataJSON), data: pack(response.authenticatorData), signature: pack(response.signature) };
+    }
+
+    async function makePasskey(ask) {
+        const one = await navigator.credentials.create({
+            publicKey: {
+                challenge: unpack(ask.challenge),
+                rp: { id: ask.host, name: "netconfig" },
+                user: { id: unpack(ask.account), name: ask.user, displayName: ask.user },
+                pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+                excludeCredentials: ask.known.map((id) => ({ type: "public-key", id: unpack(id) })),
+                authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+                attestation: "none",
+            },
+        });
+        const { response } = one;
+        return { id: pack(one.rawId), client: pack(response.clientDataJSON), data: pack(response.getAuthenticatorData()), key: pack(response.getPublicKey()) };
     }
 
     // --- jobs -------------------------------------------------------------------
@@ -540,9 +687,9 @@
             one.buttons([["Deploy", "primary", deploy(false)], ["Deploy and save", "", deploy(true)]], "Cancel");
             one.foot.title = "Without saving, a restart of the switch goes back to how it was";
         } else if (job.file) {
-            one.buttons([["Download", "primary", () => {
+            one.buttons([["Download", "primary", async () => {
                 const link = el("a");
-                link.href = "/api/download" + query({ id: job.id });
+                link.href = await signedPath("/api/download" + query({ id: job.id }));
                 link.download = job.file;
                 link.click();
             }]], "Close");
@@ -649,9 +796,87 @@
         $("app").hidden = true;
         $("login").hidden = false;
         $("login-password").value = "";
-        $("login-error").hidden = !message;
-        $("login-error").textContent = message || "";
-        $("login-user").focus();
+        $("login-code").value = "";
+        $("login-second").hidden = true;
+        $("login-resume").hidden = !state.remembered;
+        $("login-resume").textContent = `Go on as ${state.user}`;
+        loginError(message);
+        (state.remembered ? $("login-resume") : $("login-user")).focus();
+    }
+
+    function loginError(text) {
+        $("login-error").hidden = !text;
+        $("login-error").textContent = text || "";
+    }
+
+    // Show what the server can do for a login
+    function offer(data) {
+        $("login-keep").hidden = !data.keys;
+        $("login-passkey").hidden = !data.passkey || !window.PublicKeyCredential;
+    }
+
+    async function logIn(values) {
+        const key = await browserKey();
+        const remember = $("login-remember").checked;
+        const answer = await api("/api/login", { ...values, key: key ? key.text : "", remember });
+        const { data } = answer;
+
+        if (answer.ok) {
+            state.remembered = remember && !$("login-keep").hidden;
+            $("login-password").value = "";
+            $("login-code").value = "";
+            enter(data);
+        } else if (data.second) {
+            // The password was right, that is not all
+            $("login-second").hidden = false;
+            $("login-second").firstElementChild.textContent = data.second.code ? "Code from your app, or a recovery code" : "Use your passkey, or type a recovery code";
+            $("login-passkey").hidden = !data.second.passkey || !window.PublicKeyCredential;
+            loginError("");
+            $("login-code").focus();
+        } else if (data.again) {
+            $("login-code").value = "";
+            loginError(data.error);
+            $("login-code").focus();
+        } else {
+            state.remembered = false;
+            showLogin(data.error || "that did not work");
+        }
+    }
+
+    async function logInWithPasskey() {
+        // What it signs is good for a few minutes only, so it is asked for now
+        const { data } = await api("/api/session");
+
+        if (!data.passkey) {
+            loginError(data.error || "There is no passkey for this address.");
+            return;
+        }
+
+        let passkey;
+
+        try {
+            passkey = await usePasskey(data.passkey);
+        } catch (error) {
+            loginError(passkeyError(error));
+            return;
+        }
+
+        await logIn({ passkey });
+    }
+
+    // Come in again with the key of a remembered browser
+    async function resume() {
+        const key = await browserKey();
+
+        if (!key) {
+            return null;
+        }
+
+        const answer = await api("/api/resume", { key: key.text });
+
+        // Without an answer it may still be
+        state.remembered = answer.ok || (state.remembered && answer.status !== 401);
+        return answer;
     }
 
     function enter(session) {
@@ -660,21 +885,62 @@
         $("login").hidden = true;
         $("app").hidden = false;
         readPlace();
-        state.events = new EventSource("/api/events");
-        state.events.addEventListener("state", (event) => take(JSON.parse(event.data)));
-        state.events.addEventListener("over", () => showLogin("You were logged out: log in again."));
-        state.events.addEventListener("error", () => {
-            $("bar-way").textContent = "no contact, trying again...";
+        listen();
+    }
+
+    async function listen() {
+        const { token } = state;
+        const path = await signedPath("/api/events");
+
+        // Logged out meanwhile
+        if (state.token !== token) {
+            return;
+        }
+
+        const events = new EventSource(path);
+        state.events = events;
+        events.addEventListener("state", (event) => take(JSON.parse(event.data)));
+        events.addEventListener("over", () => showLogin("You were logged out: log in again."));
+        events.addEventListener("error", () => {
+            // The browser would ask with the same signature, which is used up
+            events.close();
+
+            if (state.events === events) {
+                $("bar-way").textContent = "no contact, trying again...";
+                setTimeout(() => listenAgain(events), 3000);
+            }
         });
     }
 
+    async function listenAgain(events) {
+        const answer = state.events === events ? await api("/api/session") : null;
+
+        if (!answer || state.events !== events) {
+            return;
+        }
+
+        if (answer.ok) {
+            listen();
+        } else if (answer.status === 401) {
+            offer(answer.data);
+            showLogin("You were logged out: log in again.");
+        } else {
+            setTimeout(() => listenAgain(events), 3000);
+        }
+    }
+
     async function begin() {
-        const answer = await api("/api/session");
+        let answer = await api("/api/session");
+
+        if (answer.status === 401) {
+            offer(answer.data);
+            answer = answer.data.keys && await resume() || answer;
+        }
 
         if (answer.ok) {
             enter(answer.data);
-        } else if (answer.status !== 401) {
-            showLogin(answer.data.error);
+        } else {
+            showLogin(answer.status === 401 ? "" : answer.data.error);
         }
     }
 
@@ -2234,6 +2500,207 @@
         const self = box("Saved logins", [el("p", "", text), logins.exists ? el("p", "dim", "It encrypts the backups too. It is not saved anywhere: when it is forgotten, clear it. All saved logins go with it and are typed again, encrypted backups stay and still need it.") : null].filter(Boolean), buttons, { wide: true, leave: "Close", careful: true });
     }
 
+    // --- the own login ----------------------------------------------------------------------------------
+
+    async function openAccount() {
+        const body = el("div", "account");
+        const self = box(`Your login, ${state.user}`, [body], [], { wide: true, leave: "Close" });
+
+        const again = async () => {
+            const data = await get("/api/strong");
+
+            if (data && !self.closed) {
+                self.wrong("");
+                body.replaceChildren(...accountParts(data, self, again));
+            }
+        };
+
+        await again();
+    }
+
+    // One thing of the list, with what can be done about it
+    function accountRow(text, note, ...buttons) {
+        const words = el("div");
+        add(words, el("div", "", text), note ? el("div", "dim", note) : null);
+        return add(el("div", "account-row"), words, ...buttons);
+    }
+
+    function accountParts(data, self, again) {
+        // Do something, then show how it is now
+        const doing = (path, body) => async () => {
+            const answer = await send(path, body, self.wrong);
+
+            if (answer) {
+                await again();
+            }
+
+            return answer;
+        };
+        const codes = el("section");
+        const second = data.totp || data.passkeys.length;
+        add(codes, el("h3", "", "Codes from an app"));
+
+        if (data.totp) {
+            codes.append(accountRow("On", "A code is asked for after the password.", button("Turn off", doing("/api/drop_totp", {}))));
+        } else {
+            codes.append(accountRow("Off", second ? "" : "The password alone is enough to log in.", button("Set up", () => setUpCodes(self, again), second ? "" : "primary")));
+        }
+
+        if (second) {
+            codes.append(accountRow(`${plural(data.codes, "recovery code")} left`, "Each lets you in once, when the phone is lost.", button("Make new ones", async () => {
+                const answer = await doing("/api/recovery", {})();
+
+                if (answer) {
+                    showCodes(answer.codes);
+                }
+            })));
+        }
+
+        if (!data.keys) {
+            add(codes, el("p", "dim", "Passkeys and remembered browsers need a package on the computer netconfig runs on: apk add py3-cryptography. Without it a login is a cookie alone."));
+            return [codes];
+        }
+
+        const passkeys = el("section");
+        add(passkeys, el("h3", "", "Passkeys"));
+
+        for (const one of data.passkeys) {
+            const used = one.used ? `used ${age(one.used)} ago` : "not used yet";
+            passkeys.append(accountRow(one.name, `For ${one.host}, ${used}`, button("Remove", doing("/api/drop_passkey", { id: one.id }))));
+        }
+
+        if (!data.host) {
+            passkeys.append(el("p", "dim", "A passkey belongs to a name: open the page by its name, not by a number."));
+        } else if (window.PublicKeyCredential) {
+            passkeys.append(accountRow(data.passkeys.length ? "Another one" : "None yet", `Log in at ${data.host} with a fingerprint, face or PIN, without the password.`, button("Add a passkey", () => addPasskey(self, again))));
+        }
+
+        const browsers = el("section");
+        add(browsers, el("h3", "", "Remembered browsers"));
+
+        for (const one of data.browsers) {
+            const name = one.here ? `${one.name} (this one)` : one.name;
+            browsers.append(accountRow(name, `Used ${age(one.used)} ago from ${one.address}, since ${stamp(one.made)}`, button("Remove", async () => {
+                state.remembered = state.remembered && !one.here;
+                await doing("/api/drop_browser", { id: one.id })();
+            })));
+        }
+
+        if (!data.browsers.length) {
+            browsers.append(el("p", "dim", "None. There is a box for it in the login."));
+        }
+
+        browsers.append(accountRow("Everywhere else", "Forget the other browsers, and log out all that is logged in there.", button("Log out", doing("/api/drop_browser", { id: "others" }))));
+        return [codes, passkeys, browsers];
+    }
+
+    // The recovery codes, which are told once only
+    function showCodes(codes) {
+        const text = codes.join("\n");
+        box("Your recovery codes", [
+            el("p", "", "Write them down or print them, and keep them away from the phone. Each is good for one login in place of a code or a passkey. They are not shown again."),
+            el("pre", "codes", text),
+        ], [
+            ["Copy", "", async () => {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    toast("Copied");
+                } catch (error) {
+                    toast("The browser did not let me copy: select them instead", true);
+                }
+
+                return false;
+            }],
+        ], { leave: "I have them", careful: true });
+    }
+
+    function drawQr(rows) {
+        const dot = 5;
+        const node = el("canvas", "qr");
+        node.width = rows[0].length * dot;
+        node.height = rows.length * dot;
+        node.setAttribute("role", "img");
+        node.setAttribute("aria-label", "QR code with the key, for the app");
+        const paper = node.getContext("2d");
+        paper.fillStyle = "#fff";
+        paper.fillRect(0, 0, node.width, node.height);
+        paper.fillStyle = "#000";
+        rows.forEach((row, y) => [...row].forEach((one, x) => {
+            if (one === "1") {
+                paper.fillRect(x * dot, y * dot, dot, dot);
+            }
+        }));
+        return node;
+    }
+
+    async function setUpCodes(account, again) {
+        const made = await send("/api/new_totp", {}, account.wrong);
+
+        if (!made) {
+            return;
+        }
+
+        const code = textInput("");
+        const link = el("a", "", "Open it in an app on this device");
+        code.inputMode = "numeric";
+        code.autocomplete = "one-time-code";
+        link.href = made.link;
+        const self = box("Codes from an app", [
+            el("p", "", made.rows.length ? "Scan this with an app for codes (Aegis, FreeOTP, a password manager)." : "Type this key into an app for codes (Aegis, FreeOTP, a password manager)."),
+            made.rows.length ? drawQr(made.rows) : null,
+            el("pre", "codes", made.key.match(/.{1,4}/g).join(" ")),
+            link,
+            made.rows.length ? null : el("p", "dim", "For a QR code to scan: apk add libqrencode-tools, on the computer netconfig runs on."),
+            field("The code the app shows now", code),
+        ].filter(Boolean), [
+            ["Turn on", "primary", async () => {
+                const answer = await send("/api/set_totp", { code: code.value }, self.wrong);
+
+                if (!answer) {
+                    return false;
+                }
+
+                await again();
+                toast("From now on a code is asked for");
+
+                if (answer.codes.length) {
+                    showCodes(answer.codes);
+                }
+
+                return undefined;
+            }],
+        ]);
+        code.focus();
+    }
+
+    async function addPasskey(account, again) {
+        const ask = await send("/api/new_passkey", {}, account.wrong);
+
+        if (!ask) {
+            return;
+        }
+
+        let made;
+
+        try {
+            made = await makePasskey(ask);
+        } catch (error) {
+            account.wrong(passkeyError(error));
+            return;
+        }
+
+        const answer = await send("/api/add_passkey", made, account.wrong);
+
+        if (answer) {
+            await again();
+            toast("The passkey is good for logins now");
+
+            if (answer.codes.length) {
+                showCodes(answer.codes);
+            }
+        }
+    }
+
     async function editFile(name) {
         const choose = el("select");
         const text = el("textarea");
@@ -2397,6 +2864,8 @@
             openPanel({ type: "jobs" });
         } else if (key === "l") {
             openLogins();
+        } else if (key === "A") {
+            openAccount();
         } else if (key === "e") {
             editFile();
         } else if (key === "?") {
@@ -2441,19 +2910,32 @@
 
     $("login-form").addEventListener("submit", async (event) => {
         event.preventDefault();
-        const answer = await api("/api/login", { user: $("login-user").value.trim(), password: $("login-password").value });
+        await logIn({ user: $("login-user").value.trim(), password: $("login-password").value, code: $("login-second").hidden ? "" : $("login-code").value.trim() });
+    });
 
-        if (answer.ok) {
-            $("login-password").value = "";
+    // Another name or password starts from the beginning
+    for (const name of ["login-user", "login-password"]) {
+        $(name).addEventListener("input", () => {
+            $("login-second").hidden = true;
+        });
+    }
+
+    $("login-passkey").addEventListener("click", logInWithPasskey);
+    $("login-resume").addEventListener("click", async () => {
+        const answer = await resume();
+
+        if (answer && answer.ok) {
             enter(answer.data);
         } else {
-            showLogin(answer.data.error || "that did not work");
+            showLogin(answer && answer.status !== 401 ? answer.data.error : "This browser is not remembered any more: log in again.");
         }
     });
 
     $("btn-logout").addEventListener("click", async () => {
+        state.remembered = false;
         await api("/api/logout", {});
         showLogin();
+        offer((await api("/api/session")).data);
     });
 
     $("btn-refresh-all").addEventListener("click", () => {
@@ -2475,6 +2957,7 @@
     $("btn-backups").addEventListener("click", () => goBackups(""));
     $("btn-files").addEventListener("click", () => editFile());
     $("btn-logins").addEventListener("click", openLogins);
+    $("btn-account").addEventListener("click", openAccount);
     $("btn-jobs").addEventListener("click", () => openPanel({ type: "jobs" }));
     $("btn-keys").addEventListener("click", showKeys);
     $("btn-add").addEventListener("click", addSwitch);
@@ -2487,6 +2970,5 @@
 
     // How long ago the switches were asked goes on by itself
     setInterval(render, 30000);
-    showLogin();
     begin();
 }());

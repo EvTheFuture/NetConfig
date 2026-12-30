@@ -5,6 +5,7 @@ HTTPS and may listen on the network.
 """
 
 import argparse
+import base64
 import getpass
 import hashlib
 import hmac
@@ -14,6 +15,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import sys
@@ -28,7 +30,7 @@ from ..lines import KINDS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
 from ..pages import check_password, password_there
 from ..routes import WAIT_S, Route, write_routes
-from . import data, tls
+from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
 from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, open_logins, rename_secret, restore, show_client, take, wifi_password
 
@@ -52,7 +54,7 @@ HELLO_S = 10
 HOST_RE = re.compile(r"(?:\[(?P<six>[0-9A-Fa-f:.]+)\]|(?P<name>[A-Za-z0-9.-]+))(?::[0-9]{1,5})?")
 
 # What wants the password of the page again
-CONFIRM = ("client", "deletebackup", "deploy", "export", "file", "logins", "restore", "save", "ways")
+CONFIRM = ("client", "deletebackup", "deploy", "drop_passkey", "drop_totp", "export", "file", "logins", "new_passkey", "new_totp", "recovery", "restore", "save", "ways")
 
 # What the page consists of: nothing else is served from the disk
 FILES = {
@@ -121,6 +123,8 @@ class App:
 
     def __init__(self, users, certificate=None, verbose=False):
         self.users = users
+        self.strong = strong.Strong(strong_file())
+        self.challenges = strong.Challenges()
         self.sessions = Sessions()
         self.limiter = Limiter()
         self.verbose = verbose
@@ -226,6 +230,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 60
     app = None
 
+    # The body as it came, for the signature
+    raw = b""
+
     def version_string(self):
         """Do not name the version of Python."""
         return "netconfig-web"
@@ -274,12 +281,72 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except http.cookies.CookieError:
             jar = {}
 
-        session = self.app.sessions.get(jar[self.app.cookie].value if self.app.cookie in jar else "", use)
+        session = self.app.sessions.get(jar[self.app.cookie].value if self.app.cookie in jar else "", False)
 
         if not session:
-            raise Refused(401, "log in first")
+            raise Refused(401, "log in first", **self.ways_in())
+
+        if session.key and not session.fresh(self.proof(session.key), 2 * strong.PROOF_S + 1):
+            raise Refused(401, "this request came before")
+
+        # A copied cookie does not keep a login alive
+        if use:
+            session.used = time.time()
 
         return session
+
+    def proof(self, key):
+        """Check that the key of the browser signed this request; return its nonce."""
+        # What starts by itself, like a download, has it in the address
+        path, _, late = self.path.partition("&proof=" if "&proof=" in self.path else "?proof=")
+
+        try:
+            when, nonce = strong.check_proof(key, late or self.headers.get("X-Netconfig-Proof", ""), self.command, path, self.raw)
+        except ValueError as error:
+            raise Refused(401, "not from the browser that logged in: log in again", **self.ways_in()) from error
+
+        if abs(time.time() - when) > strong.PROOF_S:
+            # The clock of the browser may be wrong, it signs again with this one
+            raise Refused(401, "the clock of this browser is wrong", clock=time.time())
+
+        return nonce
+
+    @property
+    def passkey_host(self):
+        """Return the name that a passkey is made for here, "" for none."""
+        return strong.passkey_host(self.headers.get("Host", "").lower()) if strong.usable() else ""
+
+    def ways_in(self):
+        """Tell the login form what it can offer."""
+        host = self.passkey_host
+        there = host and any(entry["host"] == host for one in self.app.strong.load().values() for entry in one.get("passkeys", []))
+        return {"keys": strong.usable(), "passkey": self.passkey_ask("login") if there else None}
+
+    def passkey_ask(self, purpose):
+        """Return what the page hands to a passkey."""
+        return {"host": self.passkey_host, "challenge": self.app.challenges.new(purpose)}
+
+    def check_passkey(self, answer, purpose, user=None):
+        """Return whose passkey signed, None when it is not good."""
+        if not strong.usable() or not isinstance(answer, dict):
+            return None
+
+        owner, entry = self.app.strong.find_passkey(answer.get("id"))
+
+        if not entry or (user and owner != user):
+            return None
+
+        try:
+            count = strong.check_passkey(entry, answer, purpose, self.app.challenges, self.origins(), self.passkey_host)
+        except ValueError:
+            return None
+
+        self.app.strong.use_passkey(owner, entry["id"], count)
+        return owner
+
+    def origins(self):
+        """Return where the page is, as a browser says it. The host was checked."""
+        return (f"{self.app.scheme}://{self.headers.get('Host', '')}".lower(),)
 
     def check_host(self):
         """Refuse another name that leads to this computer."""
@@ -290,9 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def check_page(self):
         """Refuse a change that does not come from the page itself."""
         # The host was checked before, so this is the page with its port
-        origin = f"{self.app.scheme}://{self.headers.get('Host', '')}".lower()
-
-        if self.headers.get("Origin", "").lower() != origin or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        if self.headers.get("Origin", "").lower() not in self.origins() or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
             self.close_connection = True
             raise Refused(403, "not from this page")
 
@@ -304,7 +369,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             raise Refused(413, "no body, or too much of it")
 
-        raw = self.rfile.read(int(size))
+        raw = self.raw = self.rfile.read(int(size))
 
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             raise Refused(415, "JSON only")
@@ -324,15 +389,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if time.time() < session.password_until:
             return
 
-        password = body.get("password")
+        password, passkey = body.get("password"), body.get("passkey")
         key = "confirm:" + session.user
+        host = self.passkey_host
+        purpose = "confirm:" + session.token
 
-        if not isinstance(password, str) or not password:
-            raise Refused(403, "your password again, to confirm", password=True)
+        def refuse(text):
+            """Say what is wrong, and what can be given."""
+            there = host and any(entry["host"] == host for entry in self.app.strong.of(session.user)["passkeys"])
+            raise Refused(403, text, password=True, passkey=self.passkey_ask(purpose) if there else None)
+
+        if not passkey and (not isinstance(password, str) or not password):
+            refuse("your password again, to confirm")
 
         with self.app.login_lock:
             wait = self.app.limiter.blocked(key)
-            good = not wait and len(password) <= 1024 and self.app.users.verify(session.user, password)
+
+            if wait:
+                good = False
+            elif passkey:
+                good = self.check_passkey(passkey, purpose, session.user)
+            else:
+                good = len(password) <= 1024 and self.app.users.verify(session.user, password)
 
             if good:
                 self.app.limiter.good(key)
@@ -340,12 +418,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.app.limiter.fail(key)
 
         if wait:
-            raise Refused(403, f"too many wrong passwords: try again in {wait // 60 + 1} minutes", password=True)
+            refuse(f"too many wrong passwords: try again in {wait // 60 + 1} minutes")
 
         if not good:
-            self.audit(session, f"{what} refused, wrong password")
+            self.audit(session, f"{what} refused, wrong {'passkey' if passkey else 'password'}")
             time.sleep(0.5)
-            raise Refused(403, "wrong password", password=True)
+            refuse("this passkey is not good here" if passkey else "wrong password")
 
         session.password_until = time.time() + STEP_UP_S
 
@@ -363,6 +441,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def get(self):
         """Answer a GET."""
+        self.raw = b""
         self.check_host()
         url = urllib.parse.urlsplit(self.path)
         path = url.path
@@ -579,12 +658,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/login":
             return self.login(body)
 
+        if path == "/api/resume":
+            return self.resume(body)
+
         session = self.session()
 
         if not hmac.compare_digest(self.headers.get("X-Netconfig-Token", "").encode("utf-8"), session.page_token.encode("utf-8")):
             raise Refused(403, "the page is out of date: load it again")
 
         if path == "/api/logout":
+            # Who logs out does not want to be let in again by itself
+            self.app.strong.forget_key(session.key)
             self.app.sessions.drop(session)
             self.audit(session, "logout")
             self.say({}, more=[self.app.set_cookie("", "Max-Age=0; ")])
@@ -606,31 +690,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         return values or {}
 
-    def login(self, body):
-        """Start a session for a user and a password."""
-        user, password = body.get("user"), body.get("password")
-        address = self.client_address[0]
+    def key_of(self, body):
+        """Return the key of a browser that logs in, "" without the package."""
+        if not strong.usable():
+            return ""
 
-        if not isinstance(user, str) or not isinstance(password, str) or len(password) > 1024:
+        key = body.get("key")
+
+        try:
+            strong.browser_key(key)
+        except ValueError as error:
+            raise Refused(400, "this browser gave no key to sign with, and netconfig needs one") from error
+
+        self.proof(key)
+        return key
+
+    def who(self, body, shown):
+        """Check a login; return (user, how), user None for a wrong one.
+
+        With HOW empty the password was right, and something more is needed.
+        """
+        if body.get("passkey"):
+            return self.check_passkey(body["passkey"], "login"), "passkey"
+
+        if shown == "?" or not self.app.users.verify(shown, body.get("password", "")):
+            return None, "password"
+
+        if not self.app.strong.needs_second(shown):
+            return shown, "password"
+
+        if not body.get("code"):
+            return shown, ""
+
+        how = self.app.strong.take_code(shown, body["code"])
+        return (shown, how) if how else (None, "code")
+
+    def login(self, body):
+        """Start a session for a password, with a code when there is one, or a passkey."""
+        address = self.client_address[0]
+        user, password, code = (body.get(key, "") for key in ("user", "password", "code"))
+
+        if not all(isinstance(text, str) and len(text) <= 1024 for text in (user, password, code)):
             raise Refused(400, "a user and a password")
 
-        shown = user if USER_RE.match(user) else "?"
+        key = self.key_of(body)
+        shown = user if USER_RE.match(user) and not body.get("passkey") else "?"
         net = net_of(address)
         keys = ["from:" + net]
 
         # Others who try a name must not lock out its owner
-        if (shown, net) not in self.app.known:
+        if (shown, net) not in self.app.known and not body.get("passkey"):
             keys.append("user:" + shown)
 
         with self.app.login_lock:
             wait = max(self.app.limiter.blocked(key) for key in keys)
-            good = not wait and shown != "?" and self.app.users.verify(user, password)
+            found, how = (None, "") if wait else self.who(body, shown)
 
-            for key in keys if not wait else ():
-                (self.app.limiter.good if good else self.app.limiter.fail)(key)
+            # The password alone is no reason to forget the wrong codes
+            if not wait and how:
+                for one in keys:
+                    (self.app.limiter.good if found else self.app.limiter.fail)(one)
 
-            if good:
-                self.app.known.add((user, net))
+                if found:
+                    self.app.known.add((found, net))
 
         if wait:
             # Once in each pause, or the log could be filled from outside
@@ -639,16 +761,131 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             raise Refused(429, f"too many failed logins: try again in {wait // 60 + 1} minutes")
 
-        if not good:
-            self.app.audit(shown, address, "login failed")
+        if not found:
+            self.app.audit(shown, address, f"login failed, wrong {how}")
             time.sleep(0.5)
-            raise Refused(401, "wrong user or password")
+            raise Refused(401, {"code": "wrong code, or one that was used", "passkey": "this passkey is not known here"}.get(how, "wrong user or password"), again=how == "code")
 
-        session = Session(user, Desk(lambda what: self.app.audit(user, address, what)))
+        if not how:
+            host = self.passkey_host
+            has = self.app.strong.of(found)
+            mine = host and any(entry["host"] == host for entry in has["passkeys"])
+            raise Refused(401, "", second={"code": bool(has["totp"]), "passkey": self.passkey_ask("login") if mine else None})
+
+        if key:
+            # A browser is remembered for one account, the last one
+            self.app.strong.forget_key(key)
+
+            if body.get("remember") is True:
+                self.app.strong.remember(found, key, strong.browser_name(self.headers.get("User-Agent", "")), address)
+
+        return self.welcome(found, key, f"login with {how}")
+
+    def resume(self, body):
+        """Start a session for a browser that is remembered."""
+        key = self.key_of(body)
+        user = self.app.strong.find_browser(key) if key else None
+
+        if not user or user not in self.app.users.load():
+            raise Refused(401, "log in first", **self.ways_in())
+
+        self.app.strong.use_browser(user, key, self.client_address[0])
+        self.app.known.add((user, net_of(self.client_address[0])))
+        return self.welcome(user, key, "login of a remembered browser")
+
+    def welcome(self, user, key, what):
+        """Start the session."""
+        address = self.client_address[0]
+        session = Session(user, Desk(lambda text: self.app.audit(user, address, text)), key)
         self.app.sessions.add(session)
-        self.app.audit(user, address, "login")
+        self.app.audit(user, address, what)
         self.say({"user": user, "token": session.page_token}, more=[self.app.set_cookie(session.token)])
         return None
+
+    # What makes the own login stronger
+
+    def get_strong(self, session, _):
+        """What the account has."""
+        one = self.app.strong.of(session.user)
+        passkeys = [{"id": entry["id"], **{key: entry[key] for key in ("name", "host", "made", "used")}} for entry in one["passkeys"]]
+        browsers = [{"id": strong.browser_id(entry["key"]), "here": entry["key"] == session.key, **{key: entry[key] for key in ("name", "address", "made", "used")}} for entry in one["browsers"]]
+        return {"keys": strong.usable(), "host": self.passkey_host, "totp": bool(one["totp"]), "codes": len(one["codes"]), "passkeys": passkeys, "browsers": browsers}
+
+    def post_new_totp(self, session, _):
+        """Make a key for an app. It counts after a code of it was typed."""
+        session.new_totp = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
+        link = strong.totp_link(session.new_totp, session.user, socket.gethostname())
+        return {"key": session.new_totp, "link": link, "rows": strong.qr_rows(link)}
+
+    def post_set_totp(self, session, body):
+        """Ask for codes of that key from now on."""
+        code = strong.plain_code(text_of(body, "code"))
+        step = strong.step_of(session.new_totp, code) if session.new_totp and re.fullmatch(r"[0-9]{6}", code) else None
+
+        if not step:
+            raise Refused(409, "this is not the code of now: is the time of the phone and of this computer right?")
+
+        codes = self.app.strong.set_totp(session.user, session.new_totp, step)
+        session.new_totp = ""
+        self.audit(session, "codes of an app are asked for now")
+        return {"codes": codes}
+
+    def post_drop_totp(self, session, _):
+        """Ask for no codes any more."""
+        self.app.strong.change(session.user, lambda one: one.update(totp=None))
+        self.audit(session, "codes of an app are not asked for any more")
+
+    def post_recovery(self, session, _):
+        """Make new recovery codes, the old ones are not good any more."""
+        if not self.app.strong.needs_second(session.user):
+            raise Refused(409, "there is nothing to recover from yet")
+
+        self.audit(session, "new recovery codes")
+        return {"codes": self.app.strong.recovery(session.user)}
+
+    def post_new_passkey(self, session, _):
+        """Begin to make a passkey."""
+        if not self.passkey_host:
+            raise Refused(409, "a passkey needs a name in the address, not a number" if strong.usable() else "passkeys need a package on the computer netconfig runs on: apk add py3-cryptography")
+
+        known = [entry["id"] for entry in self.app.strong.of(session.user)["passkeys"] if entry["host"] == self.passkey_host]
+        return {**self.passkey_ask("new:" + session.token), "user": session.user, "account": strong.pack(hashlib.sha256(session.user.encode("utf-8")).digest()), "known": known}
+
+    def post_add_passkey(self, session, body):
+        """Take the passkey that was made."""
+        name = text_of(body, "name", 60) or strong.browser_name(self.headers.get("User-Agent", ""))
+
+        try:
+            entry = strong.new_passkey(body, "new:" + session.token, self.app.challenges, self.origins(), self.passkey_host)
+        except ValueError as error:
+            raise Refused(409, f"the passkey was not taken: {error}") from error
+
+        if self.app.strong.find_passkey(entry["id"])[1]:
+            raise Refused(409, "this passkey is known already")
+
+        codes = self.app.strong.add_passkey(session.user, {**entry, "name": name})
+        self.audit(session, f"a new passkey: {name}")
+        return {"codes": codes}
+
+    def post_drop_passkey(self, session, body):
+        """Take a passkey no more."""
+        wanted = text_of(body, "id", 2000)
+        self.app.strong.change(session.user, lambda one: one.update(passkeys=[entry for entry in one["passkeys"] if entry["id"] != wanted]))
+        self.audit(session, "a passkey was removed")
+
+    def post_drop_browser(self, session, body):
+        """Forget a browser and end its logins, or all but this one."""
+        wanted = text_of(body, "id")
+        keys = {entry["key"] for entry in self.app.strong.of(session.user)["browsers"] if entry["key"] != session.key}
+
+        if wanted != "others":
+            keys = {entry["key"] for entry in self.app.strong.of(session.user)["browsers"] if strong.browser_id(entry["key"]) == wanted}
+
+        self.app.strong.change(session.user, lambda one: one.update(browsers=[entry for entry in one["browsers"] if entry["key"] not in keys]))
+        self.audit(session, "all other browsers have to log in again" if wanted == "others" else "a remembered browser was removed")
+
+        # Those that are logged in without being remembered go too
+        self.app.sessions.drop_where(lambda one: one.user == session.user and (one is not session if wanted == "others" else one.key and one.key in keys))
 
     def names(self, session, body):
         """Return the switches that a request is about."""
@@ -1210,6 +1447,11 @@ def users_file():
     return os.path.join(config_dir(), "web-users")
 
 
+def strong_file():
+    """Return the path of what makes the logins stronger."""
+    return os.path.join(config_dir(), "web-strong.json")
+
+
 def ask_password(name):
     """Ask for a new password twice."""
     first = getpass.getpass(f"Password for {name}: ")
@@ -1228,6 +1470,7 @@ def command_line():
     parser = argparse.ArgumentParser(prog="netconfig-web", description="netconfig as a web page: on this computer only, or with a certificate on the network too.")
     parser.add_argument("--add-user", metavar="NAME", help="an account for the page, or a new password for one")
     parser.add_argument("--remove-user", metavar="NAME", help="remove an account")
+    parser.add_argument("--reset-login", metavar="NAME", help="after a lost phone: the password alone is enough again, and no browser is remembered")
     parser.add_argument("--users", action="store_true", help="the accounts there are")
     parser.add_argument("--make-cert", metavar="NAME", nargs="+", help="make a certificate for the names and addresses this computer is reached by")
     parser.add_argument("--install-cert", metavar="FILE", nargs="+", help="use this certificate: the files with its chain and its key, - reads them from standard input")
@@ -1363,7 +1606,7 @@ def main():
         for path in move_old_files():
             print(f"netconfig-web: the files of switchctl are in {path} now", file=sys.stderr)
 
-        for name in (options.add_user, options.remove_user):
+        for name in (options.add_user, options.remove_user, options.reset_login):
             if name is not None and not USER_RE.match(name):
                 raise ConfigError("a name has lower case letters, digits and . _ - and starts with a letter")
 
@@ -1378,6 +1621,8 @@ def main():
             with locked("web-users"):
                 users.add(options.add_user, password)
 
+            # Whoever knew the old one may be remembered somewhere
+            strong.Strong(strong_file()).forget_browsers(options.add_user)
             print(f"{options.add_user} can log in now")
         elif options.remove_user:
             with locked("web-users"):
@@ -1386,7 +1631,14 @@ def main():
             if not found:
                 raise ConfigError(f"there is no account {options.remove_user}")
 
+            strong.Strong(strong_file()).remove(options.remove_user)
             print(f"{options.remove_user} is removed")
+        elif options.reset_login:
+            if options.reset_login not in users.load():
+                raise ConfigError(f"there is no account {options.reset_login}")
+
+            strong.Strong(strong_file()).remove(options.reset_login)
+            print(f"{options.reset_login} logs in with the password alone now, and can set up codes and passkeys again")
         elif not users.load():
             raise ConfigError("no account yet: netconfig-web --add-user NAME makes one")
         else:

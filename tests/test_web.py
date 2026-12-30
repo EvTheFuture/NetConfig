@@ -15,11 +15,12 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 import test_all  # noqa: E402
 import test_openwrt  # noqa: E402
+from web_key import Key  # noqa: E402
 
 from nclib.config import Config  # noqa: E402
 from nclib.drivers.omada_es import OmadaEs  # noqa: E402
 from nclib.logins import AESGCM  # noqa: E402
-from nclib.web import accounts, server  # noqa: E402
+from nclib.web import accounts, server, strong  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
 WORD = "a long password"
@@ -31,17 +32,22 @@ class Browser:
     def __init__(self, port):
         self.port = port
         self.cookie = self.token = ""
+        self.key = Key()
 
     def send(self, path, body=None, **headers):
         """Send a request; return the code and the answer."""
+        raw = None if body is None else json.dumps(body)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         every = {"Host": f"localhost:{self.port}", "Cookie": self.cookie}
+
+        if strong.usable():
+            every["X-Netconfig-Proof"] = self.key.proof("GET" if body is None else "POST", path, raw or "")
 
         if body is not None:
             every.update({"Origin": f"http://localhost:{self.port}", "Content-Type": "application/json", "X-Netconfig-Token": self.token})
 
         every.update({name.replace("_", "-"): value for name, value in headers.items()})
-        connection.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), {name: value for name, value in every.items() if value is not None})
+        connection.request("GET" if body is None else "POST", path, raw, {name: value for name, value in every.items() if value is not None})
         answer = connection.getresponse()
         raw = answer.read()
         cookie = answer.getheader("Set-Cookie")
@@ -52,9 +58,9 @@ class Browser:
 
         return answer.status, json.loads(raw) if answer.getheader("Content-Type") == "application/json" else raw
 
-    def login(self, password=WORD):
+    def login(self, password=WORD, **more):
         """Log in."""
-        code, values = self.send("/api/login", {"user": "masa", "password": password})
+        code, values = self.send("/api/login", {"user": "masa", "password": password, "key": self.key.text, **more})
         self.token = values.get("token", "")
         return code
 
@@ -374,7 +380,7 @@ class Switches(Web, unittest.TestCase):
         self.page.login()
         connection = http.client.HTTPConnection("127.0.0.1", self.page.port, timeout=10)
         self.addCleanup(connection.close)
-        connection.request("GET", "/api/events", headers={"Host": f"localhost:{self.page.port}", "Cookie": self.page.cookie})
+        connection.request("GET", "/api/events", headers={"Host": f"localhost:{self.page.port}", "Cookie": self.page.cookie, "X-Netconfig-Proof": self.page.key.proof("GET", "/api/events")})
         answer = connection.getresponse()
 
         def event():

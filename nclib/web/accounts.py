@@ -158,17 +158,39 @@ class Limiter:
 
 
 class Session:
-    """One login. DESK is what it works with."""
+    """One login. DESK is what it works with, KEY signs its requests."""
 
-    def __init__(self, user, desk):
+    def __init__(self, user, desk, key=""):
         self.user = user
         self.desk = desk
+        self.key = key
         self.token = secrets.token_urlsafe(32)
 
         # The page sends it with every change, another page cannot know it
         self.page_token = secrets.token_urlsafe(24)
         self.made = self.used = time.time()
         self.password_until = 0
+
+        # The key for codes that is being set up, until a code of it was typed
+        self.new_totp = ""
+
+        # The signed requests of the last minutes, none is good twice
+        self.proofs = {}
+        self.proofs_lock = threading.Lock()
+
+    def fresh(self, nonce, seconds):
+        """Tell whether a signed request comes for the first time."""
+        now = time.time()
+
+        with self.proofs_lock:
+            if len(self.proofs) > 1000:
+                self.proofs = {one: until for one, until in self.proofs.items() if until > now}
+
+            if self.proofs.get(nonce, 0) > now:
+                return False
+
+            self.proofs[nonce] = now + seconds
+            return True
 
     @property
     def over(self):
@@ -214,6 +236,14 @@ class Sessions:
             over = [session for session in self.live.values() if session.over]
 
         for session in over:
+            self.drop(session)
+
+    def drop_where(self, which):
+        """End those that a function picks."""
+        with self.lock:
+            found = [session for session in self.live.values() if which(session)]
+
+        for session in found:
             self.drop(session)
 
     def clear(self):

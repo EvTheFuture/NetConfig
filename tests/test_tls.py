@@ -16,9 +16,11 @@ import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path[:0] = [ROOT]
+sys.path[:0] = [HERE, ROOT]
 
 # The path has to be set before these can be found
+from web_key import Key, Passkey  # noqa: E402
+
 from nclib.model import ConfigError  # noqa: E402
 from nclib.web import accounts, server, tls  # noqa: E402
 
@@ -171,6 +173,7 @@ class Page(Files):
         tls.make([NAME, "10.0.0.5"])
         users = accounts.Users(server.users_file())
         users.add("masa", WORD)
+        self.key = Key()
         self.app = server.App(users, tls.Tls())
         self.httpd = server.Server(("127.0.0.1", 0), type("Bound", (server.Handler,), {"app": self.app}), self.app)
         self.port = self.httpd.server_port
@@ -187,12 +190,13 @@ class Page(Files):
         connection.sock = context.wrap_socket(plain, server_hostname=NAME)
         serial = connection.sock.getpeercert()["serialNumber"]
         where = f"{host}:{self.port}"
-        every = {"Host": where, **headers}
+        text = None if body is None else json.dumps(body)
+        every = {"Host": where, "X-Netconfig-Proof": self.key.proof("GET" if body is None else "POST", path, text or ""), **headers}
 
         if body is not None:
             every.update({"Origin": origin or f"https://{where}", "Content-Type": "application/json"})
 
-        connection.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), every)
+        connection.request("GET" if body is None else "POST", path, text, every)
         answer = connection.getresponse()
         raw = answer.read()
         connection.close()
@@ -200,7 +204,7 @@ class Page(Files):
 
     def login(self, password=WORD, user="masa", **more):
         """Log in; return the answer."""
-        return self.send("/api/login", {"user": user, "password": password}, **more)[0]
+        return self.send("/api/login", {"user": user, "password": password, "key": self.key.text}, **more)[0]
 
     def test_login(self):
         answer = self.login()
@@ -209,6 +213,25 @@ class Page(Files):
         self.assertTrue(cookie.startswith("__Host-netconfig_session="))
         self.assertIn("; Secure", cookie)
         self.assertEqual(self.send("/api/session", Cookie=cookie.split(";")[0])[0].status, 200)
+
+    def test_passkey_of_a_name(self):
+        def ask(path, body=None):
+            """Send a request; return the code and the answer."""
+            answer, raw, _ = self.send(path, body, Cookie=cookie, **{"X-Netconfig-Token": token})
+            return answer.status, json.loads(raw)
+
+        cookie, token = self.login().getheader("Set-Cookie").split(";")[0], ""
+        token = ask("/api/session")[1]["token"]
+        phone = Passkey(f"https://{NAME}:{self.port}", NAME)
+        made = ask("/api/new_passkey", {"password": WORD})[1]
+        self.assertEqual(made["host"], NAME)
+        self.assertEqual(ask("/api/add_passkey", phone.make(made))[0], 200)
+        cookie = ""
+        login = {"key": self.key.text, "passkey": phone.sign(ask("/api/session")[1]["passkey"])}
+        self.assertEqual(ask("/api/login", login)[0], 200)
+
+        # At another name of the page there is none to offer
+        self.assertIsNone(json.loads(self.send("/api/session", host="localhost")[1])["passkey"])
 
     def test_names(self):
         for host, code in ((NAME, 200), (NAME.upper(), 200), ("10.0.0.5", 200), ("[::1]", 200), ("localhost", 200), ("evil.example", 421), ("[x]", 421), ("", 421)):

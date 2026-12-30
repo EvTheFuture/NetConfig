@@ -325,7 +325,8 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
 - **Accounts** are the page's own, made on the computer with `--add-user`
   (again for a new password), listed with `--users`, removed with
   `--remove-user`. Everyone with an account may do everything. A login ends
-  after 30 minutes without use, and after 12 hours.
+  after 30 minutes without use, and after 12 hours. More than a password for it
+  is set up in the page, see [a stronger login](#a-stronger-login).
 - **The master password** is not needed to start it. The page asks for it the
   first time a saved login is needed, keeps it in memory for that login to the
   page only, and forgets it at the logout.
@@ -338,6 +339,40 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
   at a time talks to a device, the other waits for it.
 - A deploy goes on when the browser is closed, the log (`v`) shows how it went.
 - Who did what is in `~/.local/state/netconfig/web-audit.log`.
+
+### A stronger login
+
+Account (`A`) on the page sets up what your own login needs. Everything there
+that opens a way in wants the password again.
+
+- **Codes from an app** (TOTP): asked for after the password. The QR code to
+  scan needs `apk add libqrencode-tools`, without it the key is typed. Each code
+  is good once. The clocks of the phone and of this computer have to be right.
+- **Passkeys**: a fingerprint, a face or a PIN in place of the password and the
+  code. A passkey belongs to the name in the address, so one made at `localhost`
+  is not good at `switches.example.org`, and an address that is a number has
+  none. It confirms a deploy too, in place of the password.
+- **Recovery codes**: ten of them are shown once, with the first of the two
+  above. Each is good for one login. When they are gone as well, on the computer:
+  `./netconfig-web --reset-login NAME`, and the password alone is enough again.
+- **Remember this browser**, a box in the login: the page lets this browser in
+  without the password, for 30 days without use and 90 days at most. A deploy
+  still asks for the password or a passkey, and the master password is asked
+  for in every login. Logging out forgets the browser, Account lists those that
+  are remembered, and removing one logs it out at once. A new password with
+  `--add-user` forgets all of them.
+
+**A copied cookie is of no use.** At the first visit the browser makes a key
+pair, and signs every request with it. Pages cannot read the private half, only
+sign with it, and a remembered browser is known by that key and by no cookie. A
+signed request is good once, and for a minute. It does not help against a
+program on the same computer that copies all files of the browser, or acts in it:
+such a copy could look, but not deploy without the password.
+
+Passkeys, remembered browsers and signed requests need `py3-cryptography`.
+Without it there are codes, and a login is a cookie as elsewhere. What was set
+up is in `~/.config/netconfig/web-strong.json`, readable by its owner only: the
+key for the codes is in it as it is, so keep it out of backups others can read.
 
 ### HTTPS and the network
 
@@ -456,7 +491,7 @@ switch is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 
-- The web page has no passkeys. It and its service have not been used with real devices.
+- The web page and its service have not been used with real devices.
 - LAGs: ports in one are left alone.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state.
@@ -487,6 +522,7 @@ python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
+python3 tests/test_strong.py
 python3 tests/test_tls.py
 python3 tests/test_web.py
 ```
