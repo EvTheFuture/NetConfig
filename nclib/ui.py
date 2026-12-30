@@ -9,6 +9,7 @@ from . import view
 from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import user_of
+from .grid_page import GridPage
 from .known import ALONE, group_entries, jump_entries, location_entries, value_of
 from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
@@ -31,7 +32,7 @@ s       save on the switch what it runs now. SAVED is NO when that is not
         what it was last saved with from here, ? when that is not known
 b  B    the backups of the switch: make one, compare, restore, export; on a
         VLAN group those of all. B makes a backup of every switch now
-t       which port of the stack is in which VLAN
+t       the grid: which port of the stack is in which VLAN, and change it
 g       the VLAN groups of the switch or the stack
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
@@ -51,8 +52,14 @@ In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
 In a list:      Up Down move, Enter choose. With [ ] in front more than one
                 can be chosen: Space marks, Enter is done
 In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
-                the row's), d the description of the row's, p and u as here.
+                the row's), d the description of the row's, t the grid, p and
+                u as here.
                 Yellow is not on the switch yet: now -> after u
+In the grid:    arrows move, Space makes a cell T (tagged), U (untagged) or
+                empty; t, u and Del do it at once. A port has one U: a new
+                one takes the old one off. * is not set yet, Enter sets all
+                of it. Yellow is not on the switch yet, - is a VLAN that
+                the port leaves: p shows the changes and deploys them
 In the VLANs:   a add, d the description, Enter the name and the description
 Of OpenWrt:     a add, Enter change, d the description, D remove, P the
                 password of a WiFi network, c the file for a phone, + and -
@@ -164,7 +171,7 @@ class Screen:
 
     def list_page(self, title, foot, head, rows, chosen, marks=()):
         """Draw a list: the heading, the rows, the reason of the row."""
-        self.backdrop = (title, foot, head, rows, chosen, marks)
+        self.backdrop = lambda: self.list_page(title, foot, head, rows, chosen, marks)
         self.frame(title, foot)
         height, columns = self.window.getmaxyx()
         room = max(1, height - 6)
@@ -195,7 +202,7 @@ class Screen:
     def redraw(self):
         """Draw the page under a box again."""
         if self.backdrop:
-            self.list_page(*self.backdrop)
+            self.backdrop()
 
     def key(self, editing=False):
         """Show what was drawn, wait for a key and return its name.
@@ -226,7 +233,7 @@ class Screen:
             }
             return names.get(key, key if isinstance(key, str) else "other")
 
-    def page_key(self):
+    def page_key(self, editing=False):
         """The same for a page without a box over it.
 
         When another netconfig or an editor changed something meanwhile it
@@ -236,7 +243,7 @@ class Screen:
         self.waiting = True
 
         try:
-            return self.key()
+            return self.key(editing)
         finally:
             self.waiting = False
             self.window.timeout(-1)
@@ -533,7 +540,7 @@ class Screen:
         self.work.load_cache()
 
 
-class Overview(BackupPages, RouterPages, Screen):
+class Overview(BackupPages, GridPage, RouterPages, Screen):
     """The first page and the pages behind it."""
 
     def __init__(self, window, work):
@@ -915,7 +922,7 @@ class Overview(BackupPages, RouterPages, Screen):
             waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
             title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u deploys" if waiting else "")
             title += f", NOT SAVED: {', '.join(unsaved)}, s saves" if unsaved else ""
-            self.list_page(title, "Enter choose VLANs, Space mark, d description, p show changes, u deploy, s save, Esc back", head, rows, chosen, marks)
+            self.list_page(title, "Enter choose VLANs, Space mark, t grid, d description, p show changes, u deploy, s save, Esc back", head, rows, chosen, marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, chosen, len(rows))
@@ -928,6 +935,8 @@ class Overview(BackupPages, RouterPages, Screen):
                 self.guard(self.changes, members, key == "u")
             elif key == "s":
                 self.guard(self.save, members)
+            elif key == "t":
+                self.guard(self.grid, stack)
             elif rows[chosen][0] != "port":
                 continue
             elif key == " ":
@@ -1086,7 +1095,7 @@ class Overview(BackupPages, RouterPages, Screen):
         elif key == "B":
             self.make_backups(list(self.work.config.switches))
         elif key == "t" and stack:
-            self.show(f"VLANs of {stack}", view.table_lines(self.work, stack))
+            self.grid(stack)
         elif key == "g" and stack:
             self.groups(stack)
         elif key == "n":
@@ -1131,7 +1140,7 @@ class Overview(BackupPages, RouterPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, b backups, t table, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

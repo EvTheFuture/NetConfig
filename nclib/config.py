@@ -599,16 +599,20 @@ class Config:
 
     def put_line(self, name, head, key, text):
         """Replace the line that starts with the word KEY, or add one."""
+        self.put_lines(name, head, {key: text})
+
+    def put_lines(self, name, head, texts):
+        """Do that with several lines at once, by their KEY."""
         lines = self.lines(name) or head.splitlines()
+        left = dict(texts)
 
         for index, line in enumerate(lines):
-            if line.split()[:1] == [key]:
-                lines[index] = text
-                break
-        else:
-            lines.append(text)
+            key = next(iter(line.split()), "")
 
-        self.store(name, lines)
+            if key in left:
+                lines[index] = left.pop(key)
+
+        self.store(name, lines + list(left.values()))
 
     def put(self, line, old=None):
         """Add a line about a router or change it; OLD is its former name."""
@@ -650,8 +654,12 @@ class Config:
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""
-        key = f"{name}/{port}"
-        self.put_line("ports.conf", PORTS_HEAD, key, f"{key:<13} {use:<12} {description}".rstrip())
+        self.put_ports([(name, port, use, description)])
+
+    def put_ports(self, ports):
+        """Do that with several ports, (name, port, use, description), at once."""
+        texts = {f"{name}/{port}": f"{f'{name}/{port}':<13} {use:<12} {description}".rstrip() for name, port, use, description in ports}
+        self.put_lines("ports.conf", PORTS_HEAD, texts)
 
     def put_vlans(self, group, vlans):
         """Add VLANs to a group or change them; the group is made if needed."""

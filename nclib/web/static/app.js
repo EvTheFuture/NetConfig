@@ -17,6 +17,9 @@
         // The switches picked in the overview, and the ports of a stack
         picked: new Set(),
         ports: new Set(),
+        // What is marked in the grid and not set yet: by stack, then by port
+        // {base, marks, moved}
+        drafts: new Map(),
         // {type: "fleet"}, {type: "device", stack, tab} or {type: "backups", name}
         view: { type: "fleet" },
         // What was asked for the tab that is open
@@ -62,8 +65,13 @@
             [["g"], "its VLAN groups"],
             [["I"], "take its VLANs and ports into the files"],
             [["w"], "the way to it"],
-            [["t"], "which port is in which VLAN"],
+            [["t"], "the grid: which port is in which VLAN, and change it"],
             [["b"], "its backups: make, compare, restore, download"],
+        ]],
+        ["In the grid", [
+            [["←", "↑", "→", "↓"], "another cell"],
+            [["Space"], "T tagged, U untagged, then empty"],
+            [["t", "u", "Del"], "one of them at once"],
         ]],
         ["In the overview", [
             [["a"], "add a switch"],
@@ -153,6 +161,7 @@
         }
 
         setTimeout(() => node.remove(), bad ? 9000 : 5000);
+        return node;
     }
 
     // Draw a part of the page only when what it shows is different
@@ -632,6 +641,7 @@
         Object.assign(state, { token: "", data: null, device: null, panel: null, jobBox: null, questionBox: null, drawn: {} });
         state.picked.clear();
         state.ports.clear();
+        state.drafts.clear();
         state.running.clear();
         $("fleet").replaceChildren();
         $("device").replaceChildren();
@@ -892,11 +902,15 @@
         const fleet = state.view.type === "fleet";
         const names = [...state.picked];
         const ports = [...state.ports];
-        const count = fleet ? names.length : ports.length;
-        draw("tray", [fleet, names, ports, state.view.tab], () => {
-            $("tray").hidden = !count || (!fleet && state.view.tab !== "ports");
+        const marked = !fleet && state.view.tab === "table" ? drafts().size : 0;
+        const count = fleet ? names.length : marked || ports.length;
+        draw("tray", [fleet, names, ports, marked, state.view.stack, state.view.tab], () => {
+            $("tray").hidden = !count || (!fleet && !marked && state.view.tab !== "ports");
 
-            if (fleet) {
+            if (marked) {
+                $("tray-count").textContent = `${plural(marked, "port")} not set yet`;
+                $("tray-actions").replaceChildren(button("Set", setGrid, "primary", "Write it into the files. The switch gets it with the next deploy"));
+            } else if (fleet) {
                 $("tray-count").textContent = `${count} picked`;
                 $("tray-actions").replaceChildren(
                     button("Ask", () => act("r", names), "", "r"),
@@ -979,7 +993,7 @@
 
     function renderTabs(router) {
         const kinds = router && state.device && state.device.kinds;
-        const tabs = [["ports", "Ports"], ["table", "VLANs"]];
+        const tabs = [["ports", "Ports"], ["table", "VLAN grid"]];
 
         for (const one of kinds || []) {
             if (one.kind !== "ports") {
@@ -1265,6 +1279,163 @@
         });
     }
 
+    // --- the grid of ports and VLANs ---------------------------------------------------
+
+    const NEXT = { "": "T", T: "U", U: "" };
+    const WORDS = { "": "no member", T: "tagged", U: "untagged" };
+
+    function drafts() {
+        const { stack } = state.view;
+
+        if (!state.drafts.has(stack)) {
+            state.drafts.set(stack, new Map());
+        }
+
+        return state.drafts.get(stack);
+    }
+
+    const sameMarks = (one, other) => JSON.stringify(Object.entries(one).sort()) === JSON.stringify(Object.entries(other).sort());
+
+    // The marks of a port: what is not set yet, or what the files say
+    const marksOf = (port) => (drafts().get(portKey(port)) || port).marks;
+
+    // Forget what no longer fits, as somebody else changed the port
+    function checkDrafts(ports) {
+        const known = new Map(ports.map((port) => [portKey(port), port]));
+        const lost = [];
+
+        for (const [key, draft] of [...drafts()]) {
+            const port = known.get(key);
+
+            if (!port || port.base !== draft.base) {
+                drafts().delete(key);
+
+                if (!port || !sameMarks(port.marks, draft.marks)) {
+                    lost.push(port ? port.label : JSON.parse(key)[1]);
+                }
+            }
+        }
+
+        if (lost.length) {
+            toast(`Port ${lost.join(", ")} was changed by somebody else meanwhile: look, and mark it once more.`, true);
+        }
+    }
+
+    // Why the marks of a port cannot be set, the server looks at it too
+    function conflictOf(port) {
+        if (!drafts().has(portKey(port))) {
+            return port.wrong;
+        }
+
+        return Object.keys(marksOf(port)).length ? "" : `port ${port.label} would be in no VLAN: mark one for it`;
+    }
+
+    // Mark a cell. A port has one untagged VLAN at most, so the one before
+    // makes room. It comes back when the new one is changed again, as a press
+    // passes U on the way to nothing.
+    let markToast = null;
+
+    function putMark(port, vid, mark) {
+        // One at a time, they would lie over the grid
+        const tell = (text, bad) => {
+            if (markToast) {
+                markToast.remove();
+            }
+
+            markToast = toast(text, bad);
+        };
+
+        const key = portKey(port);
+        const locked = port.locked || (port.vids.includes(vid) ? "" : `VLAN ${vid} is in no group of ${port.switch}, it stays as it is`);
+        const foreign = Object.keys(port.fixed).filter((one) => port.fixed[one] === "U");
+
+        if (locked) {
+            tell(locked, true);
+            return;
+        }
+
+        if (mark === "U" && foreign.length) {
+            tell(`port ${port.label} is untagged in VLAN ${foreign.join(", ")}, which is in no group: put that VLAN in a group first`, true);
+            return;
+        }
+
+        const draft = drafts().get(key);
+        const marks = { ...marksOf(port) };
+        let moved = draft ? draft.moved : null;
+
+        if ((marks[vid] || "") === mark) {
+            return;
+        }
+
+        if (moved && moved.vid === vid) {
+            for (const one of moved.from.filter((other) => !marks[other])) {
+                marks[one] = "U";
+            }
+
+            moved = null;
+        } else if (moved && mark !== "U" && moved.from.includes(vid)) {
+            moved = null;
+        }
+
+        delete marks[vid];
+        const from = Object.keys(marks).map(Number).filter((one) => marks[one] === "U");
+
+        if (mark) {
+            marks[vid] = mark;
+        }
+
+        if (mark === "U" && from.length) {
+            for (const one of from) {
+                delete marks[one];
+            }
+
+            moved = { vid, from };
+            tell(`Port ${port.label} has one untagged VLAN at most: VLAN ${from.join(", ")} is taken off.`);
+        }
+
+        if (sameMarks(marks, port.marks)) {
+            drafts().delete(key);
+        } else {
+            drafts().set(key, { base: port.base, marks, moved });
+        }
+
+        renderTable();
+        renderTray();
+    }
+
+    async function setGrid() {
+        const { stack } = state.view;
+        const ports = state.device && state.device.main && state.device.main.ports;
+
+        if (!ports) {
+            return;
+        }
+
+        const changes = ports.filter((port) => drafts().has(portKey(port))).map((port) => ({ port: [port.switch, port.port], base: port.base, marks: marksOf(port) }));
+        const wrong = ports.filter((port) => drafts().has(portKey(port))).map(conflictOf).filter(Boolean);
+
+        if (wrong.length) {
+            toast(wrong.join("; "), true);
+            return;
+        }
+
+        const answer = await send("/api/grid", { stack, changes });
+
+        if (!answer) {
+            return;
+        }
+
+        state.drafts.delete(stack);
+        await loadDevice();
+        renderTray();
+        const names = [...new Set(changes.map((change) => change.port[0]))];
+        toast(`${plural(answer.count, "port")} set. The switch gets it with the next deploy.`, false, "Changes and deploy", () => act("p", names));
+
+        for (const note of answer.notes) {
+            toast(note, true);
+        }
+    }
+
     function renderTable() {
         const table = state.device && state.device.main;
 
@@ -1272,31 +1443,107 @@
             return;
         }
 
-        draw("device", table, () => {
-            if (!table.vlans.length) {
-                $("device").replaceChildren(el("p", "empty", "Nothing is known yet. Ask shows the VLANs."));
+        checkDrafts(table.ports);
+        draw("device", [table, [...drafts()]], () => {
+            if (!table.ports.length) {
+                $("device").replaceChildren(el("p", "empty", "Nothing is known yet. Ask shows the ports and their VLANs."));
                 return;
             }
 
+            const old = $("device").querySelector(".matrix-box");
+            const scrolled = old ? [old.scrollLeft, old.scrollTop] : [0, 0];
+            const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.cell : "";
             const grid = el("table", "matrix");
-            const first = (index) => index === 0 || table.ports[index].switch !== table.ports[index - 1].switch ? "first" : "";
-            const line = (label, cells) => add(el("tr"), el("th", "left", label), ...cells);
-            grid.append(line("VLAN", table.ports.map((one, index) => {
-                const node = el("th", first(index), one.label);
-                node.title = one.switch;
+            const first = (index) => index === 0 || table.ports[index].switch !== table.ports[index - 1].switch ? " first" : "";
+            const line = (label, cells) => add(el("tr"), label, ...cells);
+            const wrong = [];
+            const heads = table.ports.map((port, index) => {
+                const conflict = conflictOf(port);
+                const node = el("th", (conflict ? "t-2" : drafts().has(portKey(port)) ? "t-1" : "") + first(index), port.label);
+                node.scope = "col";
+                node.title = [port.switch, port.text, conflict || port.locked].filter(Boolean).join(", ");
+
+                if (conflict) {
+                    wrong.push(conflict);
+                }
+
                 return node;
-            })));
-            grid.append(line("PVID", table.pvids.map((pvid, index) => el("th", first(index), String(pvid)))));
+            });
+            grid.append(add(el("thead"), line(el("th", "left", "VLAN"), heads), line(el("th", "left", "PVID now"), table.ports.map((port, index) => el("th", first(index).trim(), String(port.pvid))))));
+            const body = el("tbody");
 
             for (const vlan of table.vlans) {
-                grid.append(line(`${vlan.vid} ${vlan.name}`, vlan.marks.map((mark, index) => {
-                    const node = el("td", `${first(index)} ${mark ? "m-" + mark.toLowerCase() : "dim"}`, mark === null ? "" : mark || "-");
-                    return node;
-                })));
+                const label = el("th", "left", `${vlan.vid} ${vlan.name}`);
+                label.scope = "row";
+                label.title = vlan.group ? vlan.text : "In no group of the switch: it stays as it is";
+                body.append(line(label, table.ports.map((port, index) => gridCell(port, vlan, index, first(index)))));
             }
 
-            $("device").replaceChildren(el("p", "legend", "As the switches are now. U untagged, T tagged, - no member, empty: the switch does not have the VLAN."), add(el("div", "matrix-box"), grid));
+            grid.append(body);
+            const holder = add(el("div", "matrix-box"), grid);
+            $("device").replaceChildren(...[
+                el("p", "legend", "Press a cell: T tagged, U untagged, then empty. Yellow is not on the switch yet, with a dot it is not set yet. Grey cells cannot be changed, a press tells why."),
+                table.unknown.length ? el("p", "legend", `Never asked, so not here: ${table.unknown.join(", ")}.`) : null,
+                ...wrong.map((text) => el("p", "legend note s2", text)),
+                holder].filter(Boolean));
+            [holder.scrollLeft, holder.scrollTop] = scrolled;
+
+            if (focused) {
+                const again = holder.querySelector(`[data-cell="${CSS.escape(focused)}"]`);
+
+                if (again) {
+                    again.focus({ preventScroll: true });
+                }
+            }
         });
+    }
+
+    function gridCell(port, vlan, index, first) {
+        const { vid } = vlan;
+        const mark = marksOf(port)[vid] || port.fixed[vid] || "";
+        const was = port.marks[vid] || port.fixed[vid] || "";
+        const now = port.now[vid] || "";
+        const locked = Boolean(port.locked) || !port.vids.includes(vid);
+        const press = el("button", "mark-button" + (mark ? " m-" + mark.toLowerCase() : "") + (mark !== now ? " waits" : "") + (mark !== was ? " draft" : "") + (locked ? " locked" : ""), mark);
+        const words = `VLAN ${vid} ${vlan.name}, port ${port.label}: ${WORDS[now]}${mark === now ? "" : ` now, then ${WORDS[mark]}`}`;
+        press.type = "button";
+        press.title = words;
+        press.dataset.cell = `${index}:${vid}`;
+        press.setAttribute("aria-label", words);
+        press.addEventListener("click", () => putMark(port, vid, NEXT[mark]));
+        press.addEventListener("keydown", (event) => gridKey(event, port, vid));
+        return add(el("td", first.trim()), press);
+    }
+
+    // The keys in a cell; what is none of them goes on to the page
+    function gridKey(event, port, vid) {
+        const marks = { t: "T", u: "U", Delete: "", Backspace: "", "-": "" };
+        const steps = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+
+        if (event.ctrlKey || event.altKey || event.metaKey) {
+            return;
+        }
+
+        if (event.key in marks) {
+            putMark(port, vid, marks[event.key]);
+        } else if (event.key in steps) {
+            const [down, right] = steps[event.key];
+            const here = event.target.closest("td");
+            const line = here.parentElement;
+            const other = down ? line.parentElement.rows[line.sectionRowIndex + down] : line;
+            const next = other && other.cells[here.cellIndex + right];
+            const press = next && next.querySelector("button");
+
+            if (press) {
+                press.focus();
+                press.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }
+        } else {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
     }
 
     function renderLines() {
@@ -2174,6 +2421,13 @@
     }
 
     function clearPicks() {
+        if (state.view.type === "device" && state.view.tab === "table") {
+            drafts().clear();
+            renderTable();
+            renderTray();
+            return;
+        }
+
         state.picked.clear();
         state.ports.clear();
         render();

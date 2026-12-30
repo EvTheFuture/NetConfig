@@ -5,6 +5,7 @@ import re
 from .. import view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import find_drivers, user_of
+from ..grid import Grid
 from ..known import closed, group_entries, jump_entries, location_entries, radios, suggest, takes_many, value_of
 from ..lines import FILES, KINDS, YES, Line, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
@@ -134,36 +135,19 @@ def ports(work, stack):
     return found
 
 
-def table(work, stack):
-    """Return which port is in which VLAN."""
-    if stack not in work.config.stacks():
-        raise ConfigError(f"there is no stack {stack} any more")
-
-    members = [switch for switch in work.config.stacks()[stack] if switch.name in work.states]
-    columns = [(switch, port) for switch in members for port in work.states[switch.name].ports]
-    names = {}
-
-    for switch in members:
-        for vid, vlan in work.states[switch.name].vlans.items():
-            names[vid] = names.get(vid) or vlan.name
-
-    rows = []
-
-    for vid, name in sorted(names.items()):
-        marks = []
-
-        for switch, port in columns:
-            vlan = work.states[switch.name].vlans.get(vid)
-
-            # None is for a switch that does not have the VLAN at all
-            marks.append(vlan.ports.get(port, "") if vlan else None)
-
-        rows.append({"vid": vid, "name": name, "marks": marks})
-
+def grid(work, stack):
+    """Return which port is in which VLAN, now and as the files want it."""
+    found = Grid(work, stack)
     return {
-        "ports": [{"label": port if isinstance(port, str) else f"{switch.member}/{port}", "switch": switch.name} for switch, port in columns],
-        "pvids": [work.states[switch.name].pvids.get(port, "") for switch, port in columns],
-        "vlans": rows,
+        "unknown": found.unknown,
+        "vlans": [{"vid": vid, "name": found.vlans[vid][0], "text": found.vlans[vid][1], "group": found.vlans[vid][2]} for vid in found.vids],
+        "ports": [
+            {
+                "label": one.label, "switch": one.switch, "port": one.port, "text": one.line.description if one.line else "", "pvid": one.pvid, "locked": one.locked, "wrong": one.wrong,
+                "base": one.base, "vids": sorted(one.vids), "now": one.now, "marks": one.was, "fixed": one.fixed, "follows": one.follows,
+            }
+            for one in found.columns
+        ],
     }
 
 

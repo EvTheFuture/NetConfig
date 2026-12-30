@@ -33,7 +33,7 @@ cd NetConfig
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
-| `t` | which port is in which VLAN |
+| `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
 | `u` | the same, then `d` deploys it, or `s` deploys it and saves it on the switch |
 | `s` | save on the switch what it runs now |
@@ -83,6 +83,27 @@ The members of a stack share their groups.
 In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
 shows what it has now and what it gets, and `u` deploys it.
+
+### The grid
+
+`t` shows all ports of a switch or stack next to each other, with a line for
+each VLAN. Space (a press on the web page) makes a cell `T`, `U` or empty; `t`,
+`u` and Del do it at once. Nothing is written until Enter (Set on the page),
+then all of it goes into `ports.conf`, and `p` shows the changes and deploys
+them.
+
+- **One untagged VLAN**: a new `U` takes the old one of the port off. When you
+  go on to empty, the old one comes back.
+- **No VLAN**: a port that would be in none is named, and nothing is set.
+- **All VLANs tagged** stays that for as long as all are marked. When one is
+  taken off the port has only those marked, and a VLAN that is added to the
+  group later is not on it; that is told.
+- **Not to be changed** are VLANs in no group of the switch, and ports in a
+  LAG. A port that is untagged in such a VLAN cannot get another `U`.
+- **Changed by somebody else** meanwhile: what you marked on that port is
+  dropped, and named.
+- What a deploy would refuse, like no port left in the management VLAN, is told
+  when it is set.
 
 Several netconfigs, and an editor, can be used at the same time. What another
 one changed shows within a second, a change that was begun with older files is
@@ -396,6 +417,7 @@ has to have is in `nclib/drivers/__init__.py`.
 ```sh
 python3 tests/test_all.py
 python3 tests/test_backups.py
+python3 tests/test_grid.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py

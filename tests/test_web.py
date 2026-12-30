@@ -200,8 +200,8 @@ class Switches(Web, unittest.TestCase):
         self.job("/api/save", {"names": ["sw2"]})
         self.assertEqual(self.new.saved, 1)
         self.assertIs(self.row("sw2")["saved"], True)
-        marks = next(vlan for vlan in self.good("/api/table?stack=st1")["vlans"] if vlan["vid"] == 22)["marks"]
-        self.assertEqual("".join(mark or "-" for mark in marks), "TTTT--TTTTTTU-----T-")
+        ports = self.good("/api/table?stack=st1")["ports"]
+        self.assertEqual("".join(port["now"].get("22", "-") for port in ports), "TTTT--TTTTTTU-----T-")
 
         with open(os.path.join(os.environ["NETCONFIG_STATE"], "web-audit.log"), encoding="utf-8") as handle:
             text = handle.read()
@@ -209,6 +209,32 @@ class Switches(Web, unittest.TestCase):
         self.assertIn("deploy done: Deploy to sw2", text)
         self.assertNotIn(WORD, text)
         self.assertNotIn("Secret", text)
+
+    def test_the_grid(self):
+        self.page.login()
+        self.job("/api/import", {"name": "sw1", "group": "home"})
+        self.job("/api/refresh", {"names": ["sw2"]})
+        ports = {(one["switch"], one["port"]): one for one in self.good("/api/table?stack=st1")["ports"]}
+        base = ports["sw2", 3]["base"]
+        self.assertEqual((ports["sw2", 3]["marks"], ports["sw1", 5]["marks"]), ({"1": "U"}, {"20": "U"}))
+
+        def change(marks, port=3, base=base):
+            """Return the request for one port."""
+            return {"stack": "st1", "changes": [{"port": ["sw2", port], "base": base, "marks": marks}]}
+
+        self.bad(409, "in no VLAN", "/api/grid", change({}))
+        self.bad(409, "more than one VLAN: 20-21", "/api/grid", change({"20": "U", "21": "U"}))
+        self.bad(409, "in no group", "/api/grid", change({"99": "T"}))
+        self.bad(400, "T or U", "/api/grid", change({"20": "X"}))
+        self.bad(400, "T or U", "/api/grid", change({"x": "T"}))
+        self.bad(400, "T or U", "/api/grid", change(["20"]))
+        self.bad(404, "no such port", "/api/grid", change({"20": "U"}, port=11))
+        self.assertNotIn(("sw2", 3), Config().ports)
+        self.assertEqual(self.good("/api/grid", change({"1": "U", "20": "T"})), {"count": 1, "notes": []})
+        self.assertEqual(Config().ports["sw2", 3].text, "tagged=20/untagged=1")
+
+        # The same page again, with what was there before
+        self.bad(409, "somebody else", "/api/grid", change({"21": "U"}))
 
     def test_a_change_that_was_not_shown(self):
         self.page.login()

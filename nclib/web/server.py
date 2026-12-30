@@ -20,8 +20,9 @@ import time
 import urllib.parse
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
+from ..grid import Grid
 from ..lines import KINDS, WORD_RE, Line, check_line
-from ..model import ConfigError, SwitchError, port_key
+from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
 from ..pages import check_password, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data
@@ -385,8 +386,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return {"ports": data.ports(session.desk.work, words.get("stack", ""))}
 
     def get_table(self, session, words):
-        """Which port is in which VLAN."""
-        return data.table(session.desk.work, words.get("stack", ""))
+        """The grid: which port is in which VLAN."""
+        return data.grid(session.desk.work, words.get("stack", ""))
 
     def get_port(self, session, words):
         """What can be chosen for a port."""
@@ -825,6 +826,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name, port in ports:
             line = config.ports.get((name, port))
             config.put_port(name, port, use or (line.text if line else "-"), (line.description if line else "") if text is None else text)
+
+    def post_grid(self, session, body):
+        """Write what was marked in the grid, all of it or nothing."""
+        work = session.desk.work
+        grid = Grid(work, self.stack(session, body.get("stack")))
+        columns = {column.key: column for column in grid.columns}
+
+        for change in list_of(body, "changes"):
+            if not isinstance(change, dict):
+                raise Refused(400, "no change of a port")
+
+            column = columns.get(self.port(session, change.get("port")))
+
+            if not column:
+                raise Refused(404, "there is no such port in the stack any more")
+
+            if change.get("base") != column.base:
+                raise Refused(409, f"port {column.label} was changed by somebody else meanwhile: look, and mark it once more")
+
+            marks = change.get("marks")
+
+            if not isinstance(marks, dict) or not all(vid.isascii() and vid.isdigit() and mark in (TAGGED, UNTAGGED) for vid, mark in marks.items()):
+                raise Refused(400, "the marks are T or U by the id of a VLAN")
+
+            column.marks = {int(vid): mark for vid, mark in marks.items()}
+
+        return {"count": len(grid.changed), "notes": grid.write(work)}
 
     @staticmethod
     def use_of(session, ports, body):
