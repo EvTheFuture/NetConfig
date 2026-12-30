@@ -277,6 +277,12 @@ class Router:
                 plan.warnings.append(f"the bridge {self.bridge} has no VLANs yet: Enter, then choose the VLANs of every port")
                 return
 
+            virtual = [port for port in left if port in state.facts.get("virtual", ())]
+
+            if virtual:
+                plan.errors.append(f"the bridge {self.bridge} has VLAN devices in it ({number_list(virtual)}), so it cannot get VLANs of its own: take them out in LuCI first")
+                return
+
             if left:
                 plan.errors.append(f"the bridge {self.bridge} gets VLANs now, so every port needs its own: {number_list(left)} has none")
                 return

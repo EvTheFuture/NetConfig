@@ -75,7 +75,7 @@ def switch_data(work, switch):
         "model": state.model if state else "",
         "firmware": state.firmware.split(" ")[0] if state else "",
         "vlans": len(state.vlans) if state else None,
-        "ports": len(state.ports) if state else None,
+        "ports": len(state.sockets) if state else None,
         "saved": saved,
         "differ": differ,
         "way": way.text if state and way else "",

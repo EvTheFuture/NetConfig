@@ -82,6 +82,15 @@ class State:
     uci: dict = dataclasses.field(default_factory=dict)
     facts: dict = dataclasses.field(default_factory=dict)
 
+    @property
+    def sockets(self):
+        """The links of the ports that a cable fits in, by port.
+
+        On an OpenWrt device these are others than those with VLANs: the WAN
+        is one too, a VLAN device in the bridge is none.
+        """
+        return self.facts.get("sockets", self.links)
+
     def to_json(self):
         """Return the state as plain values for json.dump, without secrets."""
         data = dataclasses.asdict(self)

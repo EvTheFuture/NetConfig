@@ -11,6 +11,7 @@ reaches the device, the device takes the change back by itself.
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -66,8 +67,16 @@ for d in /sys/class/net/*; do
     { [ -e "$d/phy80211" ] || [ -e "$d/wireless" ]; } && kind=wifi
     # The side of the processor of a built in switch is no port
     [ -d "$d/dsa" ] && kind=conduit
+    # A VLAN on top of a port, like lan1.20
+    grep -q "^DEVTYPE=vlan" "$d/uevent" 2>/dev/null && kind=vlan
     echo "${d##*/} $kind $(cat "$d/carrier" 2>/dev/null || echo 0) $(cat "$d/speed" 2>/dev/null || echo 0)"
 done
+part switchboard; cat /etc/board.json 2>/dev/null
+if command -v swconfig >/dev/null; then
+    for s in $(swconfig list 2>/dev/null | sed -n 's/^Found: \([^ ]*\) .*/\1/p'); do
+        part "swconfig $s"; swconfig dev "$s" show 2>/dev/null | grep "link: *port:"
+    done
+fi
 part ssh; echo "${SSH_CONNECTION:-}"
 part keys
 if command -v wg >/dev/null; then
@@ -237,6 +246,51 @@ def running(seconds):
     """Return how long a device runs, in words."""
     days, hours, minutes = seconds // 86400, seconds // 3600 % 24, seconds // 60 % 60
     return f"{days} d {hours} h" if days else f"{hours} h {minutes} min"
+
+
+def mark_vlans(ports, state):
+    """Give VLAN devices their kind, also when the device does not tell it."""
+    named = {one.get("name") for one in uci.sections(state, "network", "device") if one.get("type") in ("8021q", "8021ad")}
+
+    for name, (_, carrier, speed) in list(ports.items()):
+        under, _, vid = name.rpartition(".")
+
+        if name in named or (under in ports and vid.isdigit()):
+            ports[name] = ("vlan", carrier, speed)
+
+
+def sockets(ports, parts):
+    """Return the links of the ports that a cable fits in, by port.
+
+    A built in switch of the older kind (swconfig) shows Linux only its side
+    of the processor, so its ports are taken from the switch itself.
+    """
+    found = {name: OpenWrt.link(port) for name, port in ports.items() if port[0] == "port"}
+
+    try:
+        switches = json.loads(parts.get("switchboard") or "{}").get("switch", {})
+    except ValueError:
+        switches = {}
+
+    for name, about in switches.items():
+        text = parts.get(f"swconfig {name}", "")
+
+        # A port with a device is the one to the processor
+        inside = {int(port["num"]): port["device"] for port in about.get("ports", []) if port.get("device")}
+
+        if not text or not inside:
+            continue
+
+        outside = {int(port["num"]) for port in about["ports"]} - set(inside)
+
+        for device in inside.values():
+            found.pop(device, None)
+
+        for number, link, speed in re.findall(r"port:(\d+) link:(\w+)(?: speed:(\d+))?", text):
+            if int(number) in outside:
+                found[f"{name} port {number}"] = (f"{speed}Mbps" if speed else "up") if link == "up" else ""
+
+    return found
 
 
 class HostKeyError(SwitchError):
@@ -429,6 +483,8 @@ class OpenWrt:
             name, kind, carrier, speed = line.split()
             ports[name] = (kind, carrier == "1", int(speed))
 
+        mark_vlans(ports, state)
+
         keys = [line.split() for line in parts["keys"].splitlines() if line.strip()]
         saved = parts["saved"].split()
         reached = parts["ssh"].split()
@@ -439,18 +495,25 @@ class OpenWrt:
         state.facts = {
             "bridge": bridge.get("name") if bridge else "",
             "members": members,
+            "sockets": sockets(ports, parts),
             "pending": bool(parts["pending"].strip()),
             "wg": ["wg", "installed"] in keys,
             "keys": {name: key for name, key in keys if key != "installed"},
             "reached": reached[2] if len(reached) == 4 else "",
             "switch": sorted({int(vid) for one in uci.sections(state, "network", "switch_vlan") for vid in [one.get("vid") or one.get("vlan")] if vid.isdigit()}),
         }
-        state.ports = sorted(set(members) | (set(free) if bridge else set()), key=natural)
-        state.links = {port: self.link(ports.get(port)) for port in state.ports}
         state.unsaved = [name for name in saved if name != "@mounted"]
         state.saved = not state.unsaved
         state.info = self.about(state, board, parts)
         self.read_vlans(state)
+
+        # VLAN devices in the bridge are no ports to choose VLANs for, unless
+        # the bridge has VLANs on them already
+        in_use = {port for vlan in state.vlans.values() for port in vlan.ports}
+        state.facts["virtual"] = sorted((name for name, (kind, _, _) in ports.items() if kind == "vlan" and name not in in_use), key=natural)
+        chosen = set(members) - set(state.facts["virtual"])
+        state.ports = sorted(chosen | (set(free) if bridge else set()), key=natural)
+        state.links = {port: self.link(ports.get(port)) for port in state.ports}
         state.management_vlan = self.management(state)
         return state
 

@@ -211,6 +211,12 @@ def main():
     elif name == "ubus":
         with open(os.path.join(ROOT, "board.json"), encoding="utf-8") as handle:
             print(json.dumps(json.load(handle), indent=1))
+    elif name == "swconfig":
+        path = os.path.join(ROOT, "swconfig")
+
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                print("Found: switch0 - mdio.0" if words[0] == "list" else handle.read())
     elif name == "ip":
         print("7: br-lan    inet 10.0.20.1/24 brd 10.0.20.255 scope global br-lan\\       valid_lft forever preferred_lft forever")
     elif name == "wg":

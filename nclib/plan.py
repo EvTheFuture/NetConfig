@@ -56,6 +56,9 @@ def wanted_mark(port, vid):
 
 def port_error(number, port, state, group_vlans):
     """Return why the USE of a port cannot be done, or an empty text."""
+    if number in state.facts.get("virtual", ()):
+        return f"port {number} is a VLAN device, choose the VLANs of the port under it"
+
     if number not in state.ports:
         return f"port {number} is in ports.conf, the switch does not have it"
 

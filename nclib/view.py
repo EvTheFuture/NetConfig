@@ -96,7 +96,7 @@ def overview(work):
         if not alone:
             statuses = [switch_status(work, switch.name) for switch in members]
             colour = next((c for c in (BAD, WARN) if c in [status[0] for status in statuses]), GOOD)
-            ports = sum(len(work.states[switch.name].ports) for switch in members if switch.name in work.states)
+            ports = sum(len(work.states[switch.name].sockets) for switch in members if switch.name in work.states)
             text = f"{stack:<16} {f'stack of {len(members)}, {ports} ports':<21}"
             rows.append(("stack", stack, text, colour, f"{len(members)} switches shown as one"))
 
@@ -148,14 +148,14 @@ def info_facts(work, name):
     }
 
     if state:
-        up = sum(bool(link) for link in state.links.values())
+        up = sum(bool(link) for link in state.sockets.values())
         about.update({
             "Model": state.model,
             "Firmware": state.firmware,
             "Its own name": state.hostname,
             **state.info,
             "Management": f"VLAN {state.management_vlan}" if state.vlan_enabled and state.management_vlan else "",
-            "Ports": f"{len(state.ports)}, {up} with a link",
+            "Ports": f"{len(state.sockets)}, {up} with a link",
             "VLANs": str(len(state.vlans)),
             "Saved": {True: "yes", False: "NO, it runs something else", None: "not known"}[work.saved(name)[0]],
             "Asked": f"{age(work.asked[name])} ago" + ("" if state.info else ", r in the overview asks it for more"),

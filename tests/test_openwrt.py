@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests against a stand-in for OpenWrt: python3 tests/test_openwrt.py"""
 
+import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ from fake_openwrt import FakeOpenWrt  # noqa: E402
 from nclib import uci, view  # noqa: E402
 from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.drivers.openwrt import OpenWrt  # noqa: E402
+from nclib.known import interfaces  # noqa: E402
 from nclib.lines import KINDS, Line, head_of, read_line  # noqa: E402
 from nclib.logins import AESGCM  # noqa: E402
 from nclib.model import ConfigError, LoginError, SwitchError  # noqa: E402
@@ -102,6 +105,68 @@ class Case(unittest.TestCase):
         self.assertFalse(state.vlan_enabled)
         self.assertEqual(self.asked, [])
         self.assertEqual(self.texts(), [])
+
+    def add_interface(self, name, kind="device", link="1", speed="1000"):
+        """Add a network device to the router."""
+        for path, text in (("ifindex", "20"), ("carrier", link), ("speed", speed), ("uevent", f"DEVTYPE={kind}\nINTERFACE={name}")):
+            self.router.write(f"sys/class/net/{name}/{path}", text)
+
+    def bridge_ports(self, ports):
+        """Put other ports into the bridge."""
+        text = self.router.flash("network")
+        lines = "".join(f"\tlist ports '{port}'\n" for port in ports)
+        self.router.write("etc/config/network", text.replace("\tlist ports 'lan1'\n\tlist ports 'lan2'\n\tlist ports 'lan3'\n", lines))
+
+    def shown_ports(self):
+        """Return what the info box says about the ports."""
+        return next(text for label, text, _ in view.info_facts(self.work, "gw") if label == "Ports")
+
+    def test_vlan_devices_are_no_ports(self):
+        virtual = [f"{port}.{vid}" for port in ("lan1", "lan2") for vid in (20, 30, 40)] + ["iot"]
+
+        for name in virtual:
+            self.add_interface(name, "vlan")
+
+        self.bridge_ports(["lan1", "lan2", "lan3", *virtual])
+        state = self.work.refresh("gw")
+
+        # The four LAN ports and the WAN, of which one has a link
+        self.assertEqual(self.shown_ports(), "5, 1 with a link")
+        self.assertEqual(state.ports, ["lan1", "lan2", "lan3", "lan4"])
+        self.assertIn("lan1.20  VLAN device", interfaces(state))
+        self.assertNotIn("lan1.20  port", interfaces(state))
+
+        # The bridge cannot get VLANs of its own like this, and it says why
+        self.vlans()
+        self.assertIn("VLAN devices in it (iot,lan1.20", self.plan().errors[0])
+
+    def test_vlan_device_with_vlans_stays(self):
+        self.add_interface("lan1.20", "vlan")
+        self.bridge_ports(["lan1", "lan1.20"])
+        text = self.router.flash("network")
+        self.router.write("etc/config/network", text + "\nconfig bridge-vlan\n\toption device 'br-lan'\n\toption vlan '20'\n\tlist ports 'lan1.20:u*'\n")
+        self.assertIn("lan1.20", self.work.refresh("gw").ports)
+        self.assertEqual(self.shown_ports(), "5, 1 with a link")
+
+    def test_ports_of_a_built_in_switch(self):
+        shutil.rmtree(os.path.join(self.router.root, "sys/class/net"))
+
+        for name in ("eth0", "eth1"):
+            self.add_interface(name)
+            os.makedirs(os.path.join(self.router.root, f"sys/class/net/{name}/device"))
+
+        for vid in range(10, 24):
+            self.add_interface(f"eth0.{vid}", "vlan")
+
+        self.bridge_ports([f"eth0.{vid}" for vid in range(10, 24)])
+        numbers = [{"num": 0, "device": "eth1"}, {"num": 1, "role": "wan"}] + [{"num": number, "role": "lan"} for number in (2, 3, 4, 5)] + [{"num": 6, "device": "eth0"}]
+        self.router.write("etc/board.json", json.dumps({"switch": {"switch0": {"ports": numbers}}}))
+        links = {0: "up speed:1000baseT full-duplex", 1: "up speed:1000baseT full-duplex", 3: "up speed:100baseT full-duplex", 6: "up speed:1000baseT full-duplex"}
+        self.router.write("swconfig", "\n".join(f"\tlink: port:{number} link:{links.get(number, 'down')}" for number in range(7)))
+        state = self.work.refresh("gw")
+        self.assertEqual(self.shown_ports(), "5, 2 with a link")
+        self.assertEqual(state.sockets["switch0 port 3"], "100Mbps")
+        self.assertFalse([port for port in state.ports if "." in port])
 
     def test_info(self):
         info = self.work.refresh("gw").info

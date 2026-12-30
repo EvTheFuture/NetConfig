@@ -141,6 +141,7 @@ def interfaces(state):
         return []
 
     names = [f"{port}  port" for port in state.ports]
+    names += [f"{name}  VLAN device" for name in state.facts.get("virtual", ())]
     names += [f"{one.get('name')}  {one.get('type') or 'device'}" for one in uci.sections(state, "network", "device") if one.get("name")]
     return names + [f"{one.get('device')}  of {one.name}" for one in uci.sections(state, "network", "interface") if one.get("device") not in ("", "lo")]
 
