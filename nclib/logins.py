@@ -8,8 +8,9 @@ import base64
 import hashlib
 import json
 import os
+import threading
 
-from .config import write_private
+from .config import locked, stamp_of, write_private
 from .model import ConfigError
 
 try:
@@ -46,6 +47,10 @@ class Logins:
         self.salt = None
         self.entries = {}
 
+        # The file as it was last read, and who changes it here
+        self.stamp = None
+        self.lock = threading.RLock()
+
     @property
     def usable(self):
         """Tell whether the package that encrypts is installed."""
@@ -68,6 +73,8 @@ class Logins:
 
     def load(self):
         """Return the salt, the nonce and the encrypted part of the file."""
+        self.stamp = stamp_of(self.path)
+
         try:
             with open(self.path, encoding="ascii") as handle:
                 data = json.load(handle)
@@ -95,9 +102,18 @@ class Logins:
 
     def create(self, master):
         """Use a new master password from now on, for what is known too."""
-        self.salt = os.urandom(16)
-        self.key = make_key(master, self.salt)
-        self.write()
+        salt = os.urandom(16)
+        key = make_key(master, salt)
+
+        with self.lock, locked("logins"):
+            # With the old key what another netconfig saved is taken along
+            if self.is_open:
+                self.reread()
+            elif self.exists:
+                raise ConfigError("another netconfig chose a master password meanwhile, that one opens the logins")
+
+            self.salt, self.key = salt, key
+            self.write()
 
     def write(self):
         """Encrypt and write the file."""
@@ -111,6 +127,26 @@ class Logins:
             write_private(self.path, text + "\n")
         except OSError as error:
             raise ConfigError(f"the logins could not be saved: {error}") from error
+
+        self.stamp = stamp_of(self.path)
+
+    def sync(self):
+        """Take in what another netconfig changed.
+
+        When it has another master password now, that is asked for again.
+        """
+        if not self.is_open or stamp_of(self.path) == self.stamp:
+            return
+
+        with self.lock:
+            try:
+                if self.exists:
+                    self.reread()
+                    return
+            except ConfigError:
+                pass
+
+            self.key, self.salt, self.entries = None, None, {}
 
     def reread(self):
         """Take in what another netconfig saved in the meantime."""
@@ -126,9 +162,10 @@ class Logins:
     def put(self, name, user, password):
         """Save the login of a switch."""
         if self.get(name, user) != password:
-            self.reread()
-            self.entries[name] = {"user": user, "password": password}
-            self.write()
+            with self.lock, locked("logins"):
+                self.reread()
+                self.entries[name] = {"user": user, "password": password}
+                self.write()
 
     def secret(self, name):
         """Return another saved password, like wifi:guest, or None."""
@@ -138,13 +175,14 @@ class Logins:
     def put_secret(self, name, value):
         """Save another password, or remove it for None."""
         if self.secret(name) != value:
-            self.reread()
-            self.entries.pop(name, None)
+            with self.lock, locked("logins"):
+                self.reread()
+                self.entries.pop(name, None)
 
-            if value is not None:
-                self.entries[name] = {"secret": value}
+                if value is not None:
+                    self.entries[name] = {"secret": value}
 
-            self.write()
+                self.write()
 
     def clear(self):
         """Delete the file: every login, and with it the master password."""
@@ -161,10 +199,11 @@ class Logins:
 
     def forget(self, names):
         """Remove the logins of switches; return those that had one."""
-        self.reread()
-        found = [name for name in names if self.entries.pop(name, None)]
+        with self.lock, locked("logins"):
+            self.reread()
+            found = [name for name in names if self.entries.pop(name, None)]
 
-        if found:
-            self.write()
+            if found:
+                self.write()
 
         return found

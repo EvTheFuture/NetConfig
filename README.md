@@ -82,6 +82,11 @@ In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
 shows what it has now and what it gets, and `u` deploys it.
 
+Several netconfigs, and an editor, can be used at the same time. What another
+one changed shows within a second, a change that was begun with older files is
+refused instead of overwriting them, and only one of them is at a switch at a
+time.
+
 ## About a device
 
 `i` shows what a device told the last time it was asked: model, firmware, MAC
@@ -287,4 +292,5 @@ python3 tests/test_all.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py
+python3 tests/test_shared.py
 ```

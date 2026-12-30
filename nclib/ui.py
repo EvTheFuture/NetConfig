@@ -113,6 +113,7 @@ class Screen:
         self.note = ""
         self.colours = dict.fromkeys((view.PLAIN, view.GOOD, view.WARN, view.BAD), 0)
         self.backdrop = None
+        self.waiting = False
         window.keypad(True)
         self.cursor(0)
 
@@ -203,6 +204,10 @@ class Screen:
             try:
                 key = self.window.get_wch()
             except curses.error:
+                if self.waiting and self.work.sync():
+                    self.note = self.work.config.broken
+                    return "changed"
+
                 continue
 
             names = {
@@ -213,6 +218,21 @@ class Screen:
                 "\n": "enter", "\r": "enter", "\x1b": "esc", "\x7f": "back", "\b": "back",
             }
             return names.get(key, key if isinstance(key, str) else "other")
+
+    def page_key(self):
+        """The same for a page without a box over it.
+
+        When another netconfig or an editor changed something meanwhile it
+        returns too, so that the page is drawn again as it is now.
+        """
+        self.window.timeout(1000)
+        self.waiting = True
+
+        try:
+            return self.key()
+        finally:
+            self.waiting = False
+            self.window.timeout(-1)
 
     def move(self, key, chosen, count):
         """Return the row after a key that moves, None for another key."""
@@ -894,8 +914,10 @@ class Overview(RouterPages, Screen):
         chosen = 0
         marks = set()
 
-        while True:
+        # Another netconfig can take it away meanwhile
+        while stack in self.work.config.stacks():
             head, rows = view.port_rows(self.work, stack)
+            chosen = max(0, min(chosen, len(rows) - 1))
             members = [switch.name for switch in self.work.config.stacks()[stack]]
             unsaved = [name for name in members if self.work.saved(name)[0] is False]
             waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
@@ -903,7 +925,7 @@ class Overview(RouterPages, Screen):
             title += f", NOT SAVED: {', '.join(unsaved)}, s saves" if unsaved else ""
             self.list_page(title, "Enter choose VLANs, Space mark, d description, p show changes, u deploy, s save, Esc back", head, rows, chosen, marks)
             self.note = ""
-            key = self.key()
+            key = self.page_key()
             place = self.move(key, chosen, len(rows))
 
             if place is not None:
@@ -995,11 +1017,12 @@ class Overview(RouterPages, Screen):
         """The page with the VLANs of a group."""
         chosen = 0
 
-        while True:
+        while group in self.work.config.groups:
             head, rows = view.vlan_rows(self.work, group)
+            chosen = max(0, min(chosen, len(rows) - 1))
             self.list_page(f"VLAN group {group}: {len(rows)} VLANs", "d description, Enter name and description, a add, Esc back (e in the overview removes)", head, rows, chosen, None)
             self.note = ""
-            key = self.key()
+            key = self.page_key()
             place = self.move(key, chosen, len(rows)) if rows else None
 
             if place is not None:
@@ -1114,7 +1137,7 @@ class Overview(RouterPages, Screen):
 
             self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, t table, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
-            key = self.key()
+            key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None
 
             if place is not None:

@@ -74,7 +74,7 @@ class RouterPages:
         chosen = 0
         backdrop = self.backdrop
 
-        while True:
+        while name in self.work.config.switches:
             head, rows = view.line_rows(self.work, name, kind)
             waiting = sum(row[3] == view.WARN and row[0] == "line" for row in rows)
             title = f"{KINDS[kind].title} of {name}" + (f", {waiting} not on the device yet: u deploys" if waiting else "")
@@ -87,7 +87,7 @@ class RouterPages:
                 self.put(3, 2, f"none yet: a adds a {KINDS[kind].one}")
 
             self.note = ""
-            key = self.key()
+            key = self.page_key()
             row = rows[chosen] if rows else None
             place = self.move(key, chosen, len(rows)) if rows else None
 

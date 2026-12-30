@@ -1,13 +1,14 @@
 """What is done at the switches: ask, import, apply."""
 
 import dataclasses
+import fcntl
 import ipaddress
 import json
 import os
 import time
 
 from . import uci
-from .config import GroupVlan, Port, split_unique, state_dir, write_private
+from .config import GroupVlan, Port, locked, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, Line
@@ -19,6 +20,9 @@ from .routes import Tunnel
 
 # The title of every question for the master password
 MASTER = "Master password of netconfig"
+
+# So many seconds to wait for another netconfig that is busy with a switch
+BUSY_S = 20
 
 
 class Work:
@@ -53,7 +57,28 @@ class Work:
 
         # The route that worked last, by switch
         self.taken = {}
+
+        # The files of the cache as they were last read or written
+        self.seen = {}
         self.load_cache()
+
+    def sync(self):
+        """Take in what another netconfig or an editor changed; tell if so.
+
+        Not in the middle of something that began with the older files.
+        """
+        changed = self.config.sync()
+        self.logins.sync()
+
+        for name in self.config.switches:
+            if stamp_of(self.cache_path(name)) not in (None, self.seen.get(name)):
+                changed = True
+                self.failed.pop(name, None)
+
+        if changed:
+            self.load_cache()
+
+        return changed
 
     def cache_path(self, name):
         """Return the file with what a switch last said."""
@@ -62,6 +87,15 @@ class Work:
     def load_cache(self):
         """Read what the switches said the last time."""
         for name in self.config.switches:
+            stamp = stamp_of(self.cache_path(name))
+
+            # What was asked from here knows more than its file: that has no
+            # passwords in it
+            if stamp is None or stamp == self.seen.get(name):
+                continue
+
+            self.seen[name] = stamp
+
             try:
                 with open(self.cache_path(name), encoding="utf-8") as handle:
                     self.states[name] = State.from_json(json.load(handle))
@@ -70,6 +104,10 @@ class Work:
             except (OSError, KeyError, TypeError, ValueError):
                 continue
 
+        self.load_routes()
+
+    def load_routes(self):
+        """Read which route worked last for each switch."""
         try:
             with open(self.routes_path(), encoding="utf-8") as handle:
                 self.taken = {str(name): str(route) for name, route in json.load(handle).items()}
@@ -147,8 +185,10 @@ class Work:
     def remember_route(self, name, route):
         """Keep which route worked, it is tried first the next time."""
         if self.taken.get(name) != route.name:
-            self.taken[name] = route.name
-            write_private(self.routes_path(), json.dumps(self.taken, indent=1))
+            with locked("routes"):
+                self.load_routes()
+                self.taken[name] = route.name
+                write_private(self.routes_path(), json.dumps(self.taken, indent=1))
 
     @staticmethod
     def close(tunnel):
@@ -156,8 +196,47 @@ class Work:
         if tunnel:
             tunnel.close()
 
+    def hold(self, name):
+        """Keep other netconfigs away from a switch until the file is closed.
+
+        Two of them would undo or log out each other.
+        """
+        path = os.path.join(state_dir(), "locks", "switch-" + name)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        handle = open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "wb")
+        until = time.monotonic() + BUSY_S
+        told = False
+
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+            except BlockingIOError as error:
+                if time.monotonic() >= until:
+                    handle.close()
+                    raise SwitchError(f"another netconfig is busy with {name} right now, try again when it is done") from error
+
+            if not told:
+                self.tell(f"{name}: waiting, another netconfig is busy with it")
+                told = True
+
+            time.sleep(0.2)
+
     def connect(self, name):
-        """Log in to a switch and return its driver."""
+        """Log in to a switch and return its driver. No other one can then."""
+        held = self.hold(name)
+
+        try:
+            driver = self.enter(name)
+        except BaseException:
+            held.close()
+            raise
+
+        driver.held = held
+        return driver
+
+    def enter(self, name):
+        """Reach a switch and log in to it."""
         driver = self.reach(name)
 
         try:
@@ -390,6 +469,7 @@ class Work:
         self.asked[name] = time.time()
         self.failed.pop(name, None)
         write_private(self.cache_path(name), json.dumps(state.to_json(), indent=1))
+        self.seen[name] = stamp_of(self.cache_path(name))
 
         # Nothing was known before, so a later change is seen at least
         if not self.record(name):
@@ -489,6 +569,9 @@ class Work:
                 pass
             finally:
                 self.close(driver.through)
+
+                if getattr(driver, "held", None):
+                    driver.held.close()
 
     def plan(self, name, state=None):
         """Return the plan of a switch from what it last said."""

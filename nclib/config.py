@@ -4,7 +4,9 @@ They are made to be edited by hand. A change made by the program touches only
 the line it is about, so comments and the order of the lines stay.
 """
 
+import contextlib
 import dataclasses
+import fcntl
 import os
 import re
 
@@ -203,6 +205,27 @@ def write_private(path, data):
     os.replace(new, path)
 
 
+def stamp_of(path):
+    """Return what is different when a file was written again."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
+@contextlib.contextmanager
+def locked(name):
+    """Keep other netconfigs from writing files at the same time."""
+    path = os.path.join(state_dir(), "locks", name)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def parse_vid(text, where):
     """Return a VLAN id, or raise an error that names the line."""
     if not text.isascii() or not text.isdigit() or not 1 <= int(text) <= 4094:
@@ -284,8 +307,17 @@ def parse_use(text, where):
     return use, parse_vid(vid, where) if vid else 1, None
 
 
+# All the files, for noticing that another one changed them
+ALL_FILES = ("switches.conf", "vlans.conf", "ports.conf") + FILES
+
+
 class Config:
-    """All the files."""
+    """All the files.
+
+    The text screen, the web page and an editor can be used at the same time.
+    So sync() takes in what another one wrote, and a change made from files
+    that are not the newest is refused.
+    """
 
     def __init__(self, directory=None):
         self.directory = directory or config_dir()
@@ -293,7 +325,33 @@ class Config:
         self.groups = {}
         self.ports = {}
         self.lines_of = {}
+        self.stamps = None
+
+        # Why the files, as another one wrote them, could not be read
+        self.broken = ""
         self.load()
+
+    def stamps_now(self):
+        """Return the stamps of all files as they are now."""
+        return [stamp_of(self.path(name)) for name in ALL_FILES]
+
+    def sync(self):
+        """Read the files when another one changed them; tell if so.
+
+        With a mistake in them what was known before stays in use.
+        """
+        if self.stamps_now() == self.stamps:
+            return False
+
+        old = self.switches, self.groups, self.ports, self.lines_of
+
+        try:
+            self.load()
+        except ConfigError as error:
+            self.switches, self.groups, self.ports, self.lines_of = old
+            self.broken = str(error)
+
+        return True
 
     def path(self, name):
         """Return the path of one of the files."""
@@ -309,6 +367,8 @@ class Config:
 
     def load(self):
         """Read the files again."""
+        self.stamps = self.stamps_now()
+        self.broken = ""
         self.switches = {}
         self.groups = {}
         self.ports = {}
@@ -503,6 +563,15 @@ class Config:
 
     def store(self, name, lines):
         """Write a file, and put the old one back when the new one is wrong."""
+        with locked("files"):
+            if self.stamps_now() != self.stamps:
+                self.sync()
+                raise ConfigError("the files were changed meanwhile, by another netconfig or an editor. They are read again now, NOTHING was written: look, and do it once more")
+
+            self.write_file(name, lines)
+
+    def write_file(self, name, lines):
+        """Write a file that nobody else is writing."""
         old = self.lines(name)
         existed = os.path.exists(self.path(name))
         write_private(self.path(name), "\n".join(lines) + "\n")
