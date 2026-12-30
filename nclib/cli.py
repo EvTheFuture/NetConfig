@@ -164,7 +164,10 @@ def command(work, options):
         if work.imported:
             print(f"{names[0]}: in the files now: {kinds_text(work.imported)}")
 
-        for one in odd:
+        for text in work.import_notes:
+            print(text)
+
+        for one in [] if work.import_notes else odd:
             print(f"left alone, used in a way of its own: {one if isinstance(one, str) else f'port {one}'}")
 
         return 0

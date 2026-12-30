@@ -543,7 +543,7 @@ class NetgearGs(WebSwitch):
                 vlans=vlans,
                 info={**{label: system[key] for label, key in ABOUT.items() if system.get(key)}, **{label: address.value(name) for label, name in ABOUT_ADDRESS.items() if address.value(name)}},
                 settings=self.settings,
-                facts={"builtin": [vid for vid, (_, kind, _) in listed.items() if kind == "Default"], "max_vid": self.MAX_VID},
+                facts={"builtin": [vid for vid, (_, kind, _) in listed.items() if kind == "Default"], "max_vid": self.MAX_VID, "tagged_only": [port for port, row in pvids.items() if row["frames"].startswith("VLAN")]},
             )
         except (IndexError, KeyError, TypeError, ValueError) as error:
             raise Unexpected(f"a page of the switch is not as expected: {error!r}") from error

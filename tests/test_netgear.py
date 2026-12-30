@@ -237,6 +237,91 @@ class Case(unittest.TestCase):
         self.assertEqual(new.pvids[2], 20)
         self.assertEqual(self.switch.writes, [])
 
+    def test_copy_ports_with_more_than_one_untagged_vlan(self):
+        self.replaced()
+
+        # Port 2 was left in VLAN 1 too, port 3 as well with tagged ones, port 5
+        # has another PVID, and port 6 is in no VLAN
+        self.switch.vlans[1][2].update({2: "U", 3: "U"})
+        self.switch.vlans[20][2].update({3: "U", 5: "U"})
+        self.switch.pvids[3] = 20
+        self.switch.vlans[1][2].pop(5)
+        self.switch.vlans[1][2].pop(6)
+        self.assertEqual(self.work.import_switch("gs1", "old"), [6])
+        self.assertEqual(self.config.ports["gs1", 2].text, "access=20")
+        self.assertEqual(self.work.import_notes[0], "port 2: access=20, it is also untagged in VLAN 1, that is left out")
+        self.assertEqual(self.work.import_notes[-1], "port 6: NOT in the files, it is in no VLAN")
+
+        # One that was imported before these were taken
+        for port in (2, 3, 5):
+            self.config.put_port("gs1", port, "-", "")
+
+        _, ports, lines, _ = self.work.copy_plan("gs1", "sw1")
+        self.assertEqual({port: use for _, port, use, _ in ports if port in (2, 3, 5, 6)}, {2: "access=20", 3: "trunk=20", 5: "access=20"})
+        self.assertEqual(lines[0], "[warn] NOT copied, set it by hand: port 6")
+        self.assertIn("[warn] port 2: it is also untagged in VLAN 1, that is left out", lines)
+        self.assertIn("[warn] port 5: its PVID is 1, it becomes 20", lines)
+        self.assertIn("[warn] port 6: NOT copied, it is in no VLAN", lines)
+
+    def test_copy_ports_go_by_the_pvid(self):
+        self.replaced()
+
+        # Untagged in several, none of them VLAN 1, and an ordinary one
+        self.switch.vlans[40] = ["cameras", "Static", {2: "U", 4: "U", 5: "U"}]
+        self.switch.vlans[30][2].update({2: "U", 4: "U"})
+
+        for port in (2, 4, 5):
+            self.switch.vlans[1][2].pop(port, None)
+            self.switch.pvids[port] = 40
+
+        self.work.import_switch("gs1", "old")
+        self.assertEqual({port: self.config.ports["gs1", port].text for port in (2, 4, 5)}, dict.fromkeys((2, 4, 5), "access=40"))
+        self.assertEqual(self.work.import_notes, ["port 2: access=40, it is also untagged in VLAN 20, 30, that is left out", "port 4: access=40, it is also untagged in VLAN 30, that is left out"])
+        self.config.put_port("gs1", 2, "-", "Door")
+        _, ports, lines, _ = self.work.copy_plan("gs1", "sw1")
+        self.assertIn(("sw1", 2, "access=40", "Door"), ports)
+        self.assertIn("[warn] port 2: it is also untagged in VLAN 20, 30, that is left out", lines)
+        self.work.copy_ports("gs1", "sw1")
+        self.work.refresh("sw1")
+        self.assertIn("port 2: PVID 1 to 40", [step.text for step in self.work.plan("sw1").steps])
+
+    def test_copy_ports_that_take_tagged_frames_only(self):
+        self.replaced()
+        self.switch.vlans[1][2].update({2: "U", 3: "U"})
+        self.switch.vlans[20][2].update({3: "T", 5: "U"})
+        self.switch.vlans[1][2].pop(5)
+        self.switch.pvids[5] = 20
+        self.switch.tagged_only = (1, 3, 6)
+        self.work.import_switch("gs1", "old")
+
+        # The files have the switch as it is
+        self.assertEqual(self.config.ports["gs1", 1].text, "trunk")
+        _, ports, lines, _ = self.work.copy_plan("gs1", "sw1")
+        self.assertEqual({port: use for _, port, use, _ in ports}, {1: "tagged", 2: "access=20", 3: "tagged", 4: "access=1", 5: "access=20", 7: "access=1", 8: "access=1"})
+        self.assertIn("[warn] port 1: it takes tagged frames only and it is also untagged in VLAN 1, that is left out", lines)
+        self.assertIn("[warn] port 6: NOT copied, it takes tagged frames only and has no tagged VLAN, so nothing gets in there", lines)
+
+        # What was changed in the files counts
+        self.config.put_port("gs1", 1, "access=30", "Desk")
+        self.assertIn(("sw1", 1, "access=30", "Desk"), self.work.copy_plan("gs1", "sw1")[1])
+
+    def test_copy_from_an_omada_goes_by_the_pvid(self):
+        everyone = {port: "U" for port in range(1, 11)}
+        new = self.replaced(vlans={1: ("VLAN1", dict(everyone)), 20: ("lan", {2: "U"})})
+        new.pvids[2] = 20
+        self.work.import_switch("sw1", "omada")
+        self.assertEqual(self.config.ports["sw1", 2].text, "access=20")
+        _, ports, _, _ = self.work.copy_plan("sw1", "gs1")
+        self.assertIn(("gs1", 2, "access=20", ""), ports)
+
+    def test_only_the_pvid_is_wrong(self):
+        self.replaced()
+        self.switch.pvids[2] = 1
+        self.config.put_switch("gs1", self.switch.address, {"type": "netgear-gs", "groups": "old"})
+        self.config.put_vlans("old", [GroupVlan(20, "lan", ""), GroupVlan(30, "guest_network_1", "")])
+        self.config.put_port("gs1", 2, "access=20", "")
+        self.assertEqual(self.texts(), ["port 2: PVID 1 to 20"])
+
     def test_copy_with_other_groups(self):
         self.replaced()
         self.work.import_switch("gs1", "old")

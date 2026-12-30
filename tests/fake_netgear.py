@@ -39,6 +39,7 @@ class FakeNetgear:
         self.priorities = {port: 0 for port in range(1, PORTS + 1)}
         self.links = {1: "1000 Mbps Full Duplex", 3: "100 Mbps Half Duplex"}
         self.lag_ports = ""
+        self.tagged_only = ()
         self.config_file = b"!Current Configuration:\n" + b"! some line\n" * 20
         self.saved = 0
         self.logins = 0
@@ -214,7 +215,7 @@ class FakeNetgear:
         rows += row(field("CBox_1", "on", "checkbox"), field("phys_port", "", "text", "readonly disabled"), field("pvid", "", "text"), "", '<SELECT name="ftype"><OPTION value="Blank" selected="selected" ><OPTION value="all" >Admit All</SELECT>', "", field("priority", "", "text"))
 
         for port, pvid in self.pvids.items():
-            rows += row(field("CBox_1", "checkbox", "checkbox"), f"g{port}", pvid, pvid, "Admit All", "Disable", self.priorities[port])
+            rows += row(field("CBox_1", "checkbox", "checkbox"), f"g{port}", pvid, pvid, "VLAN Only" if port in self.tagged_only else "Admit All", "Disable", self.priorities[port])
 
         return f"<table>{rows}</table>" + field("multiple_ports", 0) + field("inputBox_interface1", "", "text") + field("selectedPorts") + field("submt")
 

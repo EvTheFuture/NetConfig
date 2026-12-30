@@ -455,7 +455,9 @@ To replace a switch, also by one of another kind:
    by its id: one that the new switch has already keeps the name it has there.
    When the names differ or do not fit, the missing ones go into a group that
    only the new switch has, with a shorter name where that is needed. A port that
-   it does not have is told there.
+   it does not have is told there. A port that is untagged in more than one VLAN
+   gets the one of its PVID, and one that takes tagged frames only ("VLAN Only"
+   on a Netgear) gets no untagged VLAN. What is left out is shown.
    Other ports of the new one stay as they are.
 4. Change what has to be different: Enter on the switch, or `t`, for the ports;
    `e` for the names of the VLANs.

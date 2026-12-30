@@ -402,7 +402,7 @@ def import_one(work, job, name, group):
         lines = import_lines(work, odd)
     else:
         lines = [f"Its VLANs are in the group {group}, its ports in the files."]
-        lines += [f"Left alone, because used in a way of their own: port {', '.join(map(str, odd))}"] if odd else []
+        lines += work.import_notes
 
     for line in lines:
         job.say(line)

@@ -59,6 +59,9 @@ class Work:
         self.failed = {}
         self.imported = []
 
+        # What the last import did not take as it is on the switch
+        self.import_notes = []
+
         # Which route to take: auto for the first that answers, or its name
         self.route = "auto"
 
@@ -1082,6 +1085,7 @@ class Work:
         the files cannot say. GROUP may be empty for a device without VLANs.
         """
         state = self.refresh(name)
+        self.import_notes = []
         odd = self.import_vlans(name, group, state) if group else []
 
         if state.uci or self.config.switches[name].kind in ROUTERS:
@@ -1202,22 +1206,38 @@ class Work:
         if count > driver.MAX_VLANS:
             lines.append(f"[warn] {count} VLANs, {target} takes {driver.MAX_VLANS} at most")
 
-        ports = []
+        ports, left = [], []
+
+        if not state:
+            lines.append(f"[warn] {source} was not asked, so only the ports that are in the files are copied: r asks it")
 
         for port in state.ports if state else sorted(port for name, port in config.ports if name == source):
             line = config.ports.get((source, port))
 
-            if not line or line.use == "-":
-                # As it is on the switch, from the factory it is in VLAN 1
-                use = port_use(state, port, set(vlans)) if state else None
-                line = None if use is None else Port(*parse_use(use or "access=1", source)[:2], line.description if line else "", parse_use(use or "access=1", source)[2])
-
             had = config.ports.get((target, port))
+            words = line.description if line else ""
+            note = ""
+
+            if state and (not line or line.use == "-"):
+                # As it is on the switch, from the factory it is in VLAN 1
+                use = port_use(state, port, set(vlans))
+                use, note = near_use(state, port, set(vlans)) if use is None else (use or "access=1", "")
+                line = use and Port(*parse_use(use, source)[:2], words, parse_use(use, source)[2])
+            elif line and line.use == "-":
+                line = None
+
+            # What such a port sends untagged is never answered, so the other
+            # switch shall not let more in
+            if state and line and line.vid and line.vid == state.pvids.get(port) and port in state.facts.get("tagged_only", ()):
+                use, note = near_use(state, port, set(vlans))
+                line = use and Port(*parse_use(use, source)[:2], words, parse_use(use, source)[2])
 
             if now and port not in now.ports:
-                lines.append(f"[warn] port {port}: {target} has no such port")
+                lines.append(f"[warn] port {port}: NOT copied, {target} has no such port")
+                left.append(port)
             elif not line:
-                lines.append(f"[warn] port {port}: left alone, it is in a LAG or used in a way of its own")
+                lines.append(f"[warn] port {port}: NOT copied, {note or 'the files do not say how it is used'}")
+                left.append(port)
             else:
                 use = copied_use(line, vlans, set(vlans) == set(there))
                 text = line.description or (had.description if had else "")
@@ -1225,12 +1245,19 @@ class Work:
                 before = f"   (was {had.text})" if had and had.text != use else ""
                 lines.append(f"port {port:<3} {use:<20} {text}".rstrip() + before)
 
+                if note:
+                    lines.append(f"[warn] port {port}: {note}")
+
         copied = {port for _, port, _, _ in ports}
 
         # What takes all of the VLANs takes the new ones as well
         for (name, port), line in sorted(config.ports.items()):
             if missing and name == target and port not in copied and line.tagged is None and line.use in ("tagged", "trunk"):
                 lines.append(f"port {port:<3} stays {line.text}, so it gets the new VLANs too")
+
+        # This is easy to miss further down
+        if left:
+            lines.insert(0, f"[warn] NOT copied, set {'them' if len(left) > 1 else 'it'} by hand: port {', '.join(map(str, left))}")
 
         return groups, ports, lines, own
 
@@ -1286,12 +1313,18 @@ class Work:
             if state.uci and not any(port in vlan.ports for vlan in state.vlans.values()):
                 continue
 
-            use = port_use(state, port, wanted)
+            use, why = port_use(state, port, wanted), ""
+
+            if use is None and not state.uci:
+                use, why = near_use(state, port, wanted)
 
             if use:
                 self.config.put_port(name, port, use, "")
             elif use is None:
                 odd.append(port)
+
+            if why:
+                self.import_notes.append(f"port {port}: {use or 'NOT in the files'}, {why}")
 
         return odd
 
@@ -1394,6 +1427,61 @@ def client_text(work, line):
 def vlan_networks(state, vid):
     """Return the networks of an OpenWrt device in a VLAN."""
     return [one.name for one in uci.sections(state, "network", "interface") if vlan_of(state, one.get("device")) == vid]
+
+
+def near_use(state, port, wanted):
+    """Return the USE that is nearest to a port that no USE describes.
+
+    With it comes what is different then, or why there is none: None is
+    returned for the USE.
+    """
+    if port in state.lag_ports:
+        return None, "it is in a LAG"
+
+    marks = {vid: vlan.ports[port] for vid, vlan in state.vlans.items() if port in vlan.ports}
+    untagged = [vid for vid, mark in marks.items() if mark == UNTAGGED]
+    pvid = state.pvids.get(port)
+    notes = []
+
+    if not marks:
+        return None, "it is in no VLAN"
+
+    if port in state.facts.get("tagged_only", ()):
+        if len(untagged) == len(marks):
+            return None, "it takes tagged frames only and has no tagged VLAN, so nothing gets in there"
+
+        keep = None
+        notes.append("it takes tagged frames only")
+    else:
+        # What comes in goes to the VLAN of the PVID, the others just send to
+        # it. Many switches leave a port in VLAN 1 when it gets another one
+        others = [vid for vid in untagged if vid != 1]
+        keep = pvid if pvid in untagged or pvid != 1 and pvid in state.vlans else others[0] if len(others) == 1 else None
+
+        if keep is None:
+            return None, f"its PVID is {pvid}, and it is untagged in {'VLAN ' + ', '.join(map(str, untagged)) if untagged else 'none'}"
+
+    dropped = [str(vid) for vid in untagged if vid != keep]
+    vlans = {vid: dataclasses.replace(vlan, ports=dict(vlan.ports)) for vid, vlan in state.vlans.items()}
+
+    for vid in untagged:
+        del vlans[vid].ports[port]
+
+    if keep is not None:
+        vlans[keep].ports[port] = UNTAGGED
+
+    use = port_use(dataclasses.replace(state, vlans=vlans, pvids={**state.pvids, port: keep or pvid}), port, wanted)
+
+    if dropped:
+        notes.append(f"it is also untagged in VLAN {', '.join(dropped)}, that is left out")
+
+    if keep is not None and keep not in untagged:
+        notes.append(f"its PVID is {keep}, it becomes untagged there")
+
+    if keep is not None and pvid != keep:
+        notes.append(f"its PVID is {pvid}, it becomes {keep}")
+
+    return use or "access=1", " and ".join(notes)
 
 
 def port_use(state, port, wanted):

@@ -1099,8 +1099,9 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
         self.note = f"{name}: its VLANs are in [{group}]"
 
-        if odd:
-            self.note += f", left alone because used in a way of their own: port {', '.join(map(str, odd))}"
+        if self.work.import_notes:
+            lines = [(text, view.WARN) for text in self.work.import_notes]
+            self.show(f"Import {name}", lines + ["", "The files have these ports in another way than the switch, which stays as it", "is until they are deployed: p shows what that would change."])
 
     def copy_from(self, name):
         """Give a switch the VLANs and ports of another one, on a yes."""
@@ -1115,10 +1116,11 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             return
 
         lines = [(text, view.note_colour(text)) for text in self.work.copy_plan(source, name)[2]]
+        missed = next((text.removeprefix("[warn] ") for text, _ in lines[:1] if text.startswith("[warn] NOT copied, set")), "")
 
         if self.show(f"Copy {source} to {name}, in the files only?", lines, confirm=True):
             self.work.copy_ports(source, name)
-            self.note = f"{name} has the ports of {source} in the files: Enter or t changes them, u deploys them"
+            self.note = f"{name} has the ports of {source} in the files: Enter or t changes them, u deploys them" + (f". {missed}" if missed else "")
 
     def edit(self):
         """Ask which file to edit."""
