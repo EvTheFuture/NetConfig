@@ -5,6 +5,7 @@ import fcntl
 import ipaddress
 import json
 import os
+import re
 import time
 
 from . import uci
@@ -1145,8 +1146,9 @@ class Work:
     def copy_plan(self, source, target):
         """Return what a copy of the ports of a switch to another one writes.
 
-        That is the groups the target gets, its new ports for put_ports, and
-        lines that tell it. Nothing is changed, and no switch is asked.
+        That is the groups the target gets, its new ports for put_ports, lines
+        that tell it, and the VLANs to put into the group when it is a group
+        of its own. Nothing is changed, and no switch is asked.
         """
         if source not in self.copy_sources(target):
             raise ConfigError(f"the ports of {source} cannot be copied to {target}")
@@ -1162,19 +1164,32 @@ class Work:
         groups = []
         lines = []
 
-        # With other names for the same VLANs its own groups are enough, when
-        # they have all of them
-        if set(vlans) - set(there):
+        driver = driver_of(new)
+        missing = [vlans[vid] for vid in sorted(set(vlans) - set(there))]
+        own = []
+
+        # A VLAN is known by its id, and what it is called there stays
+        other_names = {vid: vlan for vid, vlan in vlans.items() if vid in there and vlan.name != there[vid].name}
+
+        if missing and (other_names or any(driver.check_name(vlan.name) for vlan in missing)):
+            # In a group of its own no other switch gets anything
+            groups = [config.free_group(new)]
+            taken = {vlan.name for vlan in there.values()}
+
+            for vlan in missing:
+                name = fitting_name(vlan.name, driver.check_name, taken)
+                taken.add(name)
+                text = vlan.description or (vlan.name if name != vlan.name else "")
+                own.append(GroupVlan(vlan.vid, name, text))
+                lines.append(f"VLAN {vlan.vid}: new in the VLAN group {groups[0]}, only for {target}, as {name or '-'}" + (f" ({vlan.name} does not fit)" if name != vlan.name else ""))
+        elif missing:
             groups = [group for group in config.groups_of(old) if group not in config.groups_of(new)]
-            both = [vid for vid in vlans if vid in there and vlans[vid].name != there[vid].name]
-
-            if both:
-                raise ConfigError(f"VLAN {both[0]} is {vlans[both[0]].name or '-'} on {source} and {there[both[0]].name or '-'} on {target}: make them the same first, or add the missing VLANs to a group of {target}")
-
-            there = {**vlans, **there}
             lines.append(f"{target} gets the VLAN group{'s' if len(groups) > 1 else ''} {', '.join(groups)}")
 
-        driver = driver_of(new)
+        for vid, vlan in sorted(other_names.items()):
+            lines.append(f"VLAN {vid}: stays {there[vid].name or '-'}, on {source} it is {vlan.name or '-'}")
+
+        there = {**vlans, **there, **{vlan.vid: vlan for vlan in own}}
 
         for vid, vlan in sorted(there.items()):
             wrong = driver.check_name(vlan.name)
@@ -1210,14 +1225,25 @@ class Work:
                 before = f"   (was {had.text})" if had and had.text != use else ""
                 lines.append(f"port {port:<3} {use:<20} {text}".rstrip() + before)
 
-        return groups, ports, lines
+        copied = {port for _, port, _, _ in ports}
+
+        # What takes all of the VLANs takes the new ones as well
+        for (name, port), line in sorted(config.ports.items()):
+            if missing and name == target and port not in copied and line.tagged is None and line.use in ("tagged", "trunk"):
+                lines.append(f"port {port:<3} stays {line.text}, so it gets the new VLANs too")
+
+        return groups, ports, lines, own
 
     def copy_ports(self, source, target):
         """Give a switch the VLANs and the ports of another one, in the files."""
-        groups, ports, _ = self.copy_plan(source, target)
+        groups, ports, _, own = self.copy_plan(source, target)
+        switch = self.config.switches[target]
 
-        if groups:
-            switch = self.config.switches[target]
+        if own:
+            self.config.put_vlans(groups[0], own)
+
+        if set(groups) - set(switch.groups):
+            groups = [group for group in groups if group not in switch.groups]
             self.config.put_switch(target, switch.address, dict(switch.options, groups=",".join(switch.groups + groups)))
 
         self.config.put_ports(ports)
@@ -1268,6 +1294,31 @@ class Work:
                 odd.append(port)
 
         return odd
+
+
+def fitting_name(name, wrong, taken):
+    """Return a name for a VLAN that a switch takes, near to what it was.
+
+    WRONG tells what is wrong with a name, TAKEN are those of other VLANs.
+    """
+    if not wrong(name):
+        return name
+
+    name = re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+    for number in range(1, 100):
+        end = str(number) if number > 1 else ""
+
+        for length in range(len(name), 0, -1):
+            short = name[:length].rstrip("_") + end
+
+            if not wrong(short):
+                if short not in taken:
+                    return short
+
+                break
+
+    return ""
 
 
 def copied_use(line, vids, same):

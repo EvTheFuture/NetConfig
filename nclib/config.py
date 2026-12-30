@@ -888,6 +888,19 @@ class Config:
         texts = {f"{name}/{port}": f"{f'{name}/{port}':<13} {use:<12} {description}".rstrip() for name, port, use, description in ports}
         self.put_lines("ports.conf", PORTS_HEAD, texts)
 
+    def free_group(self, switch):
+        """Return a name for a VLAN group that only this switch has."""
+        users = {group for other in self.switches.values() if other.name != switch.name for group in self.groups_of(other)}
+        number = 1
+
+        while True:
+            name = switch.name if number == 1 else f"{switch.name}-{number}"
+
+            if name not in users and (name not in self.groups or name in self.groups_of(switch)):
+                return name
+
+            number += 1
+
     def put_vlans(self, group, vlans):
         """Add VLANs to a group or change them; the group is made if needed."""
         lines = self.lines("vlans.conf") or VLANS_HEAD.splitlines()

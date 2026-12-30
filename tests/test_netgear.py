@@ -19,9 +19,10 @@ from fake_switch import FakeSwitch  # noqa: E402
 from nclib import webswitch  # noqa: E402
 from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.drivers.netgear_gs import ports_in  # noqa: E402
+from nclib.drivers.omada_es import OmadaEs  # noqa: E402
 from nclib.model import ConfigError, LoginError, LoginUnclear, Stopped, SwitchError  # noqa: E402
 from nclib.ui import Overview  # noqa: E402
-from nclib.work import Work  # noqa: E402
+from nclib.work import Work, fitting_name  # noqa: E402
 
 
 class Case(unittest.TestCase):
@@ -216,16 +217,16 @@ class Case(unittest.TestCase):
 
         self.work.import_switch("gs1", "old")
         self.config.put_port("gs1", 2, "access=20", "Printer")
-        groups, ports, lines = self.work.copy_plan("gs1", "sw1")
-        self.assertEqual(groups, ["old"])
+        groups, ports, lines, own = self.work.copy_plan("gs1", "sw1")
+        self.assertEqual((groups, [(vlan.vid, vlan.name) for vlan in own]), (["sw1"], [(20, "lan"), (30, "guest_netw")]))
         self.assertEqual([port[1:] for port in ports[:4]], [(1, "trunk", ""), (2, "access=20", "Printer"), (3, "tagged=30", ""), (4, "access=1", "")])
-        self.assertIn("[warn] VLAN 30: the name 'guest_network_1' does not fit", "\n".join(lines))
+        self.assertIn("VLAN 30: new in the VLAN group sw1, only for sw1, as guest_netw (guest_network_1 does not fit)", lines)
         self.assertNotIn(("sw1", 1), self.config.ports)
         self.work.copy_ports("gs1", "sw1")
-        self.assertIn("does not fit", self.work.plan("sw1").errors[0])
+        self.assertEqual(self.config.groups["old"][30].name, "guest_network_1")
 
         # What has to be different is changed in the files
-        self.config.put_vlans("old", [GroupVlan(30, "guest", "")])
+        self.config.put_vlans("sw1", [GroupVlan(30, "guest", "")])
         self.config.put_port("sw1", 9, "tagged", "")
         self.config.put_port("sw1", 10, "access=1", "")
         self.work.refresh("sw1")
@@ -243,15 +244,32 @@ class Case(unittest.TestCase):
         # Its own group has all of them, with other names, and one more
         self.config.put_vlans("mine", [GroupVlan(20, "a", ""), GroupVlan(30, "b", ""), GroupVlan(50, "c", "")])
         self.config.put_switch("sw1", self.config.switches["sw1"].address, {"groups": "mine"})
-        groups, ports, _ = self.work.copy_plan("gs1", "sw1")
+        groups, ports, *_ = self.work.copy_plan("gs1", "sw1")
         self.assertEqual((groups, ports[0]), ([], ("sw1", 1, "tagged=20,30/untagged=1", "")))
 
-        # One is missing there, and another has two names
+        # One is missing there, and the other has another name. Who else is in
+        # the group gets nothing
         self.config.put_vlans("less", [GroupVlan(20, "a", "")])
         self.config.put_switch("sw1", self.config.switches["sw1"].address, {"groups": "less"})
 
-        with self.assertRaisesRegex(ConfigError, "VLAN 20 is lan on gs1 and a on sw1"):
+        self.config.put_port("sw1", 10, "tagged", "")
+        lines = self.work.copy_plan("gs1", "sw1")[2]
+        self.assertIn("VLAN 20: stays a, on gs1 it is lan", lines)
+        self.assertIn("port 10  stays tagged, so it gets the new VLANs too", lines)
+
+        for _ in range(2):
             self.work.copy_ports("gs1", "sw1")
+            self.assertEqual(self.config.switches["sw1"].groups, ["less", "sw1"])
+            self.assertEqual({vid: vlan.name for vid, vlan in self.config.vlans_of(self.config.switches["sw1"]).items()}, {20: "a", 30: "guest_netw"})
+
+        self.assertEqual(sorted(self.config.groups["less"]), [20])
+
+    def test_fitting_name(self):
+        wrong = OmadaEs.check_name
+        self.assertEqual(fitting_name("Switch_Management", wrong, set()), "Switch_Man")
+        self.assertEqual(fitting_name("Switch_Management", wrong, {"Switch_Man"}), "Switch_Ma2")
+        self.assertEqual(fitting_name("a-b", wrong, set()), "a_b")
+        self.assertEqual(fitting_name("lan", wrong, {"lan"}), "lan")
 
     def test_copy_in_the_text_ui(self):
         self.replaced()
