@@ -4,10 +4,12 @@ import http.client
 import http.cookiejar
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 
 from .model import SwitchError
+from .patience import patiently
 from .routes import ANSWER_S, split_address
 
 TIMEOUT_S = 20
@@ -62,6 +64,14 @@ def through_tunnel(tunnel, context):
 class WebSwitch:
     """One switch that is asked and changed through its web page."""
 
+    # Called while an answer is waited for, it may raise to stop that; and
+    # what is being asked for, to be shown
+    tick = None
+    doing = ""
+
+    # No request takes longer than this, when it is set
+    limit_s = None
+
     @staticmethod
     def PORT(switch):
         """Return the port of the web page."""
@@ -89,6 +99,9 @@ class WebSwitch:
             handlers += through_tunnel(switch.through, context)
 
         self.opener = urllib.request.build_opener(*handlers)
+
+        # How long each request took, a line for each
+        self.times = []
 
     def probe(self, wait):
         """Look if a web page answers at all."""
@@ -125,10 +138,22 @@ class WebSwitch:
             headers["Content-Type"] = kind
 
         request = urllib.request.Request(self.base + path, data=body, headers=headers)
+        timeout = min(timeout, self.limit_s or timeout)
+
+        start = time.monotonic()
+
+        def answer():
+            with self.opener.open(request, timeout=timeout) as reply:
+                first = time.monotonic() - start
+                raw = reply.read()
+
+            # Without a length the end is only known when the switch hangs up
+            length = "with" if reply.headers.get("Content-Length") else "without"
+            self.times.append(f"{time.monotonic() - start:7.2f} s, the first byte after {first:6.2f} s, {len(raw):7} bytes, {length} a length  {request.get_method()} {path}")
+            return raw
 
         try:
-            with self.opener.open(request, timeout=timeout) as reply:
-                return reply.read()
+            return patiently(answer, timeout, self.tick)
         except urllib.error.HTTPError as error:
             try:
                 raw = error.read()
@@ -137,4 +162,5 @@ class WebSwitch:
 
             raise HttpError(path, error.code, raw) from error
         except (OSError, http.client.HTTPException) as error:
-            raise NoAnswer(f"no answer: {getattr(error, 'reason', error)}") from error
+            what = f" for {self.doing}" if self.doing else ""
+            raise NoAnswer(f"no answer{what}: {getattr(error, 'reason', error)}") from error

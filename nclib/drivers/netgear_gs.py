@@ -13,7 +13,7 @@ import re
 import urllib.parse
 
 from ..config import state_dir, write_private
-from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
+from ..model import TAGGED, UNTAGGED, Cancelled, LoginError, LoginUnclear, State, SwitchError, Vlan
 from ..webswitch import HttpError, NoAnswer, WebSwitch
 
 LOGIN = "/base/main_login.html"
@@ -269,6 +269,7 @@ class NetgearGs(WebSwitch):
             raise LoginError("the password has letters that this switch cannot have") from error
 
         self.cookies.clear()
+        self.doing = "the login"
 
         try:
             # A browser gets a first cookie there
@@ -289,6 +290,7 @@ class NetgearGs(WebSwitch):
             raise LoginUnclear("the login gave no session: is it a GS108Tv2 or GS110TP with firmware 5.4?")
 
         self.password = password
+        self.doing = ""
 
     def logout(self):
         """Forget the session. The switch ends it when it is not used."""
@@ -435,7 +437,8 @@ class NetgearGs(WebSwitch):
         vlans = {}
         page = None
 
-        for vid in sorted(listed):
+        for index, vid in enumerate(sorted(listed), 1):
+            self.doing = f"VLAN {vid}, {index} of {len(listed)}"
             page = self.members_page(vid, page)
             vlan = vlans[vid] = Vlan(vid, listed[vid][0])
 
@@ -451,16 +454,33 @@ class NetgearGs(WebSwitch):
             return self.read_pages()
         except Unexpected as error:
             raise SwitchError(f"{error}. What it shows is in {self.keep_pages()}") from error
+        finally:
+            self.doing = ""
+            self.keep_times()
+
+    def keep_times(self):
+        """Write how long the pages took, to see why a switch is slow."""
+        name = os.path.join(state_dir(), "pages", f"{self.switch.name}-times.txt")
+        write_private(name, "".join(f"{line}\n" for line in self.times))
 
     def keep_pages(self):
         """Write the pages that matter to a file, and return its name."""
+        self.doing = "the pages to keep"
         found = []
+        silent = False
 
         for path in TO_LOOK_AT:
+            # One that went silent is not asked for the others
+            if silent:
+                break
+
             try:
                 text = self.fetch(path).decode("latin-1")
+            except Cancelled:
+                raise
             except SwitchError as error:
                 text = f"{error}\n"
+                silent = isinstance(error, NoAnswer)
 
             found.append(f"===== {path}\n{text}\n")
 
@@ -471,12 +491,18 @@ class NetgearGs(WebSwitch):
     def read_pages(self):
         """Return the state as the pages have it."""
         try:
+            self.doing = "its model"
             system, hostname = self.read_system()
+            self.doing = "its ports"
             ports, links = self.read_ports()
+            self.doing = "its LAGs"
             lag_ports = self.read_lag_ports()
+            self.doing = "its PVIDs"
             pvids = self.read_pvids()
+            self.doing = "its list of VLANs"
             page = self.ask(VLANS)
             listed = self.vlan_rows(page)
+            self.doing = "its address"
             address = self.ask_address()
             management = int(page.value("mgmtvlan") or address.value("mgmt_vlan"))
             vlans = self.read_vlans(listed)

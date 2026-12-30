@@ -32,6 +32,14 @@ class Cancelled(SwitchError):
         super().__init__("cancelled")
 
 
+class Stopped(Cancelled):
+    """The user did not want to wait any longer for an answer."""
+
+    def __init__(self, doing=""):
+        super().__init__()
+        self.args = ("stopped" + (f" while asking for {doing}" if doing else ""),)
+
+
 class NeedPassword(LoginError):
     """Without a password there is no login."""
 

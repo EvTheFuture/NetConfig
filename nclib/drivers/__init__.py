@@ -30,6 +30,11 @@ of the switch when the address has none, a number or a function of the switch.
 
 And these, where it is not like a switch with a web page:
 
+    tick, doing        while it is only read, tick is set to what is called ten
+                       times a second as it waits (patience.patiently does it);
+                       doing is what is asked for just then, to be shown
+    limit_s            set to a few seconds when it did not answer or the user
+                       stopped it, so that the logout takes no longer
     backup_note        what to tell about the backup that was just made
     USER               the user it is logged in as when there is no user=
     NO_USER            it has a password only, nobody is asked for a user

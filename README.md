@@ -35,7 +35,7 @@ cd NetConfig
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
 | `N` | another name for a stack, on all its switches at once; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
-| `r`, `R` | ask the switch how it is configured; every switch |
+| `r`, `R` | ask the switch how it is configured; every switch. The line below shows what it is asked for and for how long, `Esc` stops it. |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
 | `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
@@ -462,6 +462,8 @@ and saving are as for the other switches.
 - When a page is not as netconfig knows it, reading stops and names a file in
   `~/.local/state/netconfig/pages/` with the pages about VLANs, PVIDs and LAGs,
   to look at. There are no passwords or addresses in it.
+- It is slow, reading it can take minutes. How long each page took the last time is
+  in `~/.local/state/netconfig/pages/NAME-times.txt`.
 - Ingress filtering is off on a new one: a port then takes in tagged frames of
   VLANs it is not in. netconfig leaves that as it is, it is under Port PVID
   Configuration on the web page of the switch.

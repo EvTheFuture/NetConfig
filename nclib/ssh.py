@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from .model import LoginError, NeedPassword, SwitchError
+from .patience import patiently
 from .routes import ANSWER_S, split_address
 
 TIMEOUT_S = 60
@@ -32,6 +33,10 @@ class SshDevice:
 
     # A key of ssh is tried before a password is asked for
     KEYS = True
+
+    # Called while an answer is waited for, it may raise to stop that
+    tick = None
+    doing = ""
 
     # What runs a script of its input there
     shell = "sh -s"
@@ -104,10 +109,11 @@ class SshDevice:
                 environment.update({"SSH_ASKPASS": helper, "SSH_ASKPASS_REQUIRE": "force", "NETCONFIG_ASKPASS": self.password})
 
             try:
-                done = subprocess.run([*self.command(wait), command or self.shell], input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
+                words = [*self.command(wait), command or self.shell]
+                done = patiently(lambda: subprocess.run(words, input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True), timeout + 1, self.tick)
             except FileNotFoundError as error:
                 raise SwitchError("ssh is not installed (apk add openssh-client)") from error
-            except subprocess.TimeoutExpired as error:
+            except (TimeoutError, subprocess.TimeoutExpired) as error:
                 raise SwitchError("no answer in time") from error
 
         if done.returncode == 255:

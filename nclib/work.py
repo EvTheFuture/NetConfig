@@ -14,7 +14,7 @@ from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, SwitchError
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, Stopped, SwitchError
 from .plan import make_plan
 from .router import LOCKED, tunnel_interface, vias, vlan_of
 from .routes import Tunnel
@@ -24,6 +24,9 @@ MASTER = "Master password of netconfig"
 
 # So many seconds to wait for another netconfig that is busy with a switch
 BUSY_S = 20
+
+# So many for the logout of a switch that just failed to answer
+GOODBYE_S = 2
 
 
 class Work:
@@ -60,6 +63,11 @@ class Work:
 
         # Gets a line when a route does not answer, or another one is taken
         self.tell = lambda text: None
+
+        # Called with the name of a switch and what it is asked for, while it
+        # is read; it may raise Cancelled. None is to just wait
+        self.patience = None
+        self.reading = False
 
         # The route that worked last, by switch
         self.taken = {}
@@ -159,8 +167,15 @@ class Work:
                 driver = driver_of(switch)(there)
                 driver.through = tunnel
 
+                # Only reading can be stopped at any place
+                if self.reading and self.patience:
+                    driver.tick = lambda driver=driver: self.patience(name, getattr(driver, "doing", ""))
+
                 if len(order) > 1:
                     driver.probe(route.wait)
+            except Cancelled:
+                self.close(tunnel)
+                raise
             except SwitchError as error:
                 why = (tunnel.why() if tunnel else "") or str(error)
                 failed.append(f"{route.text}: {why}")
@@ -247,7 +262,7 @@ class Work:
 
         try:
             self.log_in(name, driver)
-        except LoginError:
+        except (Cancelled, LoginError):
             self.close(driver.through)
             raise
         except SwitchError as error:
@@ -572,6 +587,7 @@ class Work:
     def refresh(self, name):
         """Ask one switch how it is configured."""
         driver = None
+        self.reading = True
 
         try:
             driver = self.connect(name)
@@ -580,8 +596,14 @@ class Work:
             return state
         except SwitchError as error:
             self.failed[name] = str(error)
+
+            if driver:
+                driver.tick = None
+                driver.limit_s = GOODBYE_S
+
             raise
         finally:
+            self.reading = False
             self.leave(driver)
 
     def leave(self, driver):
@@ -1026,6 +1048,8 @@ class Work:
         for left in range(self.tries - 1, -1, -1):
             try:
                 return self.refresh(name)
+            except Stopped as error:
+                raise SwitchError(f"the backup was given to {name}, but nobody waited until it answered") from error
             except (LoginError, LoginUnclear, Cancelled) as error:
                 raise SwitchError(f"the backup is restored and {name} answers, but the login failed: {error}. The password is that of the time of the backup") from error
             except SwitchError as error:

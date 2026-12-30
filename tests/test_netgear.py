@@ -4,7 +4,9 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -14,9 +16,10 @@ from fake_netgear import FakeNetgear  # noqa: E402
 
 from fake_switch import FakeSwitch  # noqa: E402
 
+from nclib import webswitch  # noqa: E402
 from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.drivers.netgear_gs import ports_in  # noqa: E402
-from nclib.model import ConfigError, LoginError, LoginUnclear, SwitchError  # noqa: E402
+from nclib.model import ConfigError, LoginError, LoginUnclear, Stopped, SwitchError  # noqa: E402
 from nclib.ui import Overview  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -288,6 +291,64 @@ class Case(unittest.TestCase):
         self.assertIn("===== /switching/dot1q/vlan_cfg.html", text)
         self.assertNotIn("10.0.0.8", text)
         self.assertNotIn(self.password, text)
+
+    def slow(self, path, seconds):
+        """Make the switch slow with one page."""
+        answer = self.switch.answer
+
+        def late(handler, form):
+            if handler.path == path:
+                time.sleep(seconds)
+
+            answer(handler, form)
+
+        self.switch.answer = late
+
+    def test_waiting_is_told_and_can_be_stopped(self):
+        self.slow("/switching/dot1q/vlan_port_cfg_rw.html", 3)
+        told = []
+
+        def stop(name, doing):
+            told.append((name, doing))
+
+            if doing.startswith("VLAN"):
+                raise Stopped(doing)
+
+        self.work.patience = stop
+        start = time.monotonic()
+
+        with self.assertRaisesRegex(Stopped, "stopped while asking for VLAN 2, 2 of 3"):
+            self.work.refresh("gs1")
+
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual({name for name, _ in told}, {"gs1"})
+
+        with open(os.path.join(self.dir.name, "state", "pages", "gs1-times.txt"), encoding="utf-8") as handle:
+            text = handle.read()
+
+        self.assertIn("GET /switching/dot1q/vlan_cfg.html", text)
+        self.assertNotIn(self.switch.address, text)
+
+        # Nothing holds the switch any more
+        self.work.patience = lambda *_: None
+        self.switch.answer = type(self.switch).answer.__get__(self.switch)
+        self.assertEqual(sorted(self.work.refresh("gs1").vlans), [1, 2, 3])
+
+    def test_silent(self):
+        self.slow("/switching/dot1q/vlan_port_cfg_rw.html", 3)
+        self.work.patience = lambda *_: None
+
+        with mock.patch.object(webswitch.WebSwitch, "limit_s", 0.5), self.assertRaisesRegex(SwitchError, "no answer for VLAN 2, 2 of 3"):
+            self.work.refresh("gs1")
+
+    def test_a_change_cannot_be_stopped(self):
+        self.config.put_port("gs1", 2, "access=20", "")
+        texts = self.texts()
+        self.slow("/switching/dot1q/vlan_cfg.html", 0.3)
+        self.work.patience = mock.Mock(side_effect=Stopped)
+        self.work.apply("gs1", texts, self.said.append, False)
+        self.assertEqual(self.switch.pvids[2], 20)
+        self.work.patience.assert_not_called()
 
     def test_ports_in(self):
         self.assertEqual(ports_in("g1, g3-g5"), {1, 3, 4, 5})

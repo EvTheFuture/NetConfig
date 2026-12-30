@@ -68,6 +68,15 @@ class Job:
             self.lines.append((text, colour))
             self.desk.bump()
 
+    def wait_for(self, name, doing):
+        """Show in the line of a switch what it is asked for."""
+        line = (f"asking {name} for {doing}...", view.PLAIN)
+
+        with self.desk.changed:
+            if doing and self.lines and self.lines[-1] != line and self.lines[-1][0].startswith(f"asking {name}"):
+                self.lines[-1] = line
+                self.desk.bump()
+
     def ask(self, title, text):
         """Ask for a password on the page; return it, None for none."""
         until = time.monotonic() + ANSWER_S
@@ -257,6 +266,7 @@ class Desk:
 def ask_all(work, job, names):
     """Ask switches; tell whether all of them answered."""
     good = True
+    work.patience = job.wait_for
 
     for name in names:
         job.say(f"asking {name}...")

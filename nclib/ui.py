@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import textwrap
+import time
 
 from . import view
 from .backup_pages import BackupPages
@@ -13,7 +14,7 @@ from .drivers import driver_of, user_of
 from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, Stopped, SwitchError
 from .move import Move, place_now, read_target
 from .pages import RouterPages
 from .plan import port_after
@@ -27,7 +28,7 @@ Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
         host: its firewall
 Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
-r  R    ask the switch how it is configured; R every switch
+r  R    ask the switch how it is configured; R every switch, Esc stops it
 p       show what would change, change nothing
 u       show what would change, then deploy it: with or without saving it on
         the switch
@@ -149,7 +150,43 @@ class Screen:
                 self.colours[name] = curses.color_pair(number)
 
         work.tell = self.say
-        work.ask = lambda title, question: self.prompt(title, question, hidden=True)
+        work.ask = self.ask
+        work.patience = self.wait_for
+
+        # What is waited for, since when, and when that was looked at last
+        self.waits = ("", 0, 0)
+
+    def ask(self, title, question):
+        """Ask for a password, and take the box away before it goes on."""
+        try:
+            return self.prompt(title, question, hidden=True)
+        finally:
+            self.redraw()
+            self.window.refresh()
+
+    def wait_for(self, name, doing):
+        """Show that a switch is waited for; Esc stops it."""
+        now = time.monotonic()
+
+        # After a pause it is another question
+        since = self.waits[1] if self.waits[0] == name and now - self.waits[2] < 1 else now
+        self.waits = (name, since, now)
+        text = f"asking {name}{' for ' if doing else ''}{doing}... {int(now - since)} s, Esc stops"
+
+        if text != self.note:
+            self.say(text)
+
+        self.window.timeout(0)
+
+        try:
+            while True:
+                if self.window.get_wch() == "\x1b":
+                    raise Stopped(doing)
+        except curses.error:
+            # No key was pressed
+            pass
+        finally:
+            self.window.timeout(-1)
 
     def put(self, row, column, text, style=0):
         """Write text, cut at the right edge."""
