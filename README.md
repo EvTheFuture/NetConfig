@@ -27,7 +27,7 @@ cd NetConfig
 | `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
-| `g` | the VLAN groups of a stack or switch |
+| `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch |
 | `t` | which port is in which VLAN |
@@ -36,6 +36,9 @@ cd NetConfig
 | `s` | save on the switch what it runs now |
 | `e` | edit the files |
 | `?` | every key |
+
+Where the likely values are known they are in a list. With `[ ]` in front Space
+marks more than one. Anything else can still be typed, in the last row.
 
 Without the full screen: `netconfig --plan`, `--apply` (with
 `--save` to save it on the switch too), `--save`, `--table`,
@@ -234,4 +237,5 @@ has to have is in `nclib/drivers/__init__.py`.
 ```sh
 python3 tests/test_all.py
 python3 tests/test_openwrt.py
+python3 tests/test_lists.py
 ```

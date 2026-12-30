@@ -5,6 +5,7 @@ import subprocess
 
 from . import view
 from .imports import kinds_text
+from .known import closed, radios, suggest, takes_many
 from .lines import KINDS, YES, Line, check_line
 from .model import ConfigError
 from .work import client_text
@@ -212,7 +213,7 @@ class RouterPages:
 
             return
 
-        tunnel = mine[0] if len(mine) == 1 else self.pick("The tunnel", "Its name", mine)
+        tunnel = mine[0] if len(mine) == 1 else self.pick("The tunnel", "Which tunnel", mine, only=True)
         other = self.prompt("WireGuard", "A name for it, like phone") if tunnel else None
 
         if not other:
@@ -273,7 +274,9 @@ class RouterPages:
     def edit_field(self, name, line, field, is_name):
         """Ask for one field; returns what is wrong with the answer."""
         if is_name:
-            text = self.prompt(KINDS[line.kind].one, "Its name", line.name)
+            # A radio is there already, so its name is one of the device
+            known = radios(self.work.states.get(name)) if line.kind == "radio" else []
+            text = self.pick(KINDS[line.kind].one, "Which radio" if known else "Its name", known, line.name)
 
             if text:
                 front = {"ssid": "", "tunnel": f"{line.parts[0]}/", "network": f"{name}/", "radio": f"{name}/"}.get(line.kind, f"{name}/{line.kind}/")
@@ -291,8 +294,13 @@ class RouterPages:
             return ""
 
         title = f"{field.label}: {field.help}" if field.help else field.label
-        known = list(field.choices) or self.suggest(name, line, field)
-        value = self.pick(field.label, title, known, line[field.key], bool(field.choices), not field.needed, field.key in ("networks", "on"))
+        known = suggest(self.work, name, line, field, lambda kind: self.there(name, kind))
+
+        if takes_many(line, field) and known:
+            value = self.mark_many(title, known, line.list(field.key), None if closed(line, field) else "Type another", field.wrong)
+            value = None if value is None else ",".join(value)
+        else:
+            value = self.pick(field.label, title, known, line[field.key], closed(line, field), not field.needed)
 
         if value is None:
             return ""
@@ -305,51 +313,9 @@ class RouterPages:
 
         return wrong
 
-    def suggest(self, name, line, field):
-        """Return the values that are likely, with a text after two spaces."""
-        config = self.work.config
-
-        if field.key == "vlan":
-            return [f"{vid}  {vlan.name} {vlan.description}".rstrip() for vid, vlan in sorted(config.vlans_of(config.switches[name]).items())]
-
-        if field.key in ("from", "to"):
-            zones = [one.name for one in config.of_kind("zone", name)] + [one.name for one in self.there(name, "zone")]
-            return (["router  the router itself"] if line.kind == "rule" else []) + zones + (["any  every zone"] if line.kind == "rule" else [])
-
-        if field.key == "networks":
-            return [one.name for one in config.of_kind("network", name)] + [one.name for one in self.there(name, "network")] + [one["interface"] or one.parts[0] for one in config.of_kind("tunnel", name) if one.device == name]
-
-        if field.key == "on":
-            return ["all  every OpenWrt device"] + [one.name for one in config.switches.values() if one.kind == "openwrt"]
-
-        return []
-
     def there(self, name, kind):
         """Return what only the device has of a kind."""
         return [line for line in self.work.there(name).lines if line.kind == kind] if name in self.work.states else []
-
-    def pick(self, title, question, known, value="", only=False, empty=False, many=False):
-        """Let one of the known values be chosen, or type another one.
-
-        ONLY is for when there are no others, EMPTY for when none is fine and
-        MANY for when there can be more than one.
-        """
-        other = "Type another, or more than one with commas" if many else "Type another"
-        rows = list(known) + ([] if only else [other]) + (["(empty)"] if empty and known else [])
-
-        if not known:
-            return self.prompt(title, question, value)
-
-        now = next((index for index, row in enumerate(rows) if row.split("  ")[0] == value), len(known) if value and not only else 0)
-        chosen = self.choose(question, rows, now)
-
-        if chosen is None:
-            return None
-
-        if rows[chosen] == "(empty)":
-            return ""
-
-        return self.prompt(title, question, value) if rows[chosen] == other else rows[chosen].split("  ")[0]
 
     def finish(self, name, line, old):
         """Write a line that was edited."""

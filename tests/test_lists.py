@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Tests of the lists to choose from, without a terminal: python3 tests/test_lists.py"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+# The path has to be set before these can be found
+from nclib.config import Config, GroupVlan  # noqa: E402
+from nclib.known import closed, suggest, takes_many, value_of  # noqa: E402
+from nclib.lines import KINDS, Line, read_line  # noqa: E402
+from nclib.model import State, Vlan  # noqa: E402
+from nclib.ui import Overview  # noqa: E402
+from nclib.work import Work  # noqa: E402
+
+
+class Window:
+    """A window of which only the size is asked."""
+
+    def getmaxyx(self):
+        """Return the size of a usual terminal."""
+        return 24, 80
+
+
+class Script(Overview):
+    """The screen, with the keys from a list and the boxes kept as text."""
+
+    def __init__(self, work):
+        self.window = Window()
+        self.work = work
+        self.note = ""
+        self.marks = set()
+        self.keys = []
+        self.boxes = []
+
+    def key(self, editing=False):
+        """Return the next key; a text is typed in one step."""
+        return self.keys.pop(0)
+
+    def box(self, title, foot, lines, top=0, chosen=None):
+        """Keep what a box shows."""
+        self.boxes.append((title, [text.rstrip() for text, _ in lines]))
+        return 0, 0, 0, 20
+
+    def prompt(self, title, question, value="", hidden=False):
+        """Take the next key as the text."""
+        self.boxes.append((title, [question, value]))
+        return self.keys.pop(0)
+
+    def say(self, text):
+        """Show nothing."""
+
+
+class ListsTest(unittest.TestCase):
+    """The lists."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        os.environ["NETCONFIG_DIR"] = os.path.join(self.dir.name, "conf")
+        os.environ["NETCONFIG_STATE"] = os.path.join(self.dir.name, "state")
+        self.config = Config()
+        self.config.put_switch("ap1", "10.0.0.5", {"type": "openwrt"})
+        self.config.put_switch("ap2", "10.0.0.6", {"type": "openwrt"})
+        self.config.put_switch("sw1", "10.0.0.1", {"stack": "st1/1"})
+        self.work = Work(self.config, lambda *_: "")
+        self.screen = Script(self.work)
+
+    def run_keys(self, what, *args, keys):
+        """Do something with these keys, all of them have to be used."""
+        self.screen.keys = list(keys)
+        result = what(*args)
+        self.assertEqual(self.screen.keys, [])
+        return result
+
+    def groups(self, name="ap1"):
+        """Return the groups of a switch."""
+        return self.config.switches[name].groups
+
+    def test_groups(self):
+        self.config.put_vlans("home", [GroupVlan(20, "lan", "")])
+        choose = self.screen.groups
+
+        # With one group Enter is enough, and Space and Enter does the same
+        self.run_keys(choose, "ap1", keys=["enter"])
+        self.assertEqual(self.groups(), ["home"])
+        self.assertEqual(self.screen.boxes[-1], ("Groups of ap1", ["[ ] home  1 VLAN", "    A new group..."]))
+        self.run_keys(choose, "ap2", keys=[" ", "enter"])
+        self.assertEqual(self.groups("ap2"), ["home"])
+
+        # Nothing marked is no group, Esc changes nothing
+        self.run_keys(choose, "ap2", keys=[" ", "esc"])
+        self.assertEqual(self.groups("ap2"), ["home"])
+        self.run_keys(choose, "ap2", keys=[" ", "enter"])
+        self.assertEqual(self.groups("ap2"), [])
+
+        # A new one is made at once, a wrong name is asked for again
+        self.run_keys(choose, "ap1", keys=["down", "enter", "my guests", "guests", "enter"])
+        self.assertEqual(self.groups(), ["home", "guests"])
+        self.assertEqual(self.config.groups["guests"], {})
+
+    def test_first_group(self):
+        self.run_keys(self.screen.groups, "ap1", keys=["home"])
+        self.assertEqual(self.groups(), ["home"])
+
+    def test_stack(self):
+        self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["enter"]), "")
+        self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["down", "enter"]), "st1/2")
+        self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["end", "enter", "st2"]), "st2/1")
+        self.assertIsNone(self.run_keys(self.screen.ask_stack, "sw2", keys=["esc"]))
+
+    def test_letters(self):
+        self.assertEqual(self.run_keys(self.screen.choose, "Edit", ["s  one", "v  two"], 0, "sv", keys=["v"]), 1)
+
+    def test_all_stands_alone(self):
+        mark = self.screen.mark_many
+        known = ["all  every one", "ap1", "ap2"]
+        self.assertEqual(self.run_keys(mark, "On", known, ["all"], keys=["down", " ", " ", "enter"]), ["ap1", "ap2"])
+        self.assertEqual(self.run_keys(mark, "On", known, ["ap1", "ap2"], keys=["home", " ", "enter"]), ["all"])
+
+        # A value that is in no list stays
+        self.assertEqual(self.run_keys(mark, "Port", ["22  ssh"], ["8000-8010"], keys=["home", " ", "enter"]), ["8000-8010", "22"])
+
+    def test_fields(self):
+        self.config.put_vlans("home", [GroupVlan(20, "lan", "")])
+        self.config.put_switch("ap1", "10.0.0.5", {"type": "openwrt", "groups": "home"})
+        line = Line("ssid", "guest", {"on": "ap1"})
+        fields = KINDS["ssid"]
+        self.run_keys(self.screen.edit_field, "ap1", line, fields.field("vlan"), False, keys=["enter"])
+        self.run_keys(self.screen.edit_field, "ap1", line, fields.field("on"), False, keys=["down", " ", "enter"])
+        self.run_keys(self.screen.edit_field, "ap1", line, fields.field("bands"), False, keys=[" ", " ", "enter"])
+        self.assertEqual(line.options, {"vlan": "20", "on": "ap1,ap2", "bands": "2g,5g"})
+
+        # The last row of a field that is not needed empties it
+        self.run_keys(self.screen.edit_field, "ap1", line, fields.field("vlan"), False, keys=["end", "enter"])
+        self.assertEqual(line["vlan"], "")
+
+    def test_every_value_fits(self):
+        """All that is offered has to be taken by the check of its field."""
+        self.config.put_vlans("home", [GroupVlan(20, "lan", "")])
+        self.config.put_switch("ap1", "10.0.0.5", {"type": "openwrt", "groups": "home"})
+
+        for file, text in (
+            ("networks.conf", "ap1/lan vlan=20 address=10.0.20.1/24"),
+            ("networks.conf", "ap2/lan vlan=20 address=10.0.20.2/24"),
+            ("wifi.conf", "ap2/5g country=SE"),
+            ("wireguard.conf", "vpn/ap1 address=10.0.99.1/24"),
+            ("wireguard.conf", "vpn/ap2 address=10.0.99.2/24"),
+            ("firewall.conf", "ap1/zone/lan networks=lan input=accept output=accept forward=accept"),
+        ):
+            self.config.put(read_line(file, text, "test"))
+
+        radio = ["radio0", "wifi-device", {"band": "5g"}]
+        bridge = ["br", "device", {"name": "br-lan", "type": "bridge"}]
+        self.work.states["ap1"] = State(ports=["lan1", "lan2"], vlans={20: Vlan(20), 77: Vlan(77)}, uci={"wireless": [radio], "network": [bridge]})
+        names = {"tunnel": "vpn/ap1", "radio": "ap1/radio0"}
+        offered = {}
+
+        for kind, about in KINDS.items():
+            line = Line(kind, names.get(kind, "ap1/x"), {})
+
+            for field in about.fields:
+                known = [value_of(entry) for entry in suggest(self.work, "ap1", line, field, lambda _: [])]
+                offered[kind, field.key] = known
+                self.assertEqual(len(known), len(set(known)), field.key)
+
+                for value in known:
+                    self.assertEqual(field.wrong(value), "", (kind, field.key, value))
+
+                if known and takes_many(line, field) and not closed(line, field):
+                    self.assertEqual(field.wrong(",".join(value for value in known if value != "any")), "", field.key)
+
+        self.assertEqual(offered["ssid", "vlan"], ["20", "77"])
+        self.assertEqual(offered["network", "device"], ["lan1", "lan2", "br-lan"])
+        self.assertEqual(offered["network", "gateway"], ["10.0.20.2"])
+        self.assertEqual(offered["radio", "channel"][:2], ["auto", "36"])
+        self.assertEqual(offered["radio", "country"].count("SE"), 1)
+        self.assertEqual(offered["tunnel", "routes"], ["10.0.20.0/24"])
+        self.assertEqual(offered["tunnel", "via"], ["ap1", "ap2"])
+        self.assertEqual(offered["rule", "from"], ["router", "lan", "any"])
+
+
+if __name__ == "__main__":
+    unittest.main()

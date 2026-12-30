@@ -7,8 +7,9 @@ import subprocess
 import unicodedata
 
 from . import view
-from .config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
+from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import user_of
+from .known import ALONE, group_entries, value_of
 from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
 from .pages import RouterPages
@@ -39,6 +40,8 @@ q       quit
 
 In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
                 clears, Ctrl-K cuts to the end
+In a list:      Up Down move, Enter choose. With [ ] in front more than one
+                can be chosen: Space marks, Enter is done
 In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
                 the row's), d the description of the row's, p and u as here.
                 Yellow is not on the switch yet: now -> after u
@@ -275,24 +278,122 @@ class Screen:
             elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm and not keys):
                 return False
 
-    def choose(self, title, options, chosen=0):
-        """Let one of some lines be chosen; return its number or None."""
+    def choose(self, title, options, chosen=0, keys="", notes=()):
+        """Let one of some lines be chosen; return its number or None.
+
+        KEYS has a letter for each line that chooses it at once, NOTES are
+        lines under them.
+        """
         width = max(len(option) for option in options)
         lines = [(option.ljust(width), view.PLAIN) for option in options]
+        lines += [(note, view.PLAIN) for note in ("", *notes)] if notes else []
 
         while True:
             room = max(1, self.window.getmaxyx()[0] - 6)
             top = max(0, min(chosen - room // 2, len(lines) - room))
             self.box(title, "Up Down move, Enter choose, Esc cancel", lines, top, chosen)
             key = self.key()
-            place = self.move(key, chosen, len(lines))
+            place = self.move(key, chosen, len(options))
 
             if place is not None:
                 chosen = place
             elif key == "enter":
                 return chosen
+            elif key in tuple(keys):
+                return keys.index(key)
             elif key in ("esc", "left", "q"):
                 return None
+
+    def pick(self, title, question, known, value="", only=False, empty=False, other="Type another", none="(empty)"):
+        """Let one of the known values be chosen, or type another one.
+
+        ONLY is for when there are no others, EMPTY for when none is fine.
+        OTHER and NONE are the texts of these two rows.
+        """
+        if not known:
+            return self.prompt(title, question, value)
+
+        rows = list(known) + ([] if only else [other]) + ([none] if empty else [])
+        values = [value_of(entry) for entry in known]
+        now = values.index(value) if value in values else len(known) if value and not only else 0
+        chosen = self.choose(question, rows, now)
+
+        if chosen is None:
+            return None
+
+        if chosen < len(known):
+            return values[chosen]
+
+        if empty and chosen == len(rows) - 1:
+            return ""
+
+        # What is known already does not have to be typed
+        return self.prompt(title, question, "" if value in values else value)
+
+    def mark_many(self, title, known, marked, other=None, wrong=None):
+        """Let some of the known values be marked; return them, None for Esc.
+
+        OTHER is the text of the row to type more, WRONG tells what is wrong
+        with what was typed.
+        """
+        rows = {value_of(entry): entry for entry in known}
+        rows.update({value: value for value in marked if value not in rows})
+        marked = list(marked)
+        touched = bool(marked)
+        chosen = next((index for index, value in enumerate(rows) if value in marked), 0)
+
+        while True:
+            values = list(rows)
+            lines = [f"[{'x' if value in marked else ' '}] {rows[value]}" for value in values] + ([f"    {other}..."] if other else [])
+            width = max(len(line) for line in lines)
+            room = max(1, self.window.getmaxyx()[0] - 6)
+            top = max(0, min(chosen - room // 2, len(lines) - room))
+            foot = "Space mark, Enter done, Esc cancel" if touched else "Enter choose, Space mark more than one, Esc cancel"
+            self.box(title, foot, [(line.ljust(width), view.PLAIN) for line in lines], top, chosen)
+            key = self.key()
+            place = self.move(key, chosen, len(lines))
+
+            if place is not None:
+                chosen = place
+            elif key in ("esc", "left", "q"):
+                return None
+            elif key in (" ", "enter") and chosen == len(values):
+                for value in self.type_more(title, other, wrong):
+                    rows.setdefault(value, value)
+                    marked = self.with_mark(marked, value)
+                    touched = True
+                    chosen = list(rows).index(value)
+            elif key == " ":
+                value = values[chosen]
+                marked = [one for one in marked if one != value] if value in marked else self.with_mark(marked, value)
+
+                # Not on the last row: Enter would ask for more there
+                chosen = min(chosen + 1, len(values) - 1)
+                touched = True
+            elif key == "enter":
+                # Who marked nothing means the row
+                return marked if touched else [values[chosen]]
+
+    @staticmethod
+    def with_mark(marked, value):
+        """Return the marks with one more; "all" does not go with others."""
+        if value in marked:
+            return marked
+
+        return [value] if value in ALONE else [one for one in marked if one not in ALONE] + [value]
+
+    def type_more(self, title, question, wrong):
+        """Ask for more values, with commas, until they are right."""
+        text = ""
+        error = ""
+
+        while True:
+            text = self.prompt(title, error or question, text)
+            values = [value.strip() for value in (text or "").split(",") if value.strip()]
+            error = wrong(",".join(values)) if values and wrong else ""
+
+            if not error:
+                return values
 
     def mark_vlans(self, title, lines, marks):
         """Let VLANs be marked; return the marks by id, None for Esc.
@@ -516,18 +617,59 @@ class Overview(RouterPages, Screen):
     def groups(self, stack):
         """Ask for the groups of a stack and write them on every member."""
         members = self.work.config.stacks()[stack]
-        there = ", ".join(self.work.config.groups) or "none yet, n makes one"
-        value = self.prompt(f"Groups of {stack}", f"With a comma between them. There are: {there}", ",".join(self.work.config.groups_of(members[0])))
+        config = self.work.config
+        known = group_entries(config)
+        title = f"Groups of {stack}"
+
+        if known:
+            value = self.mark_many(title, known, config.groups_of(members[0]), "A new group", self.wrong_groups)
+        else:
+            value = self.type_more(title, "The name of a new group, there is none yet", self.wrong_groups) or None
 
         if value is None:
             return
 
-        value = ",".join(group.strip() for group in value.split(",") if group.strip())
+        for group in value:
+            if group not in config.groups:
+                config.put_vlans(group, [])
+
+        value = ",".join(value)
 
         # A member that still had an old group would give it to the whole
         # stack, so all of them get the same line
         for switch in members:
             self.work.config.put_switch(switch.name, switch.address, dict(switch.options, groups=value))
+
+    @staticmethod
+    def wrong_groups(text):
+        """Return what is wrong with names of groups, or an empty text."""
+        good = all(NAME_RE.match(name) for name in text.split(","))
+        return "" if good else "The name of a group has letters, digits and _ . - only"
+
+    def ask_stack(self, name):
+        """Ask for the stack of a new switch, like st1/2; None for Esc."""
+        free = []
+
+        for stack, members in self.work.config.stacks().items():
+            # A switch alone has no stack to join, an OpenWrt device neither
+            if members[0].options.get("stack") and members[0].kind != "openwrt":
+                numbers = {switch.member for switch in members}
+                free += [(stack, number) for number in range(1, 10) if number not in numbers][:1]
+
+        rows = ["On its own"] + [f"In the stack {stack}, as number {number}" for stack, number in free] + ["In a new stack, or with another number"]
+        chosen = self.choose(f"Where is {name}?", rows)
+
+        if chosen is None:
+            return None
+
+        if chosen == 0:
+            return ""
+
+        if chosen <= len(free):
+            return "{}/{}".format(*free[chosen - 1])
+
+        text = self.prompt("Add a switch", "The stack and its number there, like st1/2")
+        return f"{text.strip()}{'' if '/' in text else '/1'}" if text and text.strip() else None
 
     def add_switch(self):
         """Ask for a new switch."""
@@ -550,7 +692,7 @@ class Overview(RouterPages, Screen):
             self.refresh_all([name])
             return
 
-        stack = self.prompt("Add a switch", "Its stack and number, like st1/2 (empty: a switch alone)")
+        stack = self.ask_stack(name)
 
         if stack is not None:
             self.work.config.put_switch(name, address, {"stack": stack})
@@ -566,16 +708,17 @@ class Overview(RouterPages, Screen):
         if self.work.logins.exists:
             keys += [("m", "m  change the master password"), ("x", "x  clear the master password, and all saved logins with it")]
 
-        lines = [(text, view.PLAIN) for _, text in keys] or [("no logins are saved, choose a switch first", view.PLAIN)]
-
-        if name:
-            lines += [("", view.PLAIN), ("This is what netconfig logs in with. The switch itself keeps its password.", view.PLAIN)]
-
-        self.box("Logins", "Esc to cancel", lines)
-        key = self.key()
-
-        if key not in [one for one, _ in keys]:
+        if not keys:
+            self.show("Logins", ["no logins are saved, choose a switch first"])
             return
+
+        notes = ["This is what netconfig logs in with. The switch itself keeps its password."] if name else []
+        chosen = self.choose("Logins", [text for _, text in keys], keys="".join(one for one, _ in keys), notes=notes)
+
+        if chosen is None:
+            return
+
+        key = keys[chosen][0]
 
         if key == "s":
             self.login(name)
@@ -602,8 +745,10 @@ class Overview(RouterPages, Screen):
     def import_one(self, name):
         """Take the VLANs and ports of a switch into the files."""
         router = self.work.config.switches[name].kind == "openwrt"
-        question = "The VLAN group its VLANs go into (made when it is not there)" + (", empty: no VLANs" if router else "")
-        group = self.prompt(f"Import {name}", question, (self.work.config.switches[name].groups or [""])[0])
+        known = group_entries(self.work.config)
+        now = (self.work.config.switches[name].groups or [""])[0]
+        question = "The VLAN group its VLANs go into" + ("" if known else ", a new one" + (" (empty: no VLANs)" if router else ""))
+        group = self.pick(f"Import {name}", question, known, now, empty=router, other="A new group", none="None, import no VLANs")
 
         if group is None or (not group and not router):
             return
@@ -622,13 +767,19 @@ class Overview(RouterPages, Screen):
 
     def edit(self):
         """Ask which file to edit."""
-        files = {"s": ("switches.conf", SWITCHES_HEAD), "v": ("vlans.conf", VLANS_HEAD), "p": ("ports.conf", PORTS_HEAD)}
-        files.update({key: (file, head_of(file)) for key, file in (("n", "networks.conf"), ("w", "wifi.conf"), ("g", "wireguard.conf"), ("f", "firewall.conf"))})
-        self.box("Edit", "Esc to cancel", [("s  the switches", ""), ("v  the VLAN groups", ""), ("p  the ports", ""), ("n  the networks", ""), ("w  the WiFi networks and radios", ""), ("g  WireGuard", ""), ("f  the firewall", "")])
-        key = self.key()
+        files = [
+            ("s  the switches", "switches.conf", SWITCHES_HEAD),
+            ("v  the VLAN groups", "vlans.conf", VLANS_HEAD),
+            ("p  the ports", "ports.conf", PORTS_HEAD),
+            ("n  the networks", "networks.conf", head_of("networks.conf")),
+            ("w  the WiFi networks and radios", "wifi.conf", head_of("wifi.conf")),
+            ("g  WireGuard", "wireguard.conf", head_of("wireguard.conf")),
+            ("f  the firewall", "firewall.conf", head_of("firewall.conf")),
+        ]
+        chosen = self.choose("Edit", [text for text, _, _ in files], keys="".join(text[0] for text, _, _ in files))
 
-        if key in files:
-            self.edit_file(*files[key])
+        if chosen is not None:
+            self.edit_file(*files[chosen][1:])
 
     def ports(self, stack):
         """The page with the ports of a stack."""
