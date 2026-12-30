@@ -17,6 +17,12 @@ NEXT = {None: TAGGED, TAGGED: UNTAGGED, UNTAGGED: None}
 WORDS = {None: "no member", TAGGED: "tagged", UNTAGGED: "untagged"}
 
 
+def first_untagged(marks, vid):
+    """Return which untagged VLAN has the PVID: VID when it is one of them."""
+    untagged = [one for one, mark in marks.items() if mark == UNTAGGED]
+    return vid if vid in untagged else min(untagged, default=0)
+
+
 class Column:
     """A port, with its VLANs as the files want them and as marked."""
 
@@ -38,6 +44,10 @@ class Column:
         self.was = {vid: mark for vid, mark in after.items() if vid in self.vids}
         self.marks = dict(self.was)
 
+        # Of the untagged VLANs the one with the PVID, 0 for none
+        self.was_first = first_untagged(self.was, line.vid if line and line.use != "-" else self.pvid)
+        self.chosen = self.was_first
+
         # Why nothing can be marked, and what is wrong with the line now
         self.locked = trouble or ("" if vlans else NO_GROUP) or port_error(port, Port("access", 1, ""), state, vlans)
         self.wrong = port_error(port, line, state, vlans) if line and line.use != "-" else ""
@@ -53,12 +63,22 @@ class Column:
     @property
     def base(self):
         """What the marks began with, to notice that it is another now."""
-        return json.dumps([self.line.text if self.line else "-", sorted(self.was.items()), sorted(self.fixed.items()), self.locked])
+        return json.dumps([self.line.text if self.line else "-", sorted(self.was.items()), sorted(self.fixed.items()), self.was_first, self.locked])
 
     @property
     def changed(self):
         """Tell whether something is marked that is not in the files."""
-        return self.marks != self.was
+        return self.marks != self.was or self.first != self.was_first
+
+    @property
+    def first(self):
+        """The untagged VLAN that gets the PVID, 0 for none."""
+        return first_untagged(self.marks, self.chosen)
+
+    @property
+    def untagged(self):
+        """The VLANs that are marked as untagged."""
+        return sorted(vid for vid, mark in self.marks.items() if mark == UNTAGGED)
 
     def mark(self, vid):
         """Return what is in a cell."""
@@ -74,12 +94,13 @@ class Column:
 
         return ""
 
-    def put(self, vid, mark):
+    def put(self, vid, mark, too=False):
         """Mark a cell; return what happened to other cells, in words.
 
-        A port has one untagged VLAN at most, so the one before makes room.
+        A port has one untagged VLAN as a rule, so the one before makes room.
         It comes back when the new one is changed again, as Space passes U
-        on the way to nothing.
+        on the way to nothing. With TOO it stays, and also on a port that has
+        several already. There U once more gives a VLAN the PVID.
         """
         wrong = self.why_not(vid)
 
@@ -92,6 +113,29 @@ class Column:
             if other:
                 raise ConfigError(f"port {self.label} is untagged in VLAN {number_list(other)}, which is in no group: put that VLAN in a group first")
 
+        before = self.untagged
+        first = self.first
+
+        if mark == UNTAGGED and (len(before) > 1 or too):
+            self.moved = None
+            self.marks[vid] = mark
+
+            if vid in before and not too:
+                self.chosen = vid
+
+            self.chosen = self.first
+            return f"untagged in VLAN {number_list(self.untagged)}, VLAN {self.first} has the PVID" + ("" if self.first == vid else ": u once more gives it that") if len(self.untagged) > 1 else ""
+
+        said = self.put_one(vid, mark)
+        self.chosen = self.first
+
+        if mark != UNTAGGED and len(before) > 1 and self.first not in (0, first):
+            return f"VLAN {self.first} has the PVID now"
+
+        return said
+
+    def put_one(self, vid, mark):
+        """Do that where one untagged VLAN is enough."""
         said = ""
 
         if self.marks.get(vid) != mark and self.moved and self.moved[0] == vid:
@@ -114,7 +158,7 @@ class Column:
                 del self.marks[one]
 
             self.moved = vid, others
-            return f"one untagged VLAN is all a port can have: VLAN {number_list(others)} is taken off"
+            return f"VLAN {number_list(others)} is taken off, a instead of u leaves it untagged too"
 
         # Another untagged VLAN was chosen on purpose, nothing comes back
         if mark != UNTAGGED and self.moved and vid in self.moved[1]:
@@ -135,10 +179,10 @@ class Column:
         if unknown:
             return f"port {self.label}: VLAN {number_list(unknown)} is in no group of {self.switch}"
 
-        untagged = [vid for vid, mark in {**self.fixed, **self.marks}.items() if mark == UNTAGGED]
+        fixed = [vid for vid, mark in self.fixed.items() if mark == UNTAGGED]
 
-        if len(untagged) > 1:
-            return f"port {self.label} is untagged in more than one VLAN: {number_list(untagged)}"
+        if fixed and self.untagged:
+            return f"port {self.label} is untagged in VLAN {number_list(fixed)}, which is in no group: put that VLAN in a group first"
 
         if not self.marks:
             return f"port {self.label} would be in no VLAN: mark one for it"
@@ -148,14 +192,14 @@ class Column:
     @property
     def use(self):
         """The marks as the USE of ports.conf."""
-        untagged = next((vid for vid, mark in self.marks.items() if mark == UNTAGGED), 0)
+        also = tuple(vid for vid in self.untagged if vid != self.first)
         tagged = {vid for vid, mark in self.marks.items() if mark == TAGGED}
 
         # Where all are tagged it stays "all", also for VLANs of later
-        if self.follows and tagged == self.groups - {1, untagged}:
-            return Port("trunk", untagged, "").text
+        if self.follows and tagged == self.groups - {1, *self.untagged}:
+            return Port("trunk", self.first, "", None, also).text
 
-        return Port("trunk", untagged, "", tuple(sorted(tagged))).text if tagged else f"access={untagged}"
+        return (Port("trunk", self.first, "", tuple(sorted(tagged)), also) if tagged else Port("access", self.first, "", None, also)).text
 
     @property
     def follows(self):
@@ -227,7 +271,7 @@ class Grid:
             new = columns.get(column.key)
 
             if new and new.base == column.base:
-                new.marks, new.moved = column.marks, column.moved
+                new.marks, new.moved, new.chosen = column.marks, column.moved, column.first
             elif not new or new.was != column.marks:
                 lost.append(column.label)
 

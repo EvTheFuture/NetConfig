@@ -237,6 +237,15 @@ class Devices(Case):
         self.apply()
         self.assertEqual(self.section("network", "brvlan30")["ports"], ["lan1:t", "lan2:u*", "lan3:t"])
 
+        # In two of them, the star is where its frames go
+        self.config.put_port("gw", "lan2", "access=30+20", "")
+        self.apply()
+        self.assertIn("lan2:u", self.section("network", "brvlan20")["ports"])
+        self.assertIn("lan2:u*", self.section("network", "brvlan30")["ports"])
+        self.assertEqual(self.texts(), [])
+        self.config.put_port("gw", "lan2", "access=20+30", "")
+        self.assertEqual(self.texts(), ["VLAN 20 lan: PVID", "VLAN 30 guest: PVID"])
+
     def test_first_vlans_need_every_port(self):
         self.vlans()
         self.config.put_port("gw", "lan3", "-", "")

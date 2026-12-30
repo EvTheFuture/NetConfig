@@ -5,7 +5,7 @@ import re
 from .. import view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import labels, user_of
-from ..grid import Grid
+from ..grid import Grid, first_untagged
 from ..known import closed, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
 from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
@@ -146,7 +146,7 @@ def grid(work, stack):
         "ports": [
             {
                 "label": one.label, "switch": one.switch, "port": one.port, "text": one.line.description if one.line else "", "pvid": one.pvid, "locked": one.locked, "wrong": one.wrong,
-                "base": one.base, "vids": sorted(one.vids), "now": one.now, "marks": one.was, "fixed": one.fixed, "follows": one.follows,
+                "base": one.base, "vids": sorted(one.vids), "now": one.now, "marks": one.was, "first": one.first, "fixed": one.fixed, "follows": one.follows,
             }
             for one in found.columns
         ],
@@ -169,12 +169,16 @@ def port_choice(work, name, port):
     elif line:
         mode = "leave"
 
+    # One VLAN only would take the others off
+    mode = "some" if mode == "one" and line.also else mode
+    first = first_untagged({vid: mark for vid, mark in marks.items() if vid in vlans}, line.vid if line and line.use != "-" else work.states[name].pvids.get(port))
     return {
         "mode": mode,
         "groups": bool(groups),
         "text": line.description if line else "",
         "vlans": [{"vid": vid, "name": vlan.name, "text": vlan.description, "mark": marks.get(vid, "")} for vid, vlan in sorted(vlans.items())],
-        "untagged": next((vid for vid, mark in marks.items() if mark == UNTAGGED and vid in vlans), None),
+        "untagged": first or None,
+        "also": [vid for vid, mark in marks.items() if mark == UNTAGGED and vid in vlans and vid != first],
         "tagged": [vid for vid, mark in marks.items() if mark == TAGGED and vid in vlans],
     }
 

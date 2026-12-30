@@ -1292,7 +1292,7 @@ a {
 
 .vlan-line {
     display: grid;
-    grid-template-columns: 3.2rem minmax(5rem, 1fr) minmax(0, 2fr) auto auto;
+    grid-template-columns: 3.2rem minmax(5rem, 1fr) minmax(0, 2fr) 5rem 5.5rem 7rem;
     align-items: center;
     gap: 0.6rem;
     padding: 0.35rem 0.75rem;
@@ -1560,7 +1560,7 @@ a {
     }
 
     .vlan-line {
-        grid-template-columns: 2.6rem 1fr auto auto;
+        grid-template-columns: 2.6rem 1fr auto auto auto;
     }
 
     .vlan-line .text {

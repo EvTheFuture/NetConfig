@@ -48,7 +48,7 @@ class Plan:
 
 def wanted_mark(port, vid):
     """Return how a port of the files is a member of a VLAN, None for not."""
-    if port.vid == vid:
+    if vid == port.vid or vid in port.also:
         return UNTAGGED
 
     if port.use == "trunk" and (vid != 1 if port.tagged is None else vid in port.tagged):
@@ -75,6 +75,11 @@ def port_error(number, port, state, group_vlans):
 
     if missing:
         return f"port {number} has VLAN {number_list(missing)} tagged, in no group of the switch"
+
+    missing = set(port.also) - set(group_vlans) - {1}
+
+    if missing:
+        return f"port {number} has VLAN {number_list(missing)} untagged too, in no group of the switch"
 
     if not port.vid and port.tagged is None and not group_vlans:
         return f"port {number} gets all VLANs tagged, but the switch has no VLANs from a group"

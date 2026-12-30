@@ -271,7 +271,7 @@ class Router(Firewall):
             else:
                 managed[port] = line
 
-        wanted = sorted(set(groups) | {line.vid for line in managed.values() if line.vid})
+        wanted = sorted(set(groups) | {vid for line in managed.values() for vid in (line.vid, *line.also) if vid})
         self.vids |= set(wanted)
         self.add_ports(managed)
         sections = {vid: section for section in uci.sections(state, "network", "bridge-vlan") for vid in [section.get("vlan")] if section.get("device") == self.bridge}
@@ -310,10 +310,10 @@ class Router(Firewall):
 
             if mark:
                 new[port] = mark
-                entries.append(f"{port}:{'t' if mark == TAGGED else 'u*'}")
+                entries.append(f"{port}:{'t' if mark == TAGGED else 'u*' if vid == line.vid else 'u'}")
 
-            # The untagged VLAN is the PVID too
-            same = same and old.get(port) == mark and (mark != UNTAGGED or state.pvids.get(port) == vid)
+            # The star is for the PVID, one untagged VLAN has it
+            same = same and old.get(port) == mark and (mark != UNTAGGED or (state.pvids.get(port) == vid) == (vid == line.vid))
 
         label = f"VLAN {vid} {groups[vid].name if vid in groups else ''}".rstrip()
 

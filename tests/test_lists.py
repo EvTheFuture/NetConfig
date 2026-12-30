@@ -298,6 +298,16 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(offered["tunnel", "via"], ["ap1", "ap2"])
         self.assertEqual(offered["rule", "from"], ["router", "lan", "any"])
 
+    def test_mark_several_untagged_vlans(self):
+        self.screen.keys = ["u", "down", "a", "down", "u", "u", "enter"]
+        marks, first = self.screen.mark_vlans("Port 1", {20: "lan", 30: "guest", 40: "iot"}, {}, 0)
+        self.assertEqual((marks, first), ({20: "U", 30: "U", 40: "U"}, 40))
+        self.assertIn("PVID", self.screen.boxes[-1][1][2])
+
+        # With one of them u moves it
+        self.screen.keys = ["u", "down", "u", "enter"]
+        self.assertEqual(self.screen.mark_vlans("Port 1", {20: "lan", 30: "guest"}, {}, 0), ({30: "U"}, 30))
+
 
 if __name__ == "__main__":
     unittest.main()

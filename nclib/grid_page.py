@@ -10,7 +10,7 @@ from .view import cell
 # The room of the VLANs, left of the ports
 SIDE = 17
 
-FOOT = "Space T, U or empty, or t u Del, Enter set, p changes and deploy, Esc back"
+FOOT = "Space T, U or empty, or t u Del, a U too, Enter set, p changes, Esc back"
 MARK_KEYS = {"t": TAGGED, "u": UNTAGGED, "back": None, "delete": None, "-": None}
 
 
@@ -38,6 +38,8 @@ class GridPage:
                 row = place
             elif key in sideways:
                 column = sideways[key]
+            elif key == "a":
+                self.guard(self.mark_cell, grid.columns[column], grid.vids[row], UNTAGGED, True)
             elif key == " " or key in MARK_KEYS:
                 one, vid = grid.columns[column], grid.vids[row]
                 mark = NEXT[one.marks.get(vid)] if key == " " else MARK_KEYS[key]
@@ -58,9 +60,9 @@ class GridPage:
 
                 grid = self.newer_grid(grid)
 
-    def mark_cell(self, column, vid, mark):
+    def mark_cell(self, column, vid, mark, too=False):
         """Mark a cell, and tell what else that changed."""
-        self.note = column.put(vid, mark)
+        self.note = column.put(vid, mark, too)
 
     def write_grid(self, grid):
         """Write what is marked into the files."""
@@ -162,6 +164,7 @@ def cell_words(grid, column, vid):
     text += f", port {column.port} of {column.switch}"
     text += f" ({column.line.description})" if column.line and column.line.description else ""
     text += f": {WORDS[now]}" + (f" now, then {WORDS[mark]}" if now != mark else "")
+    text += f", VLAN {column.first} has the PVID" if mark == UNTAGGED and len(column.untagged) > 1 else ""
     wrong = column.conflict() or ("" if column.changed else column.wrong)
 
     if wrong:

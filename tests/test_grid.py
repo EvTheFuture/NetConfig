@@ -107,6 +107,41 @@ class GridTest(unittest.TestCase):
         one.put(30, "T")
         self.assertEqual(one.marks, {30: "T", 40: "T"})
 
+    def test_several_untagged_vlans(self):
+        self.config.put_port("sw1", 1, "access=40+20", "Door")
+        grid = Grid(self.work, "st1")
+        one = grid.columns[0]
+        self.assertEqual((one.marks, one.first, one.changed), ({20: "U", 40: "U"}, 40, False))
+
+        # One more, and none of the others is lost
+        self.assertIn("VLAN 40 has the PVID", one.put(30, "U"))
+        self.assertEqual((one.marks, one.use), ({20: "U", 30: "U", 40: "U"}, "access=40+20,30"))
+
+        # Once more gives it the PVID
+        one.put(30, "U")
+        self.assertEqual(one.use, "access=30+20,40")
+        self.assertIn("VLAN 20 has the PVID now", one.put(30, None))
+        one.put(30, "T")
+        self.assertEqual(grid.write(self.work), [])
+        self.assertEqual(self.use("sw1", 1), "tagged=30/untagged=20+40")
+
+        # On an ordinary port only when that is wanted
+        two = Grid(self.work, "st1").columns[1]
+        two.put(20, "U", True)
+        self.assertEqual(two.use, "access=1+20")
+        two.put(20, None)
+        self.assertFalse(two.changed)
+
+        # All tagged stays that
+        self.config.put_port("sw1", 1, "trunk=20+30", "")
+        one = self.column()
+        self.assertEqual((one.marks, one.use), ({20: "U", 30: "U", 40: "T"}, "trunk=20+30"))
+
+        # Only the PVID is another one
+        one.put(30, "U")
+        self.assertTrue(one.changed)
+        self.assertEqual(one.use, "trunk=30+20")
+
     def test_what_is_written(self):
         self.config.put_port("sw1", 1, "tagged", "Cable")
         self.config.put_port("sw1", 2, "-", "Desk")
@@ -128,7 +163,7 @@ class GridTest(unittest.TestCase):
     def test_what_cannot_be_written(self):
         text = self.config.lines("ports.conf")
 
-        for marks, words in (({}, "in no VLAN"), ({20: "U", 30: "U"}, "more than one VLAN: 20,30"), ({50: "T"}, "in no group")):
+        for marks, words in (({}, "in no VLAN"), ({50: "T"}, "in no group")):
             with self.assertRaisesRegex(ConfigError, words):
                 self.write(("sw1", 1, marks), ("sw1", 2, {30: "U"}))
 
@@ -147,7 +182,7 @@ class GridTest(unittest.TestCase):
 
         self.column(port=3).put(20, "T")
 
-        with self.assertRaisesRegex(ConfigError, "more than one VLAN: 20,99"):
+        with self.assertRaisesRegex(ConfigError, "untagged in VLAN 99, which is in no group"):
             self.write(("sw1", 3, {20: "U"}))
 
         # Without a group there is nothing to mark

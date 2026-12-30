@@ -82,6 +82,7 @@ The members of a stack share their groups.
 | `trunk` | every VLAN tagged, and VLAN 1 untagged |
 | `trunk=VID` | every VLAN tagged, but VID untagged |
 | `access=VID` | only this VLAN, untagged |
+| `access=20+30,40` | untagged in VLAN 30 and 40 as well. The first one has the PVID: what comes in goes there. Also with `trunk=` and `/untagged=` |
 | `-`, or no line | the port is left as it is |
 
 In the full screen Enter on a port lets you choose this from a list, for all
@@ -96,8 +97,11 @@ each VLAN. Space (a press on the web page) makes a cell `T`, `U` or empty; `t`,
 then all of it goes into `ports.conf`, and `p` shows the changes and deploys
 them.
 
-- **One untagged VLAN**: a new `U` takes the old one of the port off. When you
-  go on to empty, the old one comes back.
+- **One untagged VLAN**: a new `U` takes the old one of the port off, and that is
+  told. When you go on to empty, the old one comes back.
+- **Several untagged VLANs**: `a` makes a cell `U` and leaves the other one. On a
+  port that has several, `U` adds one more, and `u` on one of them gives it the
+  PVID.
 - **No VLAN**: a port that would be in none is named, and nothing is set.
 - **All VLANs tagged** stays that for as long as all are marked. When one is
   taken off the port has only those marked, and a VLAN that is added to the
@@ -455,9 +459,9 @@ To replace a switch, also by one of another kind:
    by its id: one that the new switch has already keeps the name it has there.
    When the names differ or do not fit, the missing ones go into a group that
    only the new switch has, with a shorter name where that is needed. A port that
-   it does not have is told there. A port that is untagged in more than one VLAN
-   gets the one of its PVID, and one that takes tagged frames only ("VLAN Only"
-   on a Netgear) gets no untagged VLAN. What is left out is shown.
+   it does not have is told there. With ports that are untagged in several VLANs
+   it asks: only in that of the PVID, or in all of them with the same PVID. A port that takes tagged frames only ("VLAN Only" on a
+   Netgear) gets no untagged VLAN. What is left out is shown.
    Other ports of the new one stay as they are.
 4. Change what has to be different: Enter on the switch, or `t`, for the ports;
    `e` for the names of the VLANs.

@@ -10,7 +10,7 @@ import time
 
 from . import uci
 from .backups import KEEP, Backups, Locked, compare, file_name
-from .config import GroupVlan, Port, locked, parse_use, split_unique, stamp_of, state_dir, write_private
+from .config import GroupVlan, Port, locked, number_list, parse_use, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line
@@ -1147,12 +1147,52 @@ class Work:
         switches = self.config.switches
         return [] if switches[name].kind in ROUTERS else [other for other, switch in switches.items() if other != name and switch.kind not in ROUTERS]
 
-    def copy_plan(self, source, target):
+    def copied_line(self, source, port, vids):
+        """Return how a port is used, for another switch, and what is odd there.
+
+        VIDS are the VLANs of the switch in the files. None is returned when
+        the files cannot say how it is used.
+        """
+        line = self.config.ports.get((source, port))
+        state = self.states.get(source)
+        words = line.description if line else ""
+        note = ""
+
+        if not state:
+            return (None if not line or line.use == "-" else line), note
+
+        use = None
+
+        if not line or line.use == "-":
+            # As it is on the switch, from the factory it is in VLAN 1
+            use = port_use(state, port, vids)
+            use, note = near_use(state, port, vids) if use is None else (use or "access=1", "")
+            line = use and parse_use(use, source, words)
+
+        # What such a port sends untagged is never answered, so the other
+        # switch shall not let more in
+        if line and line.vid and line.vid == state.pvids.get(port) and port in state.facts.get("tagged_only", ()):
+            use, note = near_use(state, port, vids)
+            line = use and parse_use(use, source, words)
+
+        return line, note
+
+    def copy_several(self, source, target):
+        """Return the ports of a switch that are untagged in several VLANs."""
+        vids = set(self.config.vlans_of(self.config.switches[source]))
+        state = self.states.get(source)
+        ports = state.ports if state else sorted(port for name, port in self.config.ports if name == source)
+        there = self.states.get(target)
+        lines = {port: self.copied_line(source, port, vids)[0] for port in ports if not there or port in there.ports}
+        return {port: line for port, line in lines.items() if line and line.also}
+
+    def copy_plan(self, source, target, several=False):
         """Return what a copy of the ports of a switch to another one writes.
 
         That is the groups the target gets, its new ports for put_ports, lines
         that tell it, and the VLANs to put into the group when it is a group
-        of its own. Nothing is changed, and no switch is asked.
+        of its own. Nothing is changed, and no switch is asked. A port that is
+        untagged in SEVERAL VLANs is it there too, or only in that of its PVID.
         """
         if source not in self.copy_sources(target):
             raise ConfigError(f"the ports of {source} cannot be copied to {target}")
@@ -1212,25 +1252,14 @@ class Work:
             lines.append(f"[warn] {source} was not asked, so only the ports that are in the files are copied: r asks it")
 
         for port in state.ports if state else sorted(port for name, port in config.ports if name == source):
-            line = config.ports.get((source, port))
-
+            line, note = self.copied_line(source, port, set(vlans))
             had = config.ports.get((target, port))
-            words = line.description if line else ""
-            note = ""
 
-            if state and (not line or line.use == "-"):
-                # As it is on the switch, from the factory it is in VLAN 1
-                use = port_use(state, port, set(vlans))
-                use, note = near_use(state, port, set(vlans)) if use is None else (use or "access=1", "")
-                line = use and Port(*parse_use(use, source)[:2], words, parse_use(use, source)[2])
-            elif line and line.use == "-":
-                line = None
-
-            # What such a port sends untagged is never answered, so the other
-            # switch shall not let more in
-            if state and line and line.vid and line.vid == state.pvids.get(port) and port in state.facts.get("tagged_only", ()):
-                use, note = near_use(state, port, set(vlans))
-                line = use and Port(*parse_use(use, source)[:2], words, parse_use(use, source)[2])
+            if line and line.also:
+                many = f"it is untagged in VLAN {number_list({line.vid, *line.also})}, with PVID {line.vid}"
+                many += ": the same there" if several else f": only VLAN {line.vid} there, {number_list(line.also)} is left out"
+                note = " and ".join(part for part in (note, many) if part)
+                line = line if several else dataclasses.replace(line, also=())
 
             if now and port not in now.ports:
                 lines.append(f"[warn] port {port}: NOT copied, {target} has no such port")
@@ -1261,9 +1290,9 @@ class Work:
 
         return groups, ports, lines, own
 
-    def copy_ports(self, source, target):
+    def copy_ports(self, source, target, several=False):
         """Give a switch the VLANs and the ports of another one, in the files."""
-        groups, ports, _, own = self.copy_plan(source, target)
+        groups, ports, _, own = self.copy_plan(source, target, several)
         switch = self.config.switches[target]
 
         if own:
@@ -1361,7 +1390,7 @@ def copied_use(line, vids, same):
     switches have the SAME ones, else it would become others.
     """
     if line.use == "trunk" and line.tagged is None and not same:
-        return Port("trunk", line.vid, "", tuple(sorted(set(vids) - {line.vid, 1}))).text
+        return dataclasses.replace(line, tagged=tuple(sorted(set(vids) - {line.vid, 1, *line.also}))).text
 
     return line.text
 
@@ -1451,29 +1480,24 @@ def near_use(state, port, wanted):
             return None, "it takes tagged frames only and has no tagged VLAN, so nothing gets in there"
 
         keep = None
-        notes.append("it takes tagged frames only")
+        notes.append("it takes tagged frames only" + (f", so untagged in VLAN {number_list(untagged)} is left out" if untagged else ""))
     else:
-        # What comes in goes to the VLAN of the PVID, the others just send to
-        # it. Many switches leave a port in VLAN 1 when it gets another one
+        # What comes in goes to the VLAN of the PVID
         others = [vid for vid in untagged if vid != 1]
         keep = pvid if pvid in untagged or pvid != 1 and pvid in state.vlans else others[0] if len(others) == 1 else None
 
         if keep is None:
             return None, f"its PVID is {pvid}, and it is untagged in {'VLAN ' + ', '.join(map(str, untagged)) if untagged else 'none'}"
 
-    dropped = [str(vid) for vid in untagged if vid != keep]
     vlans = {vid: dataclasses.replace(vlan, ports=dict(vlan.ports)) for vid, vlan in state.vlans.items()}
 
-    for vid in untagged:
-        del vlans[vid].ports[port]
-
-    if keep is not None:
+    if keep is None:
+        for vid in untagged:
+            del vlans[vid].ports[port]
+    else:
         vlans[keep].ports[port] = UNTAGGED
 
     use = port_use(dataclasses.replace(state, vlans=vlans, pvids={**state.pvids, port: keep or pvid}), port, wanted)
-
-    if dropped:
-        notes.append(f"it is also untagged in VLAN {', '.join(dropped)}, that is left out")
 
     if keep is not None and keep not in untagged:
         notes.append(f"its PVID is {keep}, it becomes untagged there")
@@ -1501,14 +1525,16 @@ def port_use(state, port, wanted):
     if not untagged and tagged and tagged == wanted - {1}:
         return "tagged"
 
-    if untagged not in ([], [pvid]) or not marks:
+    if untagged and pvid not in untagged or not marks:
         return None
 
-    if not tagged:
-        return f"access={pvid}" if pvid != 1 else ""
+    also = tuple(sorted(set(untagged) - {pvid}))
 
-    if untagged and tagged == wanted - {pvid, 1}:
-        return "trunk" if pvid == 1 else f"trunk={pvid}"
+    if not tagged:
+        return Port("access", pvid, "", None, also).text if pvid != 1 or also else ""
+
+    if untagged and tagged == wanted - {1, *untagged}:
+        return Port("trunk", pvid, "", None, also).text
 
     # Some of the VLANs only
-    return Port("trunk", pvid if untagged else 0, "", tuple(sorted(tagged))).text
+    return Port("trunk", pvid if untagged else 0, "", tuple(sorted(tagged)), also).text

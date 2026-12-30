@@ -82,6 +82,7 @@
             [["←", "↑", "→", "↓"], "another cell"],
             [["Space"], "T tagged, U untagged, then empty"],
             [["t", "u", "Del"], "one of them at once"],
+            [["a"], "U, and the other U of the port stays"],
         ]],
         ["In the overview", [
             [["a"], "add a switch"],
@@ -1624,6 +1625,10 @@
     // The marks of a port: what is not set yet, or what the files say
     const marksOf = (port) => (drafts().get(portKey(port)) || port).marks;
 
+    // The untagged VLANs, and which one of them has the PVID; 0 for none
+    const untaggedIn = (marks) => Object.keys(marks).map(Number).filter((one) => marks[one] === "U").sort((one, other) => one - other);
+    const firstOf = (port) => (drafts().get(portKey(port)) || port).first;
+
     // Forget what no longer fits, as somebody else changed the port
     function checkDrafts(ports) {
         const known = new Map(ports.map((port) => [portKey(port), port]));
@@ -1660,7 +1665,7 @@
     // passes U on the way to nothing.
     let markToast = null;
 
-    function putMark(port, vid, mark) {
+    function putMark(port, vid, mark, too) {
         // One at a time, they would lie over the grid
         const tell = (text, bad) => {
             if (markToast) {
@@ -1688,11 +1693,21 @@
         const marks = { ...marksOf(port) };
         let moved = draft ? draft.moved : null;
 
-        if ((marks[vid] || "") === mark) {
+        const before = untaggedIn(marks);
+        let first = firstOf(port);
+
+        // On a port with several of them one more is added, and U once more
+        // gives a VLAN the PVID
+        const many = mark === "U" && (before.length > 1 || (too && before.length > 0));
+
+        if ((marks[vid] || "") === mark && !(many && !too && vid !== first)) {
             return;
         }
 
-        if (moved && moved.vid === vid) {
+        if (many) {
+            moved = null;
+            first = before.includes(vid) ? vid : first;
+        } else if (moved && moved.vid === vid) {
             for (const one of moved.from.filter((other) => !marks[other])) {
                 marks[one] = "U";
             }
@@ -1709,19 +1724,31 @@
             marks[vid] = mark;
         }
 
-        if (mark === "U" && from.length) {
+        if (many) {
+            tell(`Port ${port.label} is untagged in VLAN ${untaggedIn(marks).join(", ")}, VLAN ${first} has the PVID` + (first === vid ? "." : ": u once more gives it that."));
+        } else if (mark === "U" && from.length) {
             for (const one of from) {
                 delete marks[one];
             }
 
             moved = { vid, from };
-            tell(`Port ${port.label} has one untagged VLAN at most: VLAN ${from.join(", ")} is taken off.`);
+            tell(`Port ${port.label}: VLAN ${from.join(", ")} is taken off, a instead of u leaves it untagged too.`);
         }
 
-        if (sameMarks(marks, port.marks)) {
+        const left = untaggedIn(marks);
+
+        if (!left.includes(first)) {
+            first = left.length ? left[0] : 0;
+
+            if (left.length && before.length > 1) {
+                tell(`Port ${port.label}: VLAN ${first} has the PVID now.`);
+            }
+        }
+
+        if (sameMarks(marks, port.marks) && first === port.first) {
             drafts().delete(key);
         } else {
-            drafts().set(key, { base: port.base, marks, moved });
+            drafts().set(key, { base: port.base, marks, moved, first });
         }
 
         renderTable();
@@ -1736,7 +1763,7 @@
             return;
         }
 
-        const changes = ports.filter((port) => drafts().has(portKey(port))).map((port) => ({ port: [port.switch, port.port], base: port.base, marks: marksOf(port) }));
+        const changes = ports.filter((port) => drafts().has(portKey(port))).map((port) => ({ port: [port.switch, port.port], base: port.base, marks: marksOf(port), first: firstOf(port) }));
         const wrong = ports.filter((port) => drafts().has(portKey(port))).map(conflictOf).filter(Boolean);
 
         if (wrong.length) {
@@ -1830,7 +1857,7 @@
         const now = port.now[vid] || "";
         const locked = Boolean(port.locked) || !port.vids.includes(vid);
         const press = el("button", "mark-button" + (mark ? " m-" + mark.toLowerCase() : "") + (mark !== now ? " waits" : "") + (mark !== was ? " draft" : "") + (locked ? " locked" : ""), mark);
-        const words = `VLAN ${vid} ${vlan.name}, port ${port.label}: ${WORDS[now]}${mark === now ? "" : ` now, then ${WORDS[mark]}`}`;
+        const words = `VLAN ${vid} ${vlan.name}, port ${port.label}: ${WORDS[now]}${mark === now ? "" : ` now, then ${WORDS[mark]}`}` + (mark === "U" && untaggedIn(marksOf(port)).length > 1 ? `, VLAN ${firstOf(port)} has the PVID` : "");
         press.type = "button";
         press.title = words;
         press.dataset.cell = `${index}:${vid}`;
@@ -1849,7 +1876,9 @@
             return;
         }
 
-        if (event.key in marks) {
+        if (event.key === "a") {
+            putMark(port, vid, "U", true);
+        } else if (event.key in marks) {
             putMark(port, vid, marks[event.key]);
         } else if (event.key in steps) {
             const [down, right] = steps[event.key];
@@ -2133,14 +2162,41 @@
                     return false;
                 }
 
-                const list = el("pre", "log");
+                const show = (notes, several) => {
+                    const list = el("pre", "log");
 
-                for (const line of plan.notes) {
-                    list.append(el("span", line.warn ? "warn" : "", line.text + "\n"));
+                    for (const line of notes) {
+                        list.append(el("span", line.warn ? "warn" : "", line.text + "\n"));
+                    }
+
+                    const self = box(`Copy ${source.value} to ${name}?`, [list, el("p", "dim", "This goes into the files only. Change there what has to be different, then deploy it.")], [
+                        ["Copy", "primary", async () => await send("/api/copy", { source: source.value, name, several }, self.wrong) ? undefined : false],
+                    ], { wide: true });
+                };
+
+                if (!plan.several.length) {
+                    show(plan.notes, false);
+                    return undefined;
                 }
 
-                const self = box(`Copy ${source.value} to ${name}?`, [list, el("p", "dim", "This goes into the files only. Change there what has to be different, then deploy it.")], [
-                    ["Copy", "primary", async () => await send("/api/copy", { source: source.value, name }, self.wrong) ? undefined : false],
+                box("Untagged in several VLANs", [
+                    el("pre", "log", plan.several.join("\n")),
+                    el("p", "", `Shall ${name} have these ports untagged only in the VLAN of the PVID, or in all of them with the same PVID?`),
+                ], [
+                    ["Follow the PVID", "primary", () => {
+                        show(plan.notes, false);
+                        return undefined;
+                    }],
+                    ["Keep all the VLANs", "", async () => {
+                        const all = await get("/api/copy" + query({ name, source: source.value, several: "yes" }));
+
+                        if (!all) {
+                            return false;
+                        }
+
+                        show(all.notes, true);
+                        return undefined;
+                    }],
                 ], { wide: true });
                 return undefined;
             }],
@@ -2420,7 +2476,7 @@
     const MODES = [
         ["all", "All VLANs tagged", "to a switch, a router or a server"],
         ["all_one", "All VLANs tagged, one untagged", "the same, with a VLAN for the rest"],
-        ["some", "Chosen VLANs tagged", "you mark which, and one untagged or none"],
+        ["some", "Chosen VLANs tagged", "you mark which, and those untagged"],
         ["one", "One VLAN only, untagged", "to a computer, a printer, a camera"],
         ["leave", "Leave the port as it is", "netconfig does not change it"],
     ];
@@ -2437,6 +2493,7 @@
         let { mode } = choice;
         let untagged = choice.untagged || 0;
         const tagged = new Set(choice.tagged);
+        const also = new Set(choice.also);
         const modes = el("div", "choices");
         const vlans = el("div", "vlan-list");
         const text = textInput(choice.text);
@@ -2467,6 +2524,7 @@
                 const one = add(el("label"), radio("untagged", untagged === vlan.vid, () => {
                     untagged = vlan.vid;
                     tagged.delete(vlan.vid);
+                    also.delete(vlan.vid);
                     fill();
                 }), document.createTextNode("untagged"));
                 add(line, el("b", "mono", String(vlan.vid)), el("span", "mono", vlan.name || "-"), el("span", "text", vlan.text));
@@ -2476,6 +2534,7 @@
                     mark.input.addEventListener("change", () => {
                         if (mark.input.checked) {
                             tagged.add(vlan.vid);
+                            also.delete(vlan.vid);
                             untagged = untagged === vlan.vid ? 0 : untagged;
                         } else {
                             tagged.delete(vlan.vid);
@@ -2488,12 +2547,32 @@
                     line.append(el("span"));
                 }
 
-                vlans.append(add(line, one));
+                add(line, one);
+
+                // The one of the radio button has the PVID, others can be untagged too
+                if (mode !== "one") {
+                    const too = check("untagged too", also.has(vlan.vid));
+                    too.input.disabled = !untagged || untagged === vlan.vid;
+                    too.input.addEventListener("change", () => {
+                        if (too.input.checked) {
+                            also.add(vlan.vid);
+                            tagged.delete(vlan.vid);
+                        } else {
+                            also.delete(vlan.vid);
+                        }
+
+                        fill();
+                    });
+                    line.append(too);
+                }
+
+                vlans.append(line);
             }
 
             if (mode === "some") {
                 const none = add(el("label"), radio("untagged", !untagged, () => {
                     untagged = 0;
+                    also.clear();
                     fill();
                 }), document.createTextNode("none untagged"));
                 vlans.append(add(el("div", "vlan-line"), el("span"), el("span"), el("span", "text"), el("span"), none));
@@ -2510,7 +2589,7 @@
             el("p", "dim", "The switch gets it with the next deploy."),
         ].filter(Boolean), [
             ["Set", "primary", async () => {
-                const body = { ports, mode, untagged, tagged: [...tagged] };
+                const body = { ports, mode, untagged, tagged: [...tagged], also: [...also] };
 
                 if (ports.length === 1) {
                     body.text = text.value;

@@ -10,9 +10,10 @@ import time
 
 from . import view
 from .backup_pages import BackupPages
-from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
+from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, number_list, parse_vid, write_private
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
+from .grid import first_untagged
 from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import ROUTERS, head_of
@@ -67,7 +68,8 @@ In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
                 the row's), d the description of the row's, t the grid, p and
                 u as here.
                 Yellow is not on the switch yet: now -> after u
-In the grid:    arrows move, Space makes a cell T (tagged), U (untagged) or
+In the grid:    arrows move, a makes a cell U and leaves the other U of the
+                port, Space makes a cell T (tagged), U (untagged) or
                 empty; t, u and Del do it at once. A port has one U: a new
                 one takes the old one off. * is not set yet, Enter sets all
                 of it. Yellow is not on the switch yet, - is a VLAN that
@@ -479,10 +481,11 @@ class Screen:
             if not error:
                 return values
 
-    def mark_vlans(self, title, lines, marks):
+    def mark_vlans(self, title, lines, marks, first):
         """Let VLANs be marked; return the marks by id, None for Esc.
 
-        LINES has the text of each VLAN by its id.
+        LINES has the text of each VLAN by its id, FIRST is the untagged one
+        with the PVID. With the marks that one is returned.
         """
         vids = sorted(lines)
         marks = {vid: mark for vid, mark in marks.items() if vid in lines}
@@ -490,10 +493,12 @@ class Screen:
 
         while True:
             tagged = sum(mark == TAGGED for mark in marks.values())
-            rows = [(f"[{marks.get(vid, ' ')}] {lines[vid]}".ljust(60), view.PLAIN) for vid in vids]
+            untagged = [vid for vid, mark in marks.items() if mark == UNTAGGED]
+            first = first_untagged(marks, first)
+            rows = [(f"[{marks.get(vid, ' ')}] {lines[vid]}".ljust(60) + ("PVID" if vid == first and len(untagged) > 1 else "    "), view.PLAIN) for vid in vids]
             room = max(1, self.window.getmaxyx()[0] - 6)
             top = max(0, min(chosen - room // 2, len(rows) - room))
-            self.box(f"{title}: {tagged} tagged", "Space tagged or not, u the untagged one, Enter done, Esc cancel", rows, top, chosen)
+            self.box(f"{title}: {tagged} tagged", "Space tagged or not, u untagged, a untagged too, Enter done, Esc cancel", rows, top, chosen)
             key = self.key()
             place = self.move(key, chosen, len(rows))
             vid = vids[chosen]
@@ -504,16 +509,21 @@ class Screen:
                 marks[vid] = None if marks.get(vid) == TAGGED else TAGGED
                 marks = {one: mark for one, mark in marks.items() if mark}
                 chosen = min(chosen + 1, len(rows) - 1)
-            elif key == "u":
-                was = marks.get(vid)
+            elif key == "a" or key == "u" and len(untagged) > 1 and vid != first:
+                # With several untagged ones u gives another one the PVID
+                first = vid if key == "u" and vid in untagged else first
 
-                # A port has one untagged VLAN at most
-                marks = {one: mark for one, mark in marks.items() if mark == TAGGED and one != vid}
-
-                if was != UNTAGGED:
+                if key == "a" and vid in untagged:
+                    del marks[vid]
+                else:
                     marks[vid] = UNTAGGED
+            elif key == "u" and vid in untagged:
+                del marks[vid]
+            elif key == "u":
+                marks = {one: mark for one, mark in marks.items() if mark == TAGGED and one != vid}
+                marks[vid] = UNTAGGED
             elif key == "enter" and marks:
-                return marks
+                return marks, first
             elif key in ("esc", "left", "q"):
                 return None
 
@@ -1115,11 +1125,23 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if source is None:
             return
 
-        lines = [(text, view.note_colour(text)) for text in self.work.copy_plan(source, name)[2]]
+        many = self.work.copy_several(source, name)
+        several = False
+
+        if many:
+            notes = [f"port {port}: untagged in VLAN {number_list({line.vid, *line.also})}, its PVID is {line.vid}" for port, line in many.items()]
+            chosen = self.choose(f"Ports of {source} that are untagged in several VLANs", [f"Follow the PVID       {name} has them untagged in that VLAN only", "Keep all the VLANs    untagged in all of them, and the same PVID"], notes=notes)
+
+            if chosen is None:
+                return
+
+            several = chosen == 1
+
+        lines = [(text, view.note_colour(text)) for text in self.work.copy_plan(source, name, several)[2]]
         missed = next((text.removeprefix("[warn] ") for text, _ in lines[:1] if text.startswith("[warn] NOT copied, set")), "")
 
         if self.show(f"Copy {source} to {name}, in the files only?", lines, confirm=True):
-            self.work.copy_ports(source, name)
+            self.work.copy_ports(source, name, several)
             self.note = f"{name} has the ports of {source} in the files: Enter or t changes them, u deploys them" + (f". {missed}" if missed else "")
 
     def edit(self):
@@ -1196,7 +1218,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         options = [
             "All VLANs tagged                 to a switch, a router or a server",
             "All VLANs tagged, one untagged   the same, with a VLAN for the rest",
-            "Chosen VLANs tagged              you mark which, and one untagged or none",
+            "Chosen VLANs tagged              you mark which, and those untagged",
             "One VLAN only, untagged          to a computer, a printer, a camera",
             "Leave the port as it is          netconfig does not change it",
         ]
@@ -1207,6 +1229,9 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             now = one
         elif line and line.use == "trunk":
             now = some if line.tagged is not None else every_and_one if line.vid else every
+
+        # One VLAN only would take the others off
+        now = some if now == one and line.also else now
 
         kind = self.choose(title, options, now)
 
@@ -1227,21 +1252,25 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         elif kind == leave:
             use = "-"
         elif kind == some:
-            marks = self.mark_vlans(title, lines, port_after(row[1], line, self.work.states[row[0]], groups))
+            state = self.work.states[row[0]]
+            first = line.vid if line and line.use != "-" else state.pvids.get(row[1], 0)
+            chosen = self.mark_vlans(title, lines, port_after(row[1], line, state, groups), first)
 
-            if marks is None:
+            if chosen is None:
                 return
 
+            marks, first = chosen
             tagged = tuple(vid for vid in vids if marks.get(vid) == TAGGED)
-            untagged = next((vid for vid in vids if marks.get(vid) == UNTAGGED), 0)
-            use = Port("trunk", untagged, "", tagged).text if tagged else f"access={untagged}"
+            also = tuple(vid for vid in vids if marks.get(vid) == UNTAGGED and vid != first)
+            use = (Port("trunk", first, "", tagged, also) if tagged else Port("access", first, "", None, also)).text
         else:
             place = self.choose(f"{title}: the untagged VLAN", list(lines.values()), vids.index(line.vid) if line and line.vid in vids else 0)
 
             if place is None:
                 return
 
-            use = f"{'trunk' if kind == every_and_one else 'access'}={vids[place]}"
+            also = tuple(vid for vid in line.also if vid != vids[place]) if line and kind == every_and_one and now == kind else ()
+            use = Port("trunk" if kind == every_and_one else "access", vids[place], "", None, also).text
 
         for name, number in keys:
             line = self.work.config.ports.get((name, number))

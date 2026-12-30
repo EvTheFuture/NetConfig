@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from collections import Counter
 
-from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
+from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
 from ..drivers import labels
 from ..grid import Grid
 from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, check_line
@@ -580,7 +580,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not words.get("source"):
             return {"known": work.copy_sources(name)}
 
-        return {"notes": [{"text": text, "warn": text.startswith("[warn]")} for text in work.copy_plan(self.switch(session, words.get("source")), name)[2]]}
+        source = self.switch(session, words.get("source"))
+        return {
+            "several": [f"port {port}: untagged in VLAN {number_list({line.vid, *line.also})}, its PVID is {line.vid}" for port, line in work.copy_several(source, name).items()],
+            "notes": [{"text": text, "warn": text.startswith("[warn]")} for text in work.copy_plan(source, name, words.get("several") == "yes")[2]],
+        }
 
     def get_ways(self, session, words):
         """The ways to a switch, or the jump hosts for a new one."""
@@ -1163,7 +1167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def post_copy(self, session, body):
         """Give a switch the VLANs and ports of another one, in the files."""
         source, name = self.switch(session, body.get("source")), self.switch(session, body.get("name"))
-        session.desk.work.copy_ports(source, name)
+        session.desk.work.copy_ports(source, name, body.get("several") is True)
         self.audit(session, f"copied the ports of {source} to {name}")
 
     def post_stackname(self, session, body):
@@ -1233,6 +1237,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             column.marks = {int(vid): mark for vid, mark in marks.items()}
 
+            if len(column.untagged) > 1 and change.get("first") not in column.untagged:
+                raise Refused(400, "with several untagged VLANs, tell which one has the PVID")
+
+            column.chosen = change.get("first", column.chosen)
+
         return {"count": len(grid.changed), "notes": grid.write(work)}
 
     @staticmethod
@@ -1254,16 +1263,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         untagged = body.get("untagged") or 0
         tagged = list_of(body, "tagged", 4094) if mode == "some" else []
 
-        if not all(isinstance(vid, int) and not isinstance(vid, bool) and 0 <= vid <= 4094 for vid in [untagged, *tagged]) or 0 in tagged:
+        also = list_of(body, "also", 4094) if mode in ("all_one", "some") and "also" in body else []
+
+        if not all(isinstance(vid, int) and not isinstance(vid, bool) and 0 <= vid <= 4094 for vid in [untagged, *tagged, *also]) or 0 in tagged + also:
             raise Refused(400, "a VLAN id is 1 to 4094")
 
+        if also and (not untagged or untagged in also or set(also) & set(tagged)):
+            raise Refused(400, "with several untagged VLANs one of them has the PVID, and none is tagged too")
+
+        also = tuple(sorted(set(also)))
+
         if mode == "some" and tagged:
-            return Port("trunk", untagged, "", tuple(sorted(set(tagged)))).text
+            return Port("trunk", untagged, "", tuple(sorted(set(tagged))), also).text
 
         if mode not in ("all_one", "some", "one") or not untagged:
             raise Refused(400, "choose at least one VLAN")
 
-        return f"{'trunk' if mode == 'all_one' else 'access'}={untagged}"
+        return Port("trunk" if mode == "all_one" else "access", untagged, "", None, also).text
 
     # The lines about routers
 

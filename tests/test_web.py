@@ -242,7 +242,7 @@ class Switches(Web, unittest.TestCase):
             return {"stack": "st1", "changes": [{"port": ["sw2", port], "base": base, "marks": marks}]}
 
         self.bad(409, "in no VLAN", "/api/grid", change({}))
-        self.bad(409, "more than one VLAN: 20-21", "/api/grid", change({"20": "U", "21": "U"}))
+        self.bad(400, "which one has the PVID", "/api/grid", change({"20": "U", "21": "U"}))
         self.bad(409, "in no group", "/api/grid", change({"99": "T"}))
         self.bad(400, "T or U", "/api/grid", change({"20": "X"}))
         self.bad(400, "T or U", "/api/grid", change({"x": "T"}))
@@ -251,6 +251,18 @@ class Switches(Web, unittest.TestCase):
         self.assertNotIn(("sw2", 3), Config().ports)
         self.assertEqual(self.good("/api/grid", change({"1": "U", "20": "T"})), {"count": 1, "notes": []})
         self.assertEqual(Config().ports["sw2", 3].text, "tagged=20/untagged=1")
+
+        port = {(one["switch"], one["port"]): one for one in self.good("/api/table?stack=st1")["ports"]}["sw2", 3]
+        several = change({"20": "U", "21": "U", "22": "T"}, base=port["base"])
+        several["changes"][0]["first"] = 21
+        self.good("/api/grid", several)
+        self.assertEqual(Config().ports["sw2", 3].text, "tagged=22/untagged=21+20")
+        choice = self.good("/api/port?name=sw2&port=3")
+        self.assertEqual((choice["mode"], choice["untagged"], choice["also"]), ("some", 21, [20]))
+        self.good("/api/port", {"ports": [["sw2", 3]], "mode": "some", "tagged": [], "untagged": 21, "also": [20, 22]})
+        self.assertEqual(Config().ports["sw2", 3].text, "access=21+20,22")
+        self.bad(400, "one of them has the PVID", "/api/port", {"ports": [["sw2", 3]], "mode": "some", "tagged": [], "untagged": 0, "also": [20]})
+        self.assertEqual(self.good("/api/copy?name=sw1&source=sw2")["several"], ["port 3: untagged in VLAN 20-22, its PVID is 21"])
 
         # The same page again, with what was there before
         self.bad(409, "somebody else", "/api/grid", change({"21": "U"}))

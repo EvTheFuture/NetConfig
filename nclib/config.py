@@ -63,6 +63,8 @@ PORTS_HEAD = """\
 #      trunk       every VLAN tagged, and VLAN 1 untagged
 #      trunk=VID   every VLAN tagged, but VID untagged
 #      access=VID  only this VLAN, untagged
+#      access=20+30,40               untagged in VLAN 30 and 40 too, the first
+#                  one has the PVID; also with trunk= and /untagged=
 #      -           leave the port alone, the line is for its description
 #
 # The ports of an OpenWrt device have names: ap1/lan1
@@ -148,16 +150,21 @@ class Port:
     # The tagged VLANs of a trunk, None for all of the groups
     tagged: tuple = None
 
+    # VLANs that are untagged too. VID is the one with the PVID
+    also: tuple = ()
+
     @property
     def text(self):
         """The USE as it is written in ports.conf."""
-        if self.use == "-" or (self.use == "trunk" and self.vid == 1 and self.tagged is None):
+        if self.use == "-" or (self.use == "trunk" and self.vid == 1 and self.tagged is None and not self.also):
             return self.use
 
-        if self.tagged is not None:
-            return f"tagged={number_list(self.tagged)}" + (f"/untagged={self.vid}" if self.vid else "")
+        vid = f"{self.vid}+{number_list(self.also)}" if self.also else self.vid
 
-        return f"{self.use}={self.vid}" if self.vid else "tagged"
+        if self.tagged is not None:
+            return f"tagged={number_list(self.tagged)}" + (f"/untagged={vid}" if self.vid else "")
+
+        return f"{self.use}={vid}" if self.vid else "tagged"
 
     @property
     def words(self):
@@ -166,10 +173,10 @@ class Port:
             return "-"
 
         if self.use == "access":
-            return f"VLAN {self.vid} only"
+            return f"U {self.vid}, and {number_list(self.also)}" if self.also else f"VLAN {self.vid} only"
 
         count = "all" if self.tagged is None else len(self.tagged)
-        return f"{count} tagged" + (f", U {self.vid}" if self.vid else "")
+        return f"{count} tagged" + (f", U {self.vid}" if self.vid else "") + (f", and {number_list(self.also)}" if self.also else "")
 
 
 def config_dir():
@@ -288,34 +295,42 @@ def number_list(numbers):
     return ",".join(str(first) if first == last else f"{first}-{last}" for first, last in parts)
 
 
-def parse_use(text, where):
-    """Return the use, the untagged and the tagged VLANs of a USE."""
-    use, _, vid = text.partition("=")
+def parse_use(text, where, description=""):
+    """Return a USE of ports.conf as a Port."""
+    use, _, rest = text.partition("=")
 
     # The older way to write tagged is trunk=none
     if text in ("tagged", "trunk=none"):
-        return "trunk", 0, None
+        return Port("trunk", 0, description)
+
+    tagged = None
 
     if use == "tagged":
-        vids, slash, rest = vid.partition("/")
+        vids, slash, rest = rest.partition("/")
         tagged = parse_vids(vids, where)
-        untagged = 0
 
-        if slash:
-            if not rest.startswith("untagged="):
-                raise ConfigError(f"{where}: expected tagged=VIDS/untagged=VID")
+        if slash and not rest.startswith("untagged="):
+            raise ConfigError(f"{where}: expected tagged=VIDS/untagged=VID")
 
-            untagged = parse_vid(rest.partition("=")[2], where)
+        rest = rest.partition("=")[2]
 
-        if untagged in tagged:
-            raise ConfigError(f"{where}: VLAN {untagged} cannot be tagged and untagged")
-
-        return "trunk", untagged, tagged
-
-    if use not in ("trunk", "access", "-") or (use == "access" and not vid) or (use == "-" and vid):
+        if slash and not rest:
+            raise ConfigError(f"{where}: expected tagged=VIDS/untagged=VID")
+    elif use not in ("trunk", "access", "-") or (use == "access" and not rest) or (use == "-" and rest):
         raise ConfigError(f"{where}: {text!r} is not tagged, tagged=VIDS, trunk, trunk=VID, access=VID or -")
 
-    return use, parse_vid(vid, where) if vid else 1, None
+    first, plus, others = rest.partition("+")
+    vid = parse_vid(first, where) if rest else 0 if use == "tagged" else 1
+    also = parse_vids(others, where) if plus else ()
+    twice = ({vid} | set(also)) & set(tagged or ())
+
+    if twice:
+        raise ConfigError(f"{where}: VLAN {min(twice)} cannot be tagged and untagged")
+
+    if vid in also:
+        raise ConfigError(f"{where}: VLAN {vid} is there twice")
+
+    return Port("trunk" if use == "tagged" else use, vid, description, tagged, also)
 
 
 # All the files, for noticing that another one changed them
@@ -664,8 +679,7 @@ class Config:
             if key in self.ports:
                 raise ConfigError(f"{where}: {words[0]} is there twice")
 
-            use, vid, tagged = parse_use(words[1], where)
-            self.ports[key] = Port(use, vid, words[2] if len(words) > 2 else "", tagged)
+            self.ports[key] = parse_use(words[1], where, words[2] if len(words) > 2 else "")
 
     def stacks(self):
         """Return the switches of each stack by its name, a switch alone too."""
