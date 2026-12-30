@@ -118,7 +118,7 @@ class FakeNetgear:
     @staticmethod
     def login_page(flag=0, message=""):
         """Return the page of the login."""
-        return "<FORM>" + field("pwd", "", "password") + field("err_flag", flag) + field("err_msg", message) + "</FORM>"
+        return '<FORM METHOD="post" ACTION="/base/main_login.html">' + field("pwd", "", "password") + field("err_flag", flag) + field("err_msg", message) + "</FORM>"
 
     def page(self, path, form):
         """Return a page after taking its form, or the code of an error."""

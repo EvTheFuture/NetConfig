@@ -26,7 +26,7 @@ cd NetConfig
 
 | Key | |
 |---|---|
-| `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
+| `a` | [add a switch](#adding-a-device): name, address, its stack and number (`st1/1`), and its login. What kind it is netconfig finds out |
 | `i` | [about a switch](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location |
 | `w` | the [way to a switch](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a switch, and the master password |
@@ -113,6 +113,23 @@ Several netconfigs, and an editor, can be used at the same time. What another
 one changed shows within a second, a change that was begun with older files is
 refused instead of overwriting them, and only one of them is at a switch at a
 time.
+
+## Adding a device
+
+`a` asks for a name and an address, then looks what kind of device is there. It
+is asked only when that is not clear, with what was seen and the likely kind
+chosen already. On the web page the same happens with the kind *Find out by
+itself*.
+
+- **No password is sent** for that. What counts is the first web page, by HTTP
+  or HTTPS, how the ssh server introduces itself, and what system it is when an
+  ssh key fits.
+- An OpenWrt device without LuCI, or a Linux host, that no key fits cannot be
+  told for sure. Then you choose.
+- Without an answer it can be added all the same, with the kind you choose.
+- A switch that is only reached by HTTPS gets `https=yes`. When its certificate
+  is from nobody this computer trusts, you are asked before it is taken
+  (`insecure=yes`).
 
 ## About a device
 

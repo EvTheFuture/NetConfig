@@ -4,7 +4,7 @@ import re
 
 from .. import view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
-from ..drivers import find_drivers, user_of
+from ..drivers import labels, user_of
 from ..grid import Grid
 from ..known import closed, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
 from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
@@ -54,7 +54,7 @@ def job_summary(job):
 
 def job_all(job):
     """Return a job with its lines."""
-    return {**job_summary(job), "file": job.file[0] if job.file else "", "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
+    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
 
 
 def switch_data(work, switch):
@@ -114,7 +114,7 @@ def state(desk):
         "jobs": [job_summary(job) for job in desk.jobs],
         "logins": {"usable": work.logins.usable, "exists": work.logins.exists, "open": work.logins.is_open},
         "files": list(FILE_HEADS),
-        "kinds": sorted(find_drivers()),
+        "kinds": [{"kind": kind, "text": text} for kind, text in labels().items()],
     }
 
 

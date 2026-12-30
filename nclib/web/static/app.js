@@ -729,7 +729,10 @@
 
     function watchJobs() {
         for (const job of state.data.jobs) {
-            if (job.state === "running") {
+            if (job.kind === "look") {
+                // The box that asked for it shows what came out
+                continue;
+            } else if (job.state === "running") {
                 state.running.add(job.id);
             } else if (state.running.delete(job.id) && !(state.jobBox && state.jobBox.id === job.id)) {
                 const bad = job.state === "failed";
@@ -2199,6 +2202,28 @@
         ]);
     }
 
+    // Let the server look what a new device is; null when that failed
+    async function lookAt(body, dialog) {
+        const answer = await send("/api/look", body, dialog.wrong);
+
+        while (answer && !dialog.closed) {
+            const { ok, data } = await api("/api/job" + query({ id: answer.job }));
+
+            if (!ok || data.state === "failed") {
+                dialog.wrong(ok ? data.last : data.error || "that did not work");
+                return null;
+            }
+
+            if (data.state === "done") {
+                return data.found;
+            }
+
+            await new Promise((done) => setTimeout(done, 300));
+        }
+
+        return null;
+    }
+
     async function addSwitch() {
         const found = await get("/api/ways");
 
@@ -2207,11 +2232,12 @@
         }
 
         const kind = el("select");
-        const words = { "omada-es": "TP-Link Omada ES switch", "netgear-gs": "Netgear GS108Tv2 or GS110TP switch", openwrt: "OpenWrt router or access point, over ssh", linux: "Linux host with nftables, its firewall only, over ssh" };
+        kind.append(el("option", "", "Find out by itself"));
+        kind.firstChild.value = "";
 
         for (const one of state.data.kinds) {
-            const option = el("option", "", words[one] || one);
-            option.value = one;
+            const option = el("option", "", one.text);
+            option.value = one.kind;
             kind.append(option);
         }
 
@@ -2236,15 +2262,57 @@
         const user = textInput();
         const stack = combo("Stack", "", free);
         const via = combo("Jump host", "", found.jumps, {});
+        const seen = el("div");
+
+        // What was found at the address, when the user has to decide
+        let looked = {};
+        const tell = (lines) => seen.replaceChildren(...lines.map((text) => el("p", "dim", text)));
         const place = combo("Location", "", state.data.locations.map((value) => ({ value, text: "" })));
         const self = box("Add a switch", [
-            field("Kind", kind),
             add(el("div", "pair"), field("Name", name), field("Address", address)),
+            field("Kind", kind, "It is looked at without a login: no password is sent for that"),
+            seen,
             add(el("div", "pair"), group("Stack and number", stack, "Like st1/2, empty when it is alone"), field("User", user, "Empty: admin, on OpenWrt and Linux root")),
             add(el("div", "pair"), group("Through a jump host", via, "Empty: directly"), group("Location", place)),
         ], [
             ["Add and ask it", "primary", async () => {
-                const body = { kind: kind.value, name: name.value.trim(), address: address.value.trim(), stack: stack.value(), user: user.value.trim(), via: via.value(), location: place.value() };
+                const where = { address: address.value.trim(), via: via.value() };
+
+                if (!name.value.trim() || !where.address) {
+                    self.wrong("it needs a name and an address");
+                    return false;
+                }
+
+                // What was found somewhere else says nothing about this one
+                if (looked.where && (looked.where.address !== where.address || looked.where.via !== where.via)) {
+                    kind.value = kind.value === looked.kind ? "" : kind.value;
+                    looked = {};
+                }
+
+                const more = looked.where && kind.value === looked.kind ? { https: looked.https, insecure: looked.https && Boolean(looked.warning) } : {};
+
+                if (!kind.value) {
+                    tell(["Looking what it is..."]);
+                    const answer = await lookAt({ ...where, user: user.value.trim() }, self);
+                    tell([]);
+
+                    if (!answer) {
+                        return false;
+                    }
+
+                    if (!answer.sure || answer.warning) {
+                        // The user decides, and presses again
+                        looked = { ...answer, where };
+                        kind.value = answer.kind;
+                        tell(answer.warning ? [answer.warning, "Add it again to take it anyway."] : [...answer.notes, "Choose the kind, then add it."]);
+                        return false;
+                    }
+
+                    kind.value = answer.kind;
+                    more.https = answer.https;
+                }
+
+                const body = { ...more, kind: kind.value, name: name.value.trim(), address: where.address, stack: stack.value(), user: user.value.trim(), via: where.via, location: place.value() };
 
                 if (!await send("/api/add", body, self.wrong)) {
                     return false;

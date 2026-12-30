@@ -17,6 +17,8 @@ import traceback
 
 from .. import view
 from ..config import Config
+from ..detect import ODD_CERTIFICATE, detect
+from ..drivers import label_of
 from ..lines import ROUTERS
 from ..model import Cancelled, ConfigError, SwitchError
 from ..move import Move
@@ -61,6 +63,9 @@ class Job:
 
         # Of an export: the name and the content, for one download or more
         self.file = None
+
+        # Of a look at a new device: what it is
+        self.found = None
 
     def say(self, text, colour=view.PLAIN):
         """Add a line for the page."""
@@ -271,6 +276,21 @@ def ask_all(work, job, names):
             good = False
 
     return good
+
+
+def look_at(work, job, address, via, user):
+    """Look what kind of device a new one is, without a login."""
+    job.say(f"looking what is at {address}...")
+    found = detect(address, address, via, user)
+
+    for note in found.notes:
+        job.say(note)
+
+    if found.sure:
+        job.say(f"it is: {label_of(found.kind)}", view.GOOD)
+
+    warning = " ".join(line for line in ODD_CERTIFICATE if line) if found.odd_certificate else ""
+    job.found = {"kind": found.kind, "sure": found.sure, "notes": found.notes, "https": bool(found.options.get("https")), "warning": warning}
 
 
 def show_changes(work, job, names):

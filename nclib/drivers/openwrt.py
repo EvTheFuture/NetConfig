@@ -14,7 +14,7 @@ import re
 import shlex
 import time
 
-from .. import uci
+from .. import detect, uci
 from ..config import natural
 from ..firewall import clock_facts
 from ..fw_openwrt import full_time
@@ -287,6 +287,7 @@ class OpenWrt(SshDevice):
     """One device. Every script is a connection of its own."""
 
     TYPE = "openwrt"
+    LABEL = "OpenWrt router or access point, over ssh"
     MAX_VLANS = 4094
     USER = "root"
     # The changes are made all at once, by deploy
@@ -305,6 +306,15 @@ class OpenWrt(SshDevice):
     def __init__(self, switch):
         super().__init__(switch)
         self.sum = ""
+
+    @staticmethod
+    def recognise(seen):
+        """Tell if it is one, by its system, or by the way to LuCI."""
+        if detect.is_openwrt(seen) or b"cgi-bin/luci" in seen.page():
+            return detect.SURE
+
+        # Few others have this ssh server, but it can be installed elsewhere
+        return detect.MAYBE if not seen.system and "dropbear" in seen.banner.lower() else 0
 
     @staticmethod
     def check_name(_):
