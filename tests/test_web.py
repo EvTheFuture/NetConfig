@@ -70,7 +70,7 @@ class Web:
         users.add("masa", WORD)
         self.httpd = server.Server(("127.0.0.1", 0), None)
         port = self.httpd.server_port
-        self.app = server.App(users, port)
+        self.app = server.App(users)
         self.httpd.RequestHandlerClass = type("Bound", (server.Handler,), {"app": self.app})
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)

@@ -3,16 +3,17 @@
 # named in /etc/conf.d/netconfig-web, with that user's files in
 # ~/.config/netconfig, never as root.
 
-description="netconfig as a web page, on this computer only"
+description="netconfig as a web page"
 
 : "${NETCONFIG_WEB_USER:=}"
 : "${NETCONFIG_WEB_DIR:=}"
+: "${NETCONFIG_WEB_LISTEN:=127.0.0.1}"
 : "${NETCONFIG_WEB_PORT:=8481}"
 : "${NETCONFIG_WEB_OPTS:=}"
 : "${NETCONFIG_WEB_LOG:=/var/log/netconfig-web.log}"
 
 command="${NETCONFIG_WEB_DIR}/netconfig-web"
-command_args="--port ${NETCONFIG_WEB_PORT} ${NETCONFIG_WEB_OPTS}"
+command_args="--listen ${NETCONFIG_WEB_LISTEN} --port ${NETCONFIG_WEB_PORT} ${NETCONFIG_WEB_OPTS}"
 command_user="${NETCONFIG_WEB_USER}"
 supervisor=supervise-daemon
 respawn_delay=5
@@ -59,6 +60,17 @@ start_pre() {
         eerror "no account for the page yet: as ${NETCONFIG_WEB_USER}, ${command} --add-user NAME"
         return 1
     fi
+
+    # Without a certificate it answers this computer only
+    case "$NETCONFIG_WEB_LISTEN" in
+        127.*|::1) ;;
+        *)
+            if [ ! -s "$_home/.config/netconfig/web-cert.pem" ]; then
+                eerror "no certificate yet, the network needs one: as ${NETCONFIG_WEB_USER}, ${command} --make-cert NAME or --install-cert FILE"
+                return 1
+            fi
+            ;;
+    esac
 
     checkpath --file --owner "$NETCONFIG_WEB_USER" --mode 0640 "$NETCONFIG_WEB_LOG"
     supervise_daemon_args="--env HOME=$_home --env USER=$NETCONFIG_WEB_USER --env LOGNAME=$NETCONFIG_WEB_USER"

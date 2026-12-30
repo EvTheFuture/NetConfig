@@ -8,7 +8,12 @@ NETCONFIG_WEB_USER=""
 # The directory netconfig was cloned to. That user must be able to read it.
 NETCONFIG_WEB_DIR=""
 
-# The port on 127.0.0.1
+# The address it listens on: this computer only, or with 0.0.0.0 (:: with IPv6
+# too) the network. That needs a certificate (netconfig-web --make-cert NAME or
+# --install-cert FILE, as that user)
+#NETCONFIG_WEB_LISTEN="127.0.0.1"
+
+# The port
 #NETCONFIG_WEB_PORT="8481"
 
 # More options of netconfig-web (--verbose, say)

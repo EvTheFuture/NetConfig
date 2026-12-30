@@ -2,6 +2,8 @@
 
 import hashlib
 import hmac
+import ipaddress
+import math
 import os
 import re
 import secrets
@@ -19,6 +21,7 @@ SCRYPT = (15, 8, 1)
 TRIES = 5
 PAUSE_S = 300
 PAUSE_MAX_S = 3600
+FORGET_S = 24 * 3600
 
 # A session ends without use, and after the longer time in any case
 IDLE_S = 30 * 60
@@ -98,29 +101,60 @@ class Users:
         return hmac.compare_digest(wanted, got)
 
 
+def net_of(address):
+    """Return what failed logins of an address are counted for.
+
+    Whoever has an IPv6 address has a whole /64 of them.
+    """
+    ip = ipaddress.ip_address(address.partition("%")[0])
+
+    if ip.version == 4:
+        return str(ip)
+
+    return str(ip.ipv4_mapped or ipaddress.ip_network((ip, 64), strict=False))
+
+
 class Limiter:
     """Failed logins: after some in a row a pause, longer each time."""
 
     def __init__(self):
         self.lock = threading.Lock()
+
+        # By key: how many, the time of the next try, whether that was told
         self.seen = {}
 
     def blocked(self, key):
         """Return the seconds until the next try, 0 for now."""
         with self.lock:
-            return max(0, int(self.seen.get(key, (0, 0))[1] - time.time()))
+            return max(0, math.ceil(self.seen.get(key, (0, 0, False))[1] - time.time()))
 
     def fail(self, key):
         """Count one more failure."""
         with self.lock:
-            count = self.seen.get(key, (0, 0))[0] + 1
+            count = self.seen.get(key, (0, 0, False))[0] + 1
             pause = min(PAUSE_S * 2 ** min(count - TRIES, 10), PAUSE_MAX_S) if count >= TRIES else 0
-            self.seen[key] = (count, time.time() + pause)
+            self.seen[key] = (count, time.time() + pause, False)
+
+    def first(self, key):
+        """Tell whether this is the first try in a pause, for the log."""
+        with self.lock:
+            count, until, told = self.seen.get(key, (0, 0, True))
+
+            if not told:
+                self.seen[key] = (count, until, True)
+
+            return not told
 
     def good(self, key):
         """Forget the failures, after a login that worked."""
         with self.lock:
             self.seen.pop(key, None)
+
+    def sweep(self):
+        """Forget what was long ago: there may be many addresses."""
+        with self.lock:
+            for key in [key for key, (_, until, _) in self.seen.items() if until + FORGET_S < time.time()]:
+                del self.seen[key]
 
 
 class Session:

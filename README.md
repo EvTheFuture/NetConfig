@@ -314,9 +314,9 @@ The keys of the text UI work there too, `?` shows them.
 ./netconfig-web
 ```
 
-Then http://127.0.0.1:8481/ in a browser on that computer. It answers that
-computer only. From another one, through ssh (the port has to be the same at
-both ends):
+Then http://127.0.0.1:8481/ in a browser on that computer. Without a
+[certificate](#https-and-the-network) it answers that computer only. From
+another one, through ssh:
 
 ```sh
 ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
@@ -339,6 +339,71 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
 - A deploy goes on when the browser is closed, the log (`v`) shows how it went.
 - Who did what is in `~/.local/state/netconfig/web-audit.log`.
 
+### HTTPS and the network
+
+With a certificate the page speaks HTTPS, and may listen on the network, for a
+phone say. There are two ways to one.
+
+**Made here.** Give every name and address you open the page by:
+
+```sh
+./netconfig-web --make-cert switches.example.org 192.0.2.10
+./netconfig-web --listen 0.0.0.0
+```
+
+Then https://switches.example.org:8481/. Each phone and computer has to trust
+its CA once: open `/ca.crt` of the page there, past the warning, and compare the
+SHA-256 with what `--make-cert` said (`--cert` says it again), or bring the file
+from `./netconfig-web --ca > ca.crt`.
+
+- Android: Settings, search for "CA certificate", install the file.
+- iPhone: install the profile in Settings, then switch it on under General,
+  About, Certificate Trust Settings.
+- Alpine: `doas cp ca.crt /usr/local/share/ca-certificates/netconfig.crt` and
+  `doas update-ca-certificates`. Firefox has a list of its own in its settings.
+
+That CA is good for the names given and nothing else, so it cannot be used to
+pose as another site. The certificate is good for 13 months and is made anew
+by itself while the page runs. Another name later needs `--make-cert` with all
+of them, and then a new CA too.
+
+**One you have**, from Let's Encrypt or a CA of your own. As the user the page
+runs as, with the whole chain and the key:
+
+```sh
+./netconfig-web --install-cert fullchain.pem privkey.pem
+```
+
+It is checked and copied to `~/.config/netconfig/web-cert.pem`. The same command
+installs a renewed one, a page that runs with HTTPS takes it within half a
+minute, without a restart. `-` reads both from the standard input, for when
+another user or another computer has them:
+
+```sh
+cat fullchain.pem privkey.pem | ssh USER@COMPUTER NetConfig/netconfig-web --install-cert -
+```
+
+For certbot on the same computer, as `/etc/letsencrypt/renewal-hooks/deploy/netconfig`
+(`chmod 755`), run once by hand with `RENEWED_LINEAGE` set for the first one:
+
+```sh
+#!/bin/sh
+# Give netconfig-web its renewed certificate
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/switches.example.org ] || exit 0
+cat "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" |
+    su - USER -c '/home/USER/NetConfig/netconfig-web --install-cert -'
+```
+
+- `--cert` shows the names and until when it is good, `--remove-cert` goes back
+  to http on this computer only. In its last 14 days the log says so.
+- The page answers to the names of the certificate only. http:// on the same
+  port leads to https://.
+- After 5 failed logins there is a pause of 5 minutes, longer each time, for the
+  address they came from and for the user. Where that user has logged in before
+  (since the start) the failures of others do not count.
+- It is meant for your own network: do not forward the port from the internet,
+  use a VPN to get there from outside.
+
 ### As a service
 
 With OpenRC, as your own user, not root:
@@ -352,7 +417,8 @@ doas rc-service netconfig-web start
 ```
 
 `NETCONFIG_WEB_USER` (your user) and `NETCONFIG_WEB_DIR` (where netconfig was
-cloned to) have to be set. A service has no ssh agent, so an ssh key for OpenWrt
+cloned to) have to be set, and `NETCONFIG_WEB_LISTEN="0.0.0.0"` for the network,
+with a certificate. A service has no ssh agent, so an ssh key for OpenWrt
 devices or jump hosts has to work without one.
 
 ## What happens in a change
@@ -390,8 +456,7 @@ switch is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 
-- The web page has no HTTPS, so it does not listen on the network, and no
-  passkeys. It and its service have not been used with real devices.
+- The web page has no passkeys. It and its service have not been used with real devices.
 - LAGs: ports in one are left alone.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state.
@@ -422,5 +487,6 @@ python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
+python3 tests/test_tls.py
 python3 tests/test_web.py
 ```

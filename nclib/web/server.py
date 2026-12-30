@@ -1,6 +1,7 @@
 """The web server: the page, and what it asks and changes under /api.
 
-Only the standard library is used. It listens on this computer alone.
+Without a certificate it listens on this computer alone, with one it speaks
+HTTPS and may listen on the network.
 """
 
 import argparse
@@ -9,6 +10,7 @@ import hashlib
 import hmac
 import http.cookies
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -18,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import Counter
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
 from ..grid import Grid
@@ -25,15 +28,28 @@ from ..lines import KINDS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
 from ..pages import check_password, password_there
 from ..routes import WAIT_S, Route, write_routes
-from . import data
-from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users
+from . import data, tls
+from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
 from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, open_logins, rename_secret, restore, show_client, take, wifi_password
 
 STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
 PORT = 8481
 COOKIE = "netconfig_session"
+
+# A browser takes a cookie of this name over HTTPS only, from this host only
+SAFE_COOKIE = "__Host-" + COOKIE
 MIN_PASSWORD = 10
 BODY_MAX = 1024 * 1024
+
+# Connections at a time, from one address and from all of them
+FROM_ONE = 40
+FROM_ALL = 200
+
+# So long a new connection has to say something
+HELLO_S = 10
+
+# The Host of a request: a name or an address, and perhaps a port
+HOST_RE = re.compile(r"(?:\[(?P<six>[0-9A-Fa-f:.]+)\]|(?P<name>[A-Za-z0-9.-]+))(?::[0-9]{1,5})?")
 
 # What wants the password of the page again
 CONFIRM = ("client", "deletebackup", "deploy", "export", "file", "logins", "restore", "save", "ways")
@@ -103,14 +119,53 @@ def list_of(body, key, longest=500):
 class App:
     """What all requests share."""
 
-    def __init__(self, users, port, verbose=False):
+    def __init__(self, users, certificate=None, verbose=False):
         self.users = users
         self.sessions = Sessions()
         self.limiter = Limiter()
         self.verbose = verbose
-        self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
-        self.origins = {"http://" + host for host in self.hosts}
+        self.tls = certificate
+        self.said = ""
         self.audit_lock = threading.Lock()
+
+        # One password at a time: each takes 32 MB, and many at once would
+        # all be tried before the first failure counts
+        self.login_lock = threading.Lock()
+
+        # Where a user has logged in from. Failures from elsewhere do not
+        # lock them out there
+        self.known = set()
+
+    @property
+    def scheme(self):
+        """Return http or https."""
+        return "https" if self.tls else "http"
+
+    @property
+    def cookie(self):
+        """Return the name of the cookie."""
+        return SAFE_COOKIE if self.tls else COOKIE
+
+    def set_cookie(self, value, more=""):
+        """Return the header that sets the cookie."""
+        return "Set-Cookie", f"{self.cookie}={value}; Path=/; {more}HttpOnly; SameSite=Strict" + ("; Secure" if self.tls else "")
+
+    def serves(self, host):
+        """Tell whether the Host of a request is a name of this page."""
+        match = HOST_RE.fullmatch(host)
+
+        if not match:
+            return False
+
+        name = (match["name"] or "").lower().rstrip(".")
+
+        if match["six"]:
+            try:
+                name = str(ipaddress.IPv6Address(match["six"]))
+            except ValueError:
+                return False
+
+        return name in tls.LOCAL or bool(self.tls and self.tls.serves(name))
 
     def audit(self, user, address, what):
         """Write down who did what."""
@@ -133,6 +188,26 @@ class App:
         while True:
             time.sleep(20)
             self.sessions.sweep()
+            self.limiter.sweep()
+
+            if self.tls:
+                self.tend_certificate()
+
+    def tend_certificate(self):
+        """Take a new certificate, or say that one is needed."""
+        try:
+            if self.tls.refresh():
+                print("netconfig-web: has a new certificate now", flush=True)
+
+            text = self.tls.warning()
+        except Exception as error:
+            # The one it has goes on, whatever is wrong with the new one
+            text = f"the new certificate is not used: {error}"
+
+        if text and text != self.said:
+            print(f"netconfig-web: {text}", file=sys.stderr, flush=True)
+
+        self.said = text or self.said
 
     def finish(self, seconds):
         """Let what runs at the switches come to its end."""
@@ -199,7 +274,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except http.cookies.CookieError:
             jar = {}
 
-        session = self.app.sessions.get(jar[COOKIE].value if COOKIE in jar else "", use)
+        session = self.app.sessions.get(jar[self.app.cookie].value if self.app.cookie in jar else "", use)
 
         if not session:
             raise Refused(401, "log in first")
@@ -208,13 +283,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def check_host(self):
         """Refuse another name that leads to this computer."""
-        if self.headers.get("Host", "") not in self.app.hosts:
+        if not self.app.serves(self.headers.get("Host", "")):
             self.close_connection = True
-            raise Refused(421, "this name is not served here, use http://localhost and the port that netconfig-web says")
+            raise Refused(421, "this name is not served here: use one of the certificate" if self.app.tls else "this name is not served here, use http://localhost and the port that netconfig-web says")
 
     def check_page(self):
         """Refuse a change that does not come from the page itself."""
-        if self.headers.get("Origin") not in self.app.origins or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+        # The host was checked before, so this is the page with its port
+        origin = f"{self.app.scheme}://{self.headers.get('Host', '')}".lower()
+
+        if self.headers.get("Origin", "").lower() != origin or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
             self.close_connection = True
             raise Refused(403, "not from this page")
 
@@ -247,18 +325,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         password = body.get("password")
-        key = "user:" + session.user
+        key = "confirm:" + session.user
 
         if not isinstance(password, str) or not password:
             raise Refused(403, "your password again, to confirm", password=True)
 
-        if len(password) > 1024 or self.app.limiter.blocked(key) or not self.app.users.verify(session.user, password):
-            self.app.limiter.fail(key)
+        with self.app.login_lock:
+            wait = self.app.limiter.blocked(key)
+            good = not wait and len(password) <= 1024 and self.app.users.verify(session.user, password)
+
+            if good:
+                self.app.limiter.good(key)
+            elif not wait:
+                self.app.limiter.fail(key)
+
+        if wait:
+            raise Refused(403, f"too many wrong passwords: try again in {wait // 60 + 1} minutes", password=True)
+
+        if not good:
             self.audit(session, f"{what} refused, wrong password")
             time.sleep(0.5)
             raise Refused(403, "wrong password", password=True)
 
-        self.app.limiter.good(key)
         session.password_until = time.time() + STEP_UP_S
 
     def audit(self, session, what):
@@ -281,6 +369,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if path in FILES:
             self.page(*FILES[path])
+            return None
+
+        if path == "/ca.crt" and self.app.tls and self.app.tls.ca:
+            # For a phone: it has no secret in it, and comes before any login
+            self.reply(200, self.app.tls.ca, "application/x-x509-ca-cert", [("Content-Disposition", 'attachment; filename="netconfig-ca.crt"')])
             return None
 
         if path == "/api/events":
@@ -494,7 +587,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/logout":
             self.app.sessions.drop(session)
             self.audit(session, "logout")
-            self.say({}, more=[("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+            self.say({}, more=[self.app.set_cookie("", "Max-Age=0; ")])
             return None
 
         change = getattr(self, "post_" + path[len("/api/"):], None) if re.fullmatch(r"/api/[a-z_]+", path) else None
@@ -522,28 +615,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(400, "a user and a password")
 
         shown = user if USER_RE.match(user) else "?"
-        keys = ("user:" + shown, "from:" + address)
-        wait = max(self.app.limiter.blocked(key) for key in keys)
+        net = net_of(address)
+        keys = ["from:" + net]
+
+        # Others who try a name must not lock out its owner
+        if (shown, net) not in self.app.known:
+            keys.append("user:" + shown)
+
+        with self.app.login_lock:
+            wait = max(self.app.limiter.blocked(key) for key in keys)
+            good = not wait and shown != "?" and self.app.users.verify(user, password)
+
+            for key in keys if not wait else ():
+                (self.app.limiter.good if good else self.app.limiter.fail)(key)
+
+            if good:
+                self.app.known.add((user, net))
 
         if wait:
-            self.app.audit(shown, address, "login refused, too many failed")
+            # Once in each pause, or the log could be filled from outside
+            if any([self.app.limiter.first(key) for key in keys if self.app.limiter.blocked(key)]):
+                self.app.audit(shown, address, "login refused, too many failed")
+
             raise Refused(429, f"too many failed logins: try again in {wait // 60 + 1} minutes")
 
-        if shown == "?" or not self.app.users.verify(user, password):
-            for key in keys:
-                self.app.limiter.fail(key)
-
+        if not good:
             self.app.audit(shown, address, "login failed")
             time.sleep(0.5)
             raise Refused(401, "wrong user or password")
 
-        for key in keys:
-            self.app.limiter.good(key)
-
         session = Session(user, Desk(lambda what: self.app.audit(user, address, what)))
         self.app.sessions.add(session)
         self.app.audit(user, address, "login")
-        self.say({"user": user, "token": session.page_token}, more=[("Set-Cookie", f"{COOKIE}={session.token}; Path=/; HttpOnly; SameSite=Strict")])
+        self.say({"user": user, "token": session.page_token}, more=[self.app.set_cookie(session.token)])
         return None
 
     def names(self, session, body):
@@ -991,10 +1095,114 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.audit(session, f"wrote {name}")
 
 
+class Redirect(http.server.BaseHTTPRequestHandler):
+    """Sends a browser that came with http:// to https://."""
+
+    timeout = HELLO_S
+    app = None
+
+    version_string = Handler.version_string
+    log_message = Handler.log_message
+
+    def do_GET(self):
+        """Name the right address."""
+        host = self.headers.get("Host", "")
+        good = self.app.serves(host)
+        self.send_response(307 if good else 421)
+
+        if good:
+            self.send_header("Location", f"https://{host}/")
+
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_HEAD = do_GET
+
+
 class Server(http.server.ThreadingHTTPServer):
     """A thread for each request. None of them keeps the program going."""
 
     daemon_threads = True
+
+    def __init__(self, address, handler, app=None):
+        self.app = app
+        self.counts = Counter()
+        self.counts_lock = threading.Lock()
+
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        """Take a connection, unless there are too many."""
+        net = net_of(client_address[0])
+
+        with self.counts_lock:
+            full = self.counts[net] >= FROM_ONE or self.counts.total() >= FROM_ALL
+
+            if not full:
+                self.counts[net] += 1
+
+        if full:
+            self.shutdown_request(request)
+            return
+
+        try:
+            super().process_request(request, client_address)
+        except RuntimeError:
+            # No thread could be started
+            self.gone(net)
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        """Count a connection until it ends."""
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.gone(net_of(client_address[0]))
+
+    def gone(self, net):
+        """Count one connection less."""
+        with self.counts_lock:
+            self.counts[net] -= 1
+
+            if not self.counts[net]:
+                del self.counts[net]
+
+    def finish_request(self, request, client_address):
+        """Answer a connection. Here is its own thread, so TLS starts here."""
+        if not self.app or not self.app.tls:
+            super().finish_request(request, client_address)
+            return
+
+        request.settimeout(HELLO_S)
+
+        # The first byte of TLS is always this one
+        if request.recv(1, socket.MSG_PEEK) != b"\x16":
+            type("Bound", (Redirect,), {"app": self.app})(request, client_address, self)
+            return
+
+        with self.app.tls.context.wrap_socket(request, server_side=True, do_handshake_on_connect=False) as secure:
+            secure.do_handshake()
+            super().finish_request(secure, client_address)
+
+            try:
+                # Say that this was all, or a browser may think it was cut
+                secure.settimeout(1)
+                secure.unwrap()
+            except (OSError, ValueError):
+                pass
+
+    def handle_error(self, request, client_address):
+        """A browser that went away, or TLS that failed, is no error of ours."""
+        error = sys.exc_info()[1]
+
+        if not isinstance(error, OSError):
+            super().handle_error(request, client_address)
+        elif self.app and self.app.verbose:
+            print(f"{client_address[0]} {error}", file=sys.stderr)
 
 
 def users_file():
@@ -1017,11 +1225,16 @@ def ask_password(name):
 
 def command_line():
     """Read the options."""
-    parser = argparse.ArgumentParser(prog="netconfig-web", description="netconfig as a web page, on this computer only.")
+    parser = argparse.ArgumentParser(prog="netconfig-web", description="netconfig as a web page: on this computer only, or with a certificate on the network too.")
     parser.add_argument("--add-user", metavar="NAME", help="an account for the page, or a new password for one")
     parser.add_argument("--remove-user", metavar="NAME", help="remove an account")
     parser.add_argument("--users", action="store_true", help="the accounts there are")
-    parser.add_argument("--listen", default="127.0.0.1", choices=("127.0.0.1", "::1"), help="the address, of this computer only")
+    parser.add_argument("--make-cert", metavar="NAME", nargs="+", help="make a certificate for the names and addresses this computer is reached by")
+    parser.add_argument("--install-cert", metavar="FILE", nargs="+", help="use this certificate: the files with its chain and its key, - reads them from standard input")
+    parser.add_argument("--cert", action="store_true", help="the certificate there is, and until when it is good")
+    parser.add_argument("--ca", action="store_true", help="print the CA of a certificate made here, for the devices that shall trust it")
+    parser.add_argument("--remove-cert", action="store_true", help="remove the certificate: http and this computer only again")
+    parser.add_argument("--listen", metavar="ADDRESS", default="127.0.0.1", help="the address to listen on (127.0.0.1); 0.0.0.0 or :: is the network, and needs a certificate")
     parser.add_argument("--port", type=int, default=PORT, help=f"the port ({PORT})")
     parser.add_argument("--verbose", action="store_true", help="a line for each request")
     return parser.parse_args()
@@ -1029,20 +1242,27 @@ def command_line():
 
 def serve(options, users):
     """Serve the page until the program is ended."""
-    app = App(users, options.port, options.verbose)
+    ip = tls.address(options.listen)
+
+    if not ip:
+        raise ConfigError("--listen takes an IP address: 0.0.0.0 is all of this computer")
+
+    certificate = tls.Tls() if tls.Tls.there() else None
+
+    if not ip.is_loopback and not certificate:
+        raise ConfigError("the network needs a certificate, or passwords could be read there: netconfig-web --make-cert NAME, or --install-cert FILE")
+
+    app = App(users, certificate, options.verbose)
     handler = type("Bound", (Handler,), {"app": app})
 
-    if ":" in options.listen:
-        Server.address_family = socket.AF_INET6
-
     try:
-        server = Server((options.listen, options.port), handler)
+        server = Server((options.listen, options.port), handler, app)
     except OSError as error:
-        raise ConfigError(f"port {options.port} cannot be used: {error.strerror}") from error
+        raise ConfigError(f"{options.listen} port {options.port} cannot be used: {error.strerror}") from error
 
     threading.Thread(target=app.tend, daemon=True).start()
-    shown = f"[{options.listen}]" if ":" in options.listen else options.listen
-    print(f"netconfig-web: http://{shown}:{options.port}/ (Ctrl-C ends it)", flush=True)
+    shown = certificate.names[0] if certificate else options.listen
+    print(f"netconfig-web: {app.scheme}://{f'[{shown}]' if ':' in shown else shown}:{options.port}/ (Ctrl-C ends it)", flush=True)
 
     def ended(*_):
         """End like with Ctrl-C."""
@@ -1059,6 +1279,81 @@ def serve(options, users):
         app.finish(60)
 
 
+def read_pem(paths):
+    """Return what is in files, - for the standard input."""
+    found = []
+
+    for path in paths:
+        try:
+            if path == "-":
+                found.append(sys.stdin.buffer.read(BODY_MAX))
+            else:
+                with open(path, "rb") as handle:
+                    found.append(handle.read(BODY_MAX))
+        except OSError as error:
+            raise ConfigError(f"{path}: {error.strerror}") from error
+
+    return b"\n".join(found)
+
+
+def tell_certificate(cert):
+    """Print what a certificate is."""
+    print(f"names:  {' '.join(tls.names_of(cert))}")
+    print(f"issuer: {cert.issuer.rfc4514_string()}")
+    print(f"until:  {cert.not_valid_after_utc:%Y-%m-%d}, {max(0, int(tls.days_left(cert)))} days left")
+    print(f"file:   {tls.cert_file()}")
+
+
+def certificates(options):
+    """Do what the options say about the certificate; tell whether they do."""
+    # What runs with HTTPS sees a new file by itself
+    taken = "netconfig-web takes it within half a minute when it runs with HTTPS already, else start it again"
+
+    if options.make_cert:
+        cert, ca, new = tls.make(options.make_cert)
+        tell_certificate(cert)
+        print("it is made anew by itself before it ends")
+
+        if new:
+            print(f"\nIts CA is new. Each phone and computer has to trust it once: open /ca.crt of the page there,\nor take it from netconfig-web --ca. SHA-256 of it, to compare:\n{tls.fingerprint(ca)}\n")
+
+        print(taken)
+    elif options.install_cert:
+        cert, chain = tls.install(read_pem(options.install_cert))
+        tell_certificate(cert)
+
+        if not chain and cert.issuer != cert.subject:
+            print("[warn] only the certificate itself was given: with Let's Encrypt take fullchain.pem, or phones refuse it")
+
+        print(taken)
+    elif options.remove_cert:
+        if not tls.remove():
+            raise ConfigError("there is no certificate")
+
+        print("the certificate is removed, start netconfig-web again")
+    elif options.cert or options.ca:
+        found = tls.read(tls.cert_file())
+
+        if not found:
+            raise ConfigError("there is no certificate: --make-cert NAME makes one, --install-cert FILE takes one")
+
+        ca = tls.own_ca(found[0])
+
+        if options.cert:
+            tell_certificate(found[0])
+
+            if ca:
+                print(f"SHA-256 of its CA: {tls.fingerprint(ca)}")
+        elif ca:
+            print(tls.as_pem(ca).decode("ascii"), end="")
+        else:
+            raise ConfigError("the certificate was not made here, so there is no CA to give")
+    else:
+        return False
+
+    return True
+
+
 def main():
     """Do what the options say."""
     options = command_line()
@@ -1071,6 +1366,9 @@ def main():
         for name in (options.add_user, options.remove_user):
             if name is not None and not USER_RE.match(name):
                 raise ConfigError("a name has lower case letters, digits and . _ - and starts with a letter")
+
+        if certificates(options):
+            return 0
 
         if options.users:
             print("\n".join(sorted(users.load())) or "no accounts yet: netconfig-web --add-user NAME")
