@@ -26,7 +26,19 @@ OPTION_RE = re.compile(r'\s*([a-z0-9]+)=("(?:[^"\\]|\\.)*"|[^\s"]*)(?=\s|$)')
 SECURITY = ("wpa2", "wpa2+wpa3", "wpa3", "owe", "open")
 BANDS = ("2g", "5g", "6g")
 POLICIES = ("accept", "reject", "drop")
+NATS = ("masquerade", "snat", "keep")
 YES = ("yes",)
+
+# The kinds of devices that the lines are for
+ROUTERS = ("openwrt", "linux")
+
+# The kinds of lines that make a firewall, and those that have an order
+FIREWALL = ("zone", "forward", "rule", "redirect", "nat", "mark")
+ORDERED = ("rule", "nat", "mark")
+
+# What a device does with a rule that is for all of its zones, or for itself
+ANY = "any"
+ROUTER = "router"
 
 
 def split_list(text):
@@ -80,6 +92,64 @@ def is_nets(text):
         return "networks like 10.0.30.0/24, with commas between them"
 
     return ""
+
+
+def is_places(text):
+    """The same for networks, or names of addresses.conf and devices."""
+    parts = split_list(text)
+    named = [part for part in parts if part.removeprefix("!").startswith("@")]
+
+    if any(not WORD_RE.match(part.removeprefix("!")[1:]) for part in named) or (len(named) < len(parts) or not parts) and is_nets(",".join(part for part in parts if part not in named)):
+        return "networks like 10.0.30.0/24, or names like @admins, with commas between them"
+
+    return ""
+
+
+def is_place(text):
+    """The same for one host."""
+    good = "," not in text and "!" not in text and not (is_places(text) if text.startswith("@") else is_ip(text))
+    return "" if good else "an address like 10.0.30.5, or a name like @web1"
+
+
+def is_interfaces(text):
+    """The same for network interfaces of Linux."""
+    good = split_list(text) and all(re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}|[A-Za-z0-9_.@-]{0,14}\*", part) for part in split_list(text))
+    return "" if good else "interfaces like eth0,wg*, a * is at the end only"
+
+
+def is_mark(text):
+    """The same for a mark of packets, with a mask or without."""
+    try:
+        mark, mask = mark_of(text)
+    except ValueError:
+        return "a number like 11 or 0x10, or with the bits that count: 0x10/0xff"
+
+    return "" if 0 <= mark <= 0xFFFFFFFF and 0 < mask <= 0xFFFFFFFF else "a number of 32 bits"
+
+
+def mark_of(text):
+    """Return a mark and its mask as numbers."""
+    mark, slash, mask = text.removeprefix("!").strip().partition("/")
+
+    if not all(re.fullmatch(r"0x[0-9a-fA-F]{1,8}|[0-9]{1,10}", part) for part in [mark] + ([mask] if slash else [])):
+        raise ValueError(text)
+
+    return int(mark, 0) if mark.startswith("0x") else int(mark), (int(mask, 0) if mask.startswith("0x") else int(mask)) if slash else 0xFFFFFFFF
+
+
+def is_mark_match(text):
+    """The same for a mark that packets have, or do not have."""
+    return is_mark(text.removeprefix("!"))
+
+
+def is_user(text):
+    """The same for a user of a Linux host."""
+    return "" if re.fullmatch(r"[a-z_][a-z0-9_-]*|[0-9]+", text) else "the name of a user, or its number"
+
+
+def is_cgroup(text):
+    """The same for a cgroup."""
+    return "" if re.fullmatch(r"[0-9]+|/?[A-Za-z0-9_.@:-]+(/[A-Za-z0-9_.@:-]+)*", text) else "its path under /sys/fs/cgroup, or the number of a net_cls cgroup"
 
 
 def is_cidrs(text):
@@ -263,7 +333,8 @@ KINDS = {
         Field("noroute", "No routes", "no routes are made to it", choices=YES),
     ]),
     "zone": Kind("Zones", "zone", "firewall.conf", "DEVICE/zone/NAME", [
-        Field("networks", "Networks", "that are in it, with commas", is_words),
+        Field("networks", "Networks", "of OpenWrt that are in it, with commas", is_words),
+        Field("interfaces", "Interfaces", "that are in it, like eth0 or wg*; on a Linux host * is all that are in no other zone", is_interfaces),
         Field("input", "To the router", "what is not in a rule", choices=POLICIES, needed=True),
         Field("output", "From the router", "what is not in a rule", choices=POLICIES, needed=True),
         Field("forward", "Between its networks", "what is not in a rule", choices=POLICIES, needed=True),
@@ -276,30 +347,66 @@ KINDS = {
     ]),
     "rule": Kind("Rules", "rule", "firewall.conf", "DEVICE/rule/NAME", [
         Field("do", "Do", "", choices=POLICIES, needed=True),
-        Field("from", "From zone", "any for every zone, router for the router itself", is_word, needed=True),
-        Field("to", "To zone", "router for the router itself, any for every zone", is_word, needed=True),
+        Field("from", "From zone", "any for every zone, router for the device itself", is_words, needed=True),
+        Field("to", "To zone", "router for the device itself, any for every zone", is_words, needed=True),
         Field("proto", "Protocol", "empty for tcp,udp; any for all of them", is_protocols),
         Field("port", "Port", "like 443 or 80,443,8000-8010", is_ports),
-        Field("src", "From address", "a host or a network; ! before it for all others", is_nets),
-        Field("dst", "To address", "a host or a network; ! before it for all others", is_nets),
+        Field("src", "From address", "a host, a network or a @name; ! before it for all others", is_places),
+        Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
         Field("sport", "From port", "mostly empty", is_ports),
         Field("icmp", "ICMP types", "like echo-request", is_icmp),
+        Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff; ! before it for all others", is_mark_match),
         Field("family", "IP version", "empty for both", choices=("ipv4", "ipv6")),
         Field("limit", "Limit", "like 1000/sec", is_limit),
+        Field("log", "Write to the log", "yes, or the words that stand before each packet there", is_label),
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
     "redirect": Kind("Port forwards", "port forward", "firewall.conf", "DEVICE/redirect/NAME", [
-        Field("from", "From zone", "mostly wan", is_word, needed=True),
+        Field("from", "From zone", "mostly wan; on a Linux host router is for what it asks itself", is_word, needed=True),
         Field("proto", "Protocol", "empty for tcp,udp", is_protocols),
         Field("port", "Port", "outside, like 443 or 8000-8010", is_ports),
         Field("to", "To zone", "where the host is", is_word),
-        Field("host", "Host", "its address inside", is_ip, needed=True),
+        Field("host", "Host", "its address inside, or its @name", is_place, needed=True),
         Field("toport", "Port there", "empty for the same", is_ports),
-        Field("src", "From address", "only this host or network outside", is_nets),
-        Field("dst", "To address", "only for this address of the router", is_nets),
+        Field("src", "From address", "only this host or network outside, or a @name", is_places),
+        Field("dst", "To address", "only for this address of the router", is_places),
+        Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff", is_mark_match),
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
+    ]),
+    "nat": Kind("NAT rules", "NAT rule", "firewall.conf", "DEVICE/nat/NAME", [
+        Field("do", "Do", "masquerade: the address of the interface it leaves by; snat: that of address=; keep: no NAT", choices=NATS, needed=True),
+        Field("to", "To zone", "that the packets leave to", is_word, needed=True),
+        Field("address", "New address", "for snat: what the others see it come from", is_ip),
+        Field("src", "From address", "a host, a network or a @name; ! before it for all others", is_places),
+        Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
+        Field("proto", "Protocol", "empty for all of them", is_protocols),
+        Field("port", "Port", "that they go to", is_ports),
+        Field("toport", "New port", "for snat: the port they come from then, mostly empty", is_ports),
+        Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff", is_mark_match),
+        Field("family", "IP version", "empty for IPv4, or that of the addresses", choices=("ipv4", "ipv6")),
+        Field("name", "Name there", "when it is not NAME", is_label),
+        Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
+    ]),
+    "mark": Kind("Marks", "mark", "firewall.conf", "DEVICE/mark/NAME", [
+        Field("set", "Set the mark", "a number like 11 or 0x10; 0x10/0xff changes only the bits of 0xff", is_mark, needed=True),
+        Field("from", "From zone", "any for every zone, router for what the device sends itself", is_words, needed=True),
+        Field("to", "To zone", "empty: before the way is chosen, so that a route can depend on it. With a zone it is after that", is_words),
+        Field("proto", "Protocol", "empty for all of them", is_protocols),
+        Field("port", "Port", "like 443 or 80,443,8000-8010", is_ports),
+        Field("src", "From address", "a host, a network or a @name; ! before it for all others", is_places),
+        Field("dst", "To address", "a host, a network or a @name; ! before it for all others", is_places),
+        Field("sport", "From port", "mostly empty", is_ports),
+        Field("mark", "With the mark", "only packets that have this one already", is_mark_match),
+        Field("user", "Of the user", "only on a Linux host, from router: what programs of this user send", is_user),
+        Field("cgroup", "Of the cgroup", "only on a Linux host, from router: what programs in this cgroup send", is_cgroup),
+        Field("family", "IP version", "empty for both", choices=("ipv4", "ipv6")),
+        Field("name", "Name there", "when it is not NAME", is_label),
+        Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
+    ]),
+    "address": Kind("Addresses", "name for addresses", "addresses.conf", "NAME", [
+        Field("is", "Addresses", "hosts and networks, with commas", is_nets, needed=True),
     ]),
 }
 
@@ -307,13 +414,14 @@ INTRO = {
     "networks.conf": "The networks of routers: the address in a VLAN, and what DHCP gives there.",
     "wifi.conf": "The WiFi networks, and the radios of the access points. Passwords are not here,\n# they are kept encrypted.",
     "wireguard.conf": "The members of WireGuard tunnels: devices of switches.conf, and others by their\n# public key. The devices of a tunnel are peers of each other.",
-    "firewall.conf": "The firewalls. Rules hold from the top to the bottom.",
+    "addresses.conf": "Names for hosts and networks: @NAME in src=, dst= and host= of firewall.conf.\n# The name of a device of switches.conf is one too.",
+    "firewall.conf": "The firewalls. The first rule that fits decides, from the top to the bottom.\n# Of the marks all that fit are set, the last one stays.\n#\n# Lines under a heading [GROUP] have no DEVICE/ in front, like rule/ssh. Every\n# device with fw=GROUP in switches.conf gets them, after its own lines. Its own\n# line with the same name takes the place of that of the group.",
 }
 
 
 def head_of(file):
     """Return the comment that a new file starts with."""
-    text = f"# {INTRO[file]}\n# What is on a device and not here is left alone.\n#\n"
+    text = f"# {INTRO[file]}\n" + ("" if file == "addresses.conf" else "# What is on a device and not here is left alone.\n") + "#\n"
 
     for kind in KINDS.values():
         if kind.file == file:
@@ -323,7 +431,7 @@ def head_of(file):
                 values = " (" + ", ".join(field.choices) + ")" if field.choices else ""
                 text += f"#     {field.key + '=':<11} {field.label}{': ' if field.help else ''}{field.help}{values}\n"
 
-            text += "#     remove=yes  it goes from the device, also when netconfig did not make it\n#\n"
+            text += "#\n" if kind.name == "NAME" and file == "addresses.conf" else "#     remove=yes  it goes from the device, also when netconfig did not make it\n#\n"
 
     return text
 
@@ -354,8 +462,18 @@ class Line:
 
     @property
     def device(self):
-        """The device it is for, empty for a WiFi network."""
-        return {"ssid": "", "tunnel": self.parts[-1]}.get(self.kind, self.parts[0])
+        """The device it is for, empty for a WiFi network or a group."""
+        return {"ssid": "", "address": "", "tunnel": self.parts[-1]}.get(self.kind, "" if self.group else self.parts[0])
+
+    @property
+    def group(self):
+        """The group of rules that it is in, mostly none."""
+        return self.parts[0][1:-1] if self.parts[0].startswith("[") else ""
+
+    @property
+    def front(self):
+        """What its name starts with, the same for lines that can be sorted."""
+        return self.key[:len(self.key) - len(self.name)]
 
     @property
     def name(self):
@@ -374,7 +492,7 @@ class Line:
 
     def write(self):
         """Return the line as it is written."""
-        words = [f"{self.key:<20}"]
+        words = [f"{self.key.removeprefix(f'[{self.group}]/'):<20}"]
 
         for name, value in self.options.items():
             if value:
@@ -394,9 +512,17 @@ def quote(value):
 def kind_of(file, key):
     """Return the kind of a line by its name, None when it fits none."""
     parts = key.split("/")
+    first = parts[0]
 
-    if not all(WORD_RE.match(part) for part in parts):
+    # Only the firewall has groups
+    if file == "firewall.conf" and first.startswith("[") and first.endswith("]"):
+        first = first[1:-1]
+
+    if not all(WORD_RE.match(part) for part in [first] + parts[1:]):
         return None
+
+    if file == "addresses.conf" and len(parts) == 1:
+        return "address"
 
     if file == "networks.conf" and len(parts) == 2:
         return "network"
@@ -407,15 +533,28 @@ def kind_of(file, key):
     if file == "wireguard.conf" and len(parts) == 2:
         return "tunnel"
 
-    if file == "firewall.conf" and len(parts) == 3 and parts[1] in ("zone", "forward", "rule", "redirect"):
+    if file == "firewall.conf" and len(parts) == 3 and parts[1] in FIREWALL:
         return parts[1]
 
     return None
 
 
-def read_line(file, text, where):
-    """Return a line of a file."""
+def key_of(text, group=""):
+    """Return the full name of a line, with the group it stands in."""
+    key = next(iter(text.split()), "")
+    return f"[{group}]/{key}" if group and key else key
+
+
+def heading(text):
+    """Return the group that a line of a file begins, None for another one."""
+    match = re.fullmatch(rf"\[({WORD})\]", text.strip())
+    return match.group(1) if match else None
+
+
+def read_line(file, text, where, group=""):
+    """Return a line of a file; GROUP is the heading it stands under."""
     key, _, rest = text.strip().partition(" ")
+    key = key_of(key, group)
     kind = kind_of(file, key)
 
     if not kind:
@@ -473,6 +612,9 @@ def check_line(line, where):
     if line.kind == "tunnel" and is_section(line["interface"] or line.parts[0]):
         raise ConfigError(f"{where}: the tunnel {line.parts[0]!r}: {is_section(line.parts[0])}, or use interface=")
 
+    if line.kind == "address" and (line.removed or "!" in line["is"]):
+        raise ConfigError(f"{where}: " + ("remove= is for what is on a device" if line.removed else "a ! stands before the @name, where it is used"))
+
     if line.removed:
         return
 
@@ -499,9 +641,42 @@ def check_line(line, where):
     if line.kind == "tunnel" and line["key"] and not line["address"] and not line["routes"]:
         raise ConfigError(f"{where}: address= is missing, or routes=")
 
-    if line.kind == "rule" and line["from"] == line["to"] == "router":
+    if line.kind == "rule" and line["from"] == line["to"] == ROUTER:
         raise ConfigError(f"{where}: from the router to the router needs no rule")
 
-    if line.kind in ("rule", "redirect") and (line["port"] or line["sport"] or line["toport"]):
-        if set(line.list("proto")) - {"tcp", "udp"}:
-            raise ConfigError(f"{where}: only tcp and udp have ports")
+    if line.kind in FIREWALL:
+        check_firewall(line, where)
+
+
+def check_firewall(line, where):
+    """Raise an error for what does not go together in the firewall."""
+    for way in ("from", "to"):
+        if len(line.list(way)) > 1 and {ANY, ROUTER} & set(line.list(way)):
+            raise ConfigError(f"{where}: {way}= has {ANY} or {ROUTER} alone, or names of zones")
+
+    if line.kind == "zone" and (line.name in (ANY, ROUTER) or not re.fullmatch(r"[A-Za-z0-9_-]+", line.name)):
+        raise ConfigError(f"{where}: a zone has letters, digits, _ and - in its name, and is not called {ANY} or {ROUTER}")
+
+    if line.kind == "nat" and line["to"] in (ANY, ROUTER) or line["to"] == ROUTER and line.kind == "redirect":
+        raise ConfigError(f"{where}: to= is a zone")
+
+    if line["port"] or line["sport"] or line["toport"]:
+        # Rules and port forwards without a protocol are for tcp and udp
+        if set(line.list("proto")) - {"tcp", "udp"} or (line.kind in ("nat", "mark") and not line["proto"]):
+            raise ConfigError(f"{where}: only tcp and udp have ports" + ("" if line["proto"] else ", so proto=tcp or proto=tcp,udp is needed"))
+
+    if line.kind == "nat" and (line["do"] == "snat") != bool(line["address"] or line["toport"]):
+        raise ConfigError(f"{where}: do=snat needs address= or toport=, and only do=snat has them")
+
+    if len(line.list("address")) > 1 and line.kind == "nat":
+        raise ConfigError(f"{where}: address= is one address")
+
+    if line["toport"] and ("," in line["toport"] or "!" in line["toport"]):
+        raise ConfigError(f"{where}: toport= is one port, or a range like 8000-8010")
+
+    if line.kind == "mark":
+        if line["to"] in (ANY, ROUTER):
+            raise ConfigError(f"{where}: to= is a zone, or empty")
+
+        if line["from"] != ROUTER and (line["user"] or line["cgroup"]):
+            raise ConfigError(f"{where}: only of what the device sends itself the user and the cgroup are known: from=router")

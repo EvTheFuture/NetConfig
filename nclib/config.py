@@ -7,12 +7,13 @@ the line it is about, so comments and the order of the lines stay.
 import contextlib
 import dataclasses
 import fcntl
+import ipaddress
 import os
 import re
 
-from .lines import FILES, KINDS, check_line, head_of, quote, read_line
+from .lines import FILES, FIREWALL, KINDS, ROUTERS, check_line, head_of, heading, key_of, quote, read_line, split_list
 from .model import ConfigError, port_key
-from .routes import ROUTES, WORDS, read_routes
+from .routes import ROUTES, WORDS, read_routes, split_address
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -22,8 +23,11 @@ SWITCHES_HEAD = """\
 # OPTIONS: groups=A,B    the VLAN groups this switch gets
 #          stack=S/N     member N of the virtual stack S: the members are shown
 #                        as one switch and share their groups
-#          type=TYPE     the kind: omada-es (when there is none), or openwrt
-#          user=NAME     the user to log in as (admin; root on openwrt)
+#          type=TYPE     the kind: omada-es (when there is none), openwrt, or
+#                        linux for the firewall of a host with nftables
+#          user=NAME     the user to log in as (admin; root on openwrt and linux)
+#          fw=A,B        openwrt, linux: the groups of rules of firewall.conf it
+#                        gets, after its own
 #          https=yes     omada-es: use HTTPS; with insecure=yes any
 #                        certificate goes
 #          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
@@ -65,7 +69,7 @@ PORTS_HEAD = """\
 """
 
 # What a line of switches.conf can have
-OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge", "location") + WORDS
+OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location") + WORDS
 
 # The words of a line. A value in quotes may have spaces in it
 WORDS_RE = re.compile(r'[a-z]+="(?:[^"\\]|\\.)*"(?=\s|$)|\S+')
@@ -94,6 +98,11 @@ class Switch:
     def groups(self):
         """The names of the VLAN groups of the switch."""
         return [group for group in self.options.get("groups", "").split(",") if group]
+
+    @property
+    def fw(self):
+        """The names of the groups of firewall rules it gets."""
+        return split_list(self.options.get("fw", ""))
 
     @property
     def stack(self):
@@ -326,6 +335,9 @@ class Config:
         self.groups = {}
         self.ports = {}
         self.lines_of = {}
+
+        # The groups of firewall rules, also those without a rule
+        self.fw_groups = []
         self.stamps = None
 
         # Why the files, as another one wrote them, could not be read
@@ -339,6 +351,7 @@ class Config:
 
             self.switches, self.groups, self.ports = {}, {}, {}
             self.lines_of = {file: {} for file in FILES}
+            self.fw_groups = []
             self.broken = str(error)
 
     def stamps_now(self):
@@ -353,12 +366,12 @@ class Config:
         if self.stamps_now() == self.stamps:
             return False
 
-        old = self.switches, self.groups, self.ports, self.lines_of
+        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups
 
         try:
             self.load()
         except ConfigError as error:
-            self.switches, self.groups, self.ports, self.lines_of = old
+            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups = old
             self.broken = str(error)
 
         return True
@@ -382,14 +395,50 @@ class Config:
         self.switches = {}
         self.groups = {}
         self.ports = {}
+        self.fw_groups = []
         self.load_vlans()
         self.load_switches()
         self.load_ports()
         self.lines_of = {file: self.load_lines(file) for file in FILES}
+        self.check_names()
+
+    def check_names(self):
+        """Look if all groups of rules and names of addresses are there."""
+        for switch in self.switches.values():
+            for group in switch.fw:
+                if switch.kind not in ROUTERS:
+                    raise ConfigError(f"switches.conf: {switch.name} has fw=, only a device with type=openwrt or type=linux has a firewall")
+
+                if group not in self.fw_groups:
+                    raise ConfigError(f"switches.conf: {switch.name} has fw={group}, there is no [{group}] in firewall.conf")
+
+        for line in self.lines_of["firewall.conf"].values():
+            for field in ("src", "dst", "host"):
+                for part in line.list(field):
+                    if part.removeprefix("!").startswith("@"):
+                        self.addresses(part.removeprefix("!")[1:], line.key)
+
+    def addresses(self, name, where):
+        """Return the addresses of a @name, from addresses.conf or a device."""
+        line = self.lines_of["addresses.conf"].get(name)
+
+        if line:
+            return line.list("is")
+
+        if name not in self.switches:
+            raise ConfigError(f"{where}: there is no @{name}, in addresses.conf or as a device")
+
+        address = split_address(self.switches[name].address)[0]
+
+        try:
+            return [str(ipaddress.ip_address(address))]
+        except ValueError as error:
+            raise ConfigError(f"{where}: @{name} is reached by a name, {address}: give it an address in addresses.conf") from error
 
     def load_lines(self, file):
         """Read one of the files about routers and access points."""
         found = {}
+        group = ""
 
         for number, text in enumerate(self.lines(file), 1):
             where = f"{file} line {number}"
@@ -397,7 +446,16 @@ class Config:
             if not text.strip() or text.strip().startswith("#"):
                 continue
 
-            line = read_line(file, text, where)
+            if file == "firewall.conf" and heading(text):
+                group = heading(text)
+
+                if group in self.fw_groups:
+                    raise ConfigError(f"{where}: the group {group} is there twice")
+
+                self.fw_groups.append(group)
+                continue
+
+            line = read_line(file, text, where, group)
 
             if line.key in found:
                 raise ConfigError(f"{where}: {line.key} is there twice")
@@ -406,9 +464,11 @@ class Config:
             devices = [line.device] if line.device and not line["key"] else []
             devices += [name for name in line.list("on") if name != "all"] + line.list("via")
 
+            kinds = ROUTERS if line.kind in FIREWALL else ("openwrt",)
+
             for name in devices:
-                if name not in self.switches or self.switches[name].kind != "openwrt":
-                    raise ConfigError(f"{where}: {name} is no device with type=openwrt in switches.conf")
+                if name not in self.switches or self.switches[name].kind not in kinds:
+                    raise ConfigError(f"{where}: {name} is no device with type={' or type='.join(kinds)} in switches.conf")
 
             found[line.key] = line
 
@@ -428,7 +488,21 @@ class Config:
             mine = {line.parts[0] for line in found if line.device == device and not line["key"]}
             return [line for line in found if line.parts[0] in mine]
 
-        return [line for line in found if line.device == device]
+        if kind == "address":
+            return found
+
+        own = [line for line in found if line.device == device]
+
+        if kind in FIREWALL and device in self.switches:
+            names = {line.name for line in own}
+
+            # What the device has itself comes first, and in place of the same
+            for group in self.switches[device].fw:
+                new = [line for line in found if line.group == group and line.name not in names]
+                names |= {line.name for line in new}
+                own += new
+
+        return own
 
     def load_switches(self):
         """Read switches.conf."""
@@ -614,33 +688,91 @@ class Config:
 
         self.store(name, lines + list(left.values()))
 
+    @staticmethod
+    def keys(file, lines):
+        """Return the full name of every line, empty for one that has none."""
+        found = []
+        group = ""
+
+        for text in lines:
+            if file == "firewall.conf" and heading(text):
+                group = heading(text)
+                found.append("")
+            else:
+                found.append("" if text.strip().startswith("#") else key_of(text, group))
+
+        return found
+
     def put(self, line, old=None):
         """Add a line about a router or change it; OLD is its former name."""
         file = KINDS[line.kind].file
         check_line(line, line.key)
+        lines = self.lines(file) or head_of(file).splitlines()
+        keys = self.keys(file, lines)
 
-        if old and old != line.key:
-            if line.key in self.lines_of[file]:
-                raise ConfigError(f"{line.key} is there already")
+        if old and old != line.key and line.key in self.lines_of[file]:
+            raise ConfigError(f"{line.key} is there already")
 
-            lines = [line.write() if text.split()[:1] == [old] else text for text in self.lines(file)]
-            self.store(file, lines)
-            return
+        if (old or line.key) in keys:
+            lines[keys.index(old or line.key)] = line.write()
+        else:
+            lines.insert(self.end_of(lines, line.group), line.write())
 
-        self.put_line(file, head_of(file), line.key, line.write())
+        self.store(file, lines)
+
+    @staticmethod
+    def end_of(lines, group):
+        """Return where a new line goes: to the end of its group."""
+        places = [index for index, text in enumerate(lines) if heading(text)]
+        start = next((index for index in places if heading(lines[index]) == group), None) if group else -1
+
+        if start is None:
+            lines += ["", f"[{group}]"]
+            return len(lines)
+
+        end = next((index for index in places if index > start), len(lines))
+
+        # Not after the blank lines before the next group, and not after the
+        # comments that belong to it
+        while end < len(lines) and end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].strip().startswith("#")):
+            end -= 1
+
+        return end
 
     def drop(self, line):
         """Remove a line about a router."""
         file = KINDS[line.kind].file
-        self.store(file, [text for text in self.lines(file) if text.split()[:1] != [line.key]])
+        lines = self.lines(file)
+        self.store(file, [text for text, key in zip(lines, self.keys(file, lines)) if key != line.key])
 
     def swap(self, one, other):
         """Let two lines of a file change places."""
+        if one.group != other.group:
+            raise ConfigError("the rules of a device come before those of its groups")
+
         file = KINDS[one.kind].file
         lines = self.lines(file)
-        places = [next(index for index, text in enumerate(lines) if text.split()[:1] == [line.key]) for line in (one, other)]
+        keys = self.keys(file, lines)
+        places = [keys.index(line.key) for line in (one, other)]
         lines[places[0]], lines[places[1]] = lines[places[1]], lines[places[0]]
         self.store(file, lines)
+
+    def put_fw(self, name, groups):
+        """Set the groups of firewall rules of a device; new ones are made."""
+        lines = self.lines("firewall.conf") or head_of("firewall.conf").splitlines()
+        new = [group for group in groups if group not in self.fw_groups]
+
+        for group in new:
+            if not NAME_RE.match(group):
+                raise ConfigError(f"{group!r} is no name for a group")
+
+            lines += ["", f"[{group}]"]
+
+        if new:
+            self.store("firewall.conf", lines)
+
+        switch = self.switches[name]
+        self.put_switch(name, switch.address, dict(switch.options, fw=",".join(groups)))
 
     def put_switch(self, name, address, options):
         """Add a switch, or change its line."""

@@ -2,16 +2,21 @@
 
 import base64
 import ipaddress
+import re
 
 from . import uci
 from .config import split_unique
-from .lines import KINDS, Line, check_line, is_section
+from .firewall import EVERY, nets, ports, protocols
+from .fw_openwrt import base_label, for_every_zone, is_marking
+from .lines import ANY, KINDS, ROUTER, Line, check_line, is_section
 from .model import ConfigError
-from .router import ANY, addresses, nets, ports, protocols, radio_band, security_of, tunnel_interface, vlan_of
+from .router import OWN, addresses, radio_band, security_of, tunnel_interface, vlan_of
 
 # The options of a rule that the files know; a rule with others is left alone
-RULE = {"name", "src", "dest", "family", "proto", "src_ip", "src_port", "dest_ip", "dest_port", "icmp_type", "limit", "target", "enabled"}
-REDIRECT = {"name", "src", "dest", "proto", "src_ip", "src_dip", "src_dport", "dest_ip", "dest_port", "target", "enabled", "family"}
+RULE = {"name", "src", "dest", "family", "proto", "src_ip", "src_port", "dest_ip", "dest_port", "icmp_type", "limit", "target", "enabled", "mark", "log"}
+MARK = RULE - {"limit", "log", "icmp_type"} | {"set_mark"}
+REDIRECT = {"name", "src", "dest", "proto", "src_ip", "src_dip", "src_dport", "dest_ip", "dest_port", "target", "enabled", "family", "mark"}
+NAT = {"name", "src", "proto", "src_ip", "dest_ip", "dest_port", "snat_ip", "snat_port", "target", "enabled", "family", "mark"}
 
 
 def word(text, fallback):
@@ -23,6 +28,11 @@ def word(text, fallback):
 def yes(value):
     """Return a switch as the files have it."""
     return "yes" if value else ""
+
+
+def hosts(values):
+    """Return addresses and networks as the files have them."""
+    return ",".join(re.sub(r"^([^:]*)/32$|/128$", r"\1", value) for value in sorted(nets(values)))
 
 
 class Import:
@@ -294,14 +304,15 @@ class Import:
         """The zones, forwards and rules."""
         device = self.switch.name
         default = next(iter(uci.sections(self.state, "firewall", "defaults")), uci.Section("", ""))
-        there = {(line.kind, line.label) for kind in ("zone", "rule", "redirect") for line in self.config.of_kind(kind, device)}
+        there = {(line.kind, line.label) for kind in ("zone", "rule", "redirect", "nat", "mark") for line in self.config.of_kind(kind, device)}
+        owned = {name for one in uci.sections(self.state, OWN) for name in one.words("section")}
         ways = {(line["from"], line["to"]) for line in self.config.of_kind("forward", device)}
 
         for one in uci.sections(self.state, "firewall", "zone"):
             if ("zone", one.get("name")) in there:
                 continue
 
-            options = {"networks": ",".join(one.words("network"))}
+            options = {"networks": ",".join(one.words("network")), "interfaces": ",".join(re.sub(r"\+$", "*", name) for name in one.words("device"))}
             options.update({way: (one.get(way) or default.get(way) or "DROP").lower() for way in ("input", "output", "forward")})
             options.update({"masq": yes(one.on("masq")), "mss": yes(one.on("mtu_fix"))})
             self.add("zone", f"{device}/zone/{one.get('name')}", options)
@@ -319,36 +330,47 @@ class Import:
             ways.add(way)
             self.add("forward", self.free_key("forward", f"{device}/forward/{way[0]}-{way[1]}"), {"from": way[0], "to": way[1]})
 
-        rules = uci.sections(self.state, "firewall", "rule")
-        redirects = uci.sections(self.state, "firewall", "redirect")
-        labels = [(one.kind, one.get("name")) for one in rules + redirects]
+        found = [(one, "mark" if is_marking(one) else one.kind) for kind in ("rule", "redirect", "nat") for one in uci.sections(self.state, "firewall", kind)]
 
-        for one in rules + redirects:
+        # The rules for all zones first: that is how the device does it
+        found.sort(key=lambda pair: pair[1] == "rule" and not for_every_zone(*self.ways(pair[0])))
+        labels = [(kind, one.get("name")) for one, kind in found]
+
+        for one, kind in found:
             label = one.get("name")
 
-            if (one.kind, label) in there:
+            # One line may have been written as many rules
+            known = {name for its, name in there if its == kind}
+            mine = f"firewall.{one.name}" in owned and base_label(label, known) in known
+
+            if (kind, label) in there or mine:
                 continue
 
             # Without a name of its own it cannot be found again
-            if not label or labels.count((one.kind, label)) > 1:
-                self.odd.append(f"{one.kind} {label or one.name}" + (": more than one has this name" if label else ": it has no name"))
+            if not label or labels.count((kind, label)) > 1:
+                self.odd.append(f"{kind} {label or one.name}" + (": more than one has this name" if label else ": it has no name"))
                 continue
 
-            options = self.rule(one) if one.kind == "rule" else self.redirect(one)
+            options = getattr(self, kind)(one)
 
             if options is None:
-                self.odd.append(f"{one.kind} {label}: it has more to it than the files can say")
+                self.odd.append(f"{kind} {label}: it has more to it than the files can say")
                 continue
 
             name = word(label, one.name)
             options.update({"name": label if name != label else "", "off": yes(one.get("enabled") == "0")})
-            self.add(one.kind, self.free_key(one.kind, f"{device}/{one.kind}/{name}"), options)
+            self.add(kind, self.free_key(kind, f"{device}/{kind}/{name}"), options)
+
+    @staticmethod
+    def ways(one):
+        """Return the zones of a rule as the files name them."""
+        return [{"": ROUTER, "*": ANY}.get(one.get(way), one.get(way)) for way in ("src", "dest")]
 
     @staticmethod
     def shared(one):
         """Return the protocol and the IP version of a rule."""
         proto = protocols(one.words("proto"))
-        words = "any" if proto & ANY else "" if proto == {"tcp", "udp"} else ",".join(sorted(proto))
+        words = "any" if proto & EVERY else "" if proto == {"tcp", "udp"} else ",".join(sorted(proto))
         return {"proto": words, "family": one.get("family").replace("any", "")}
 
     def rule(self, one):
@@ -358,17 +380,62 @@ class Import:
         if set(one.options) - RULE or target not in ("accept", "reject", "drop") or not (one.get("src") or one.get("dest")):
             return None
 
+        source, target_zone = self.ways(one)
         return {
             "do": target,
-            "from": {"": "router", "*": "any"}.get(one.get("src"), one.get("src")),
-            "to": {"": "router", "*": "any"}.get(one.get("dest"), one.get("dest")),
+            "from": source,
+            "to": target_zone,
             **self.shared(one),
+            "mark": one.get("mark").replace(" ", ""),
+            "log": "" if one.get("log") == "0" else "yes" if one.on("log") else one.get("log"),
             "port": ",".join(sorted(ports(one.words("dest_port")))),
-            "src": ",".join(sorted(nets(one.words("src_ip")))),
-            "dst": ",".join(sorted(nets(one.words("dest_ip")))),
+            "src": hosts(one.words("src_ip")),
+            "dst": hosts(one.words("dest_ip")),
             "sport": ",".join(sorted(ports(one.words("src_port")))),
             "icmp": ",".join(split_unique(one.words("icmp_type"))),
             "limit": one.get("limit"),
+        }
+
+    def mark(self, one):
+        """Return a mark, None when it is made at another moment."""
+        source, target = self.ways(one)
+
+        if set(one.options) - MARK or source == ANY or target == ROUTER and source != ROUTER or source == ROUTER and target == ANY:
+            return None
+
+        shared = self.shared(one)
+        return {
+            "set": one.get("set_mark"),
+            "from": source,
+            "to": "" if target in (ANY, ROUTER) else target,
+            "proto": {"": "tcp,udp", "any": ""}.get(shared["proto"], shared["proto"]),
+            "family": shared["family"],
+            "port": ",".join(sorted(ports(one.words("dest_port")))),
+            "src": hosts(one.words("src_ip")),
+            "dst": hosts(one.words("dest_ip")),
+            "sport": ",".join(sorted(ports(one.words("src_port")))),
+            "mark": one.get("mark").replace(" ", ""),
+        }
+
+    def nat(self, one):
+        """Return a NAT rule, None when the files have no word for it."""
+        done = {"": "masquerade", "MASQUERADE": "masquerade", "SNAT": "snat", "ACCEPT": "keep"}.get(one.get("target").upper())
+
+        if set(one.options) - NAT or not done or one.get("src") in ("", "*") or one.get("family") == "any":
+            return None
+
+        proto = protocols(one.words("proto")) if one.words("proto") else EVERY
+        return {
+            "do": done,
+            "to": one.get("src"),
+            "address": one.get("snat_ip"),
+            "toport": one.get("snat_port").replace(":", "-"),
+            "proto": "" if proto & EVERY else ",".join(sorted(proto)),
+            "port": ",".join(sorted(ports(one.words("dest_port")))),
+            "src": hosts(one.words("src_ip")),
+            "dst": hosts(one.words("dest_ip")),
+            "mark": one.get("mark").replace(" ", ""),
+            "family": one.get("family"),
         }
 
     def redirect(self, one):
@@ -385,8 +452,9 @@ class Import:
             "to": one.get("dest"),
             "host": one.get("dest_ip"),
             "toport": ",".join(sorted(ports(one.words("dest_port")))),
-            "src": ",".join(sorted(nets(one.words("src_ip")))),
-            "dst": ",".join(sorted(nets(one.words("src_dip")))),
+            "src": hosts(one.words("src_ip")),
+            "dst": hosts(one.words("src_dip")),
+            "mark": one.get("mark").replace(" ", ""),
         }
 
 

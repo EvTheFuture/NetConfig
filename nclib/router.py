@@ -1,10 +1,11 @@
 """What an OpenWrt device should be set to, from the files, as uci commands."""
 
 import ipaddress
-import re
 
 from . import uci
 from .config import number_list
+from .firewall import nets
+from .fw_openwrt import Firewall
 from .model import TAGGED, UNTAGGED
 from .plan import Plan, Step, check_management, describe, port_error, wanted_mark
 
@@ -18,26 +19,11 @@ SECURITY = {"": "open", "none": "open", "psk2": "wpa2", "sae": "wpa3", "psk3": "
 # netconfig writes down on the device which sections it made
 OWN = "netconfig"
 
-ANY = {"all", "any", "*", "0"}
-
 
 def security_of(section):
     """Return the security of a WiFi network, None for one not known here."""
     kind, _, cipher = section.get("encryption").partition("+")
     return None if "tkip" in cipher else SECURITY.get(kind)
-
-
-def nets(values):
-    """Return addresses and networks in one way of writing, without order."""
-    found = set()
-
-    for value in values:
-        try:
-            found.add(("!" if value.startswith("!") else "") + str(ipaddress.ip_interface(value.lstrip("! ")).network))
-        except ValueError:
-            found.add(value)
-
-    return found
 
 
 def addresses(section):
@@ -52,24 +38,6 @@ def addresses(section):
             found.append(address)
 
     return found
-
-
-def protocols(values):
-    """Return protocols in one way of writing; none are tcp and udp."""
-    found = {value.lower() for value in values}
-
-    if found & ANY:
-        return {"all"}
-
-    if not found or "tcpudp" in found:
-        return found - {"tcpudp"} | {"tcp", "udp"}
-
-    return found
-
-
-def ports(values):
-    """Return ports in one way of writing."""
-    return {value.replace(":", "-") for value in values}
 
 
 def radio_band(radio):
@@ -120,7 +88,7 @@ def vias(line, members):
     return [name for name in line.list("via") if name in managed] or managed
 
 
-class Router:
+class Router(Firewall):
     """The plan of one device."""
 
     def __init__(self, switch, config, state, states, secret):
@@ -140,6 +108,12 @@ class Router:
 
         # The radios that were off, and get WiFi
         self.turned_on = set()
+
+        # The zones of the firewall, those that are there and those to come
+        self.zones = []
+
+        # The rules that are looked at before those of the zones
+        self.wide = set()
 
         # The networks that WiFi uses, by VLAN
         self.used = {}
@@ -740,157 +714,6 @@ class Router:
 
         if self.sections("firewall", "zone") and not done and not there:
             self.plan.warnings.append(f"WireGuard {line.parts[0]}: no rule of the firewall opens UDP port {line['port']} for the others")
-
-    # The firewall
-
-    def firewall(self):
-        """The zones, the ways between them, and the rules."""
-        default = next(iter(self.sections("firewall", "defaults")), uci.Section("", ""))
-        zones = {one.get("name") for one in self.sections("firewall", "zone")} | {line.name for line in self.lines("zone") if not line.removed}
-        networks = {one.name for one in self.sections("network", "interface")} | {name.partition(".")[2] for name in self.kept if name.startswith("network.")}
-
-        for line in self.lines("zone"):
-            section = next((one for one in self.sections("firewall", "zone") if one.get("name") == line.name), None)
-
-            if self.gone_or_wanted(line, section, f"zone {line.name}"):
-                continue
-
-            options = {"name": line.name, "network": line.list("networks") or None}
-            options.update({way: line[way].upper() for way in ("input", "output", "forward")})
-            options.update({"masq": "1" if line["masq"] else None, "mtu_fix": "1" if line["mss"] else None})
-            same = {way: lambda one, way=way: (one.get(way) or default.get(way) or "DROP").upper() == line[way].upper() for way in ("input", "output", "forward")}
-            same.update({"masq": lambda one, line=line: one.on("masq") == bool(line["masq"]), "mtu_fix": lambda one, line=line: one.on("mtu_fix") == bool(line["mss"])})
-            self.want("firewall", "zone", section, f"zone_{line.name}", options, f"zone {line.name}", line.key, same)
-
-            for name in set(line.list("networks")) - networks:
-                self.plan.warnings.append(f"zone {line.name}: there is no network {name}")
-
-        for line in self.lines("forward"):
-            section = next((one for one in self.sections("firewall", "forwarding") if (one.get("src"), one.get("dest")) == (line["from"], line["to"])), None)
-
-            if not self.gone_or_wanted(line, section, f"forward {line['from']} to {line['to']}") and self.zones_there(line, zones):
-                self.want("firewall", "forwarding", section, f"forward_{line.name}", {"src": line["from"], "dest": line["to"]}, f"forward {line['from']} to {line['to']}", line.key)
-
-        order = []
-
-        for line in self.lines("rule"):
-            section = self.labelled("rule", line)
-
-            if not self.gone_or_wanted(line, section, f"rule {line.label}") and self.zones_there(line, zones):
-                order.append(self.rule(line, section))
-
-        for line in self.lines("redirect"):
-            section = self.labelled("redirect", line)
-
-            if not self.gone_or_wanted(line, section, f"port forward {line.label}") and self.zones_there(line, zones):
-                self.redirect(line, section)
-
-        self.order(order)
-
-    def gone_or_wanted(self, line, section, label):
-        """Remove what a line says to remove; tells if that was all."""
-        self.note(line, "firewall", section)
-
-        if line.removed and section:
-            self.drop("firewall", section, label, line.key)
-
-        return line.removed
-
-    def labelled(self, kind, line):
-        """Return the rule with the name of a line."""
-        fits = [one for one in self.sections("firewall", kind) if one.get("name") == line.label]
-
-        if len(fits) > 1:
-            self.plan.warnings.append(f"{len(fits)} of the firewall are called {line.label}: the first one is taken")
-
-        return fits[0] if fits else None
-
-    def zones_there(self, line, zones):
-        """Tell whether the zones of a line are there."""
-        for way in ("from", "to"):
-            if line[way] and line[way] not in zones | {"any", "router"}:
-                self.wrong(line, f"{line.kind} {line.label}: there is no zone {line[way]}")
-                return False
-
-        return True
-
-    @staticmethod
-    def zone_option(name):
-        """Return a zone of the files as the firewall names it."""
-        return {"router": None, "any": "*", "": None}.get(name, name)
-
-    def rule(self, line, section):
-        """One rule."""
-        options = {
-            "name": line.label,
-            "src": self.zone_option(line["from"]),
-            "dest": self.zone_option(line["to"]),
-            "family": line["family"] or None,
-            "proto": ["all"] if line["proto"] == "any" else line.list("proto") or None,
-            "src_ip": line.list("src") or None,
-            "src_port": line.list("sport") or None,
-            "dest_ip": line.list("dst") or None,
-            "dest_port": line.list("port") or None,
-            "icmp_type": line.list("icmp") or None,
-            "limit": line["limit"] or None,
-            "target": line["do"].upper(),
-            "enabled": "0" if line["off"] else None,
-        }
-        same = self.same_rule(line)
-        same["target"] = lambda one: one.get("target").upper() == line["do"].upper()
-        same["src_ip"] = lambda one: nets(one.words("src_ip")) == nets(line.list("src"))
-        same["src_port"] = lambda one: ports(one.words("src_port")) == set(line.list("sport"))
-        same["dest_ip"] = lambda one: nets(one.words("dest_ip")) == nets(line.list("dst"))
-        same["dest_port"] = lambda one: ports(one.words("dest_port")) == set(line.list("port"))
-        return self.want("firewall", "rule", section, f"rule_{line.name}", options, f"rule {line.label}", line.key, same)
-
-    @staticmethod
-    def same_rule(line):
-        """Return how to compare what rules and port forwards both have."""
-        return {
-            "proto": lambda one: protocols(one.words("proto")) == protocols(line.list("proto")),
-            "enabled": lambda one: (one.get("enabled") != "0") == (not line["off"]),
-            "family": lambda one: one.get("family").replace("any", "") == line["family"],
-        }
-
-    def redirect(self, line, section):
-        """One port forward."""
-        options = {
-            "name": line.label,
-            "target": "DNAT",
-            "src": self.zone_option(line["from"]),
-            "dest": self.zone_option(line["to"]),
-            "proto": ["all"] if line["proto"] == "any" else line.list("proto") or None,
-            "src_ip": line["src"] or None,
-            "src_dip": line["dst"] or None,
-            "src_dport": line["port"] or None,
-            "dest_ip": line["host"],
-            "dest_port": line["toport"] or None,
-            "enabled": "0" if line["off"] else None,
-        }
-        same = self.same_rule(line)
-        same["target"] = lambda one: one.get("target").upper() in ("", "DNAT")
-        same["src_ip"] = lambda one: nets(one.words("src_ip")) == nets(line.list("src"))
-        same["src_dip"] = lambda one: nets(one.words("src_dip")) == nets(line.list("dst"))
-        same["dest_ip"] = lambda one: nets(one.words("dest_ip")) == nets(line.list("host"))
-        same["src_dport"] = lambda one: ports(one.words("src_dport")) == set(line.list("port"))
-        same["dest_port"] = lambda one: ports(one.words("dest_port")) == set(line.list("toport"))
-        self.want("firewall", "redirect", section, f"redirect_{line.name}", options, f"port forward {line.label}", line.key, same)
-
-    def order(self, wanted):
-        """Let the rules have the order of the file, the others stay put."""
-        # New sections come at the end, in the order they are made
-        made = [match.group(1) for step in self.plan.steps for command in step.commands for match in [re.match(r"u set firewall\.([^.=]+)=", command)] if match]
-        every = [one.name for one in self.sections("firewall")] + made
-        places = [index for index, name in enumerate(every) if name in wanted]
-
-        if [every[index] for index in places] == wanted:
-            return
-
-        for index, name in zip(places, wanted):
-            every[index] = name
-
-        self.step("the order of the rules of the firewall", [f"u reorder firewall.{name}={index}" for index, name in enumerate(every)])
 
     # The end
 
