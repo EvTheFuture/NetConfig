@@ -97,6 +97,13 @@ def command(work, options):
         show_overview(work)
         return 0
 
+    if options.info:
+        for name in names:
+            for text, colour in view.info_lines(work, name):
+                print(paint(text, colour))
+
+        return 0
+
     if options.save and not options.apply:
         for name in names:
             work.save(name)
@@ -154,6 +161,7 @@ def main():
     parser.add_argument("name", nargs="*", metavar="NAME", help="a switch or a stack")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--status", action="store_true", help="the overview as last known, asks no switch")
+    what.add_argument("--info", action="store_true", help="where the switches are, their model, addresses and more as last known, asks no switch")
     what.add_argument("--refresh", action="store_true", help="ask the switches, then the overview")
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
@@ -174,7 +182,7 @@ def main():
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, lambda what, _: sys.exit(128 + what))
 
-    if options.save and (options.status or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master):
+    if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master):
         parser.error("--save goes alone or with --apply")
 
     try:
@@ -209,7 +217,7 @@ def main():
             print("The master password and all saved logins are removed.")
             return 0
 
-        if options.status or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
+        if options.status or options.info or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
             if not work.config.switches:
                 raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 

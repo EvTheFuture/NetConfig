@@ -10,10 +10,11 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 # The path has to be set before these can be found
+from nclib import view  # noqa: E402
 from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.known import closed, suggest, takes_many, value_of  # noqa: E402
 from nclib.lines import KINDS, Line, read_line  # noqa: E402
-from nclib.model import State, Vlan  # noqa: E402
+from nclib.model import ConfigError, State, Vlan  # noqa: E402
 from nclib.ui import Overview  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -112,6 +113,44 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["down", "enter"]), "st1/2")
         self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["end", "enter", "st2"]), "st2/1")
         self.assertIsNone(self.run_keys(self.screen.ask_stack, "sw2", keys=["esc"]))
+
+    def test_location(self):
+        about = self.screen.about
+
+        # The first place has to be typed, then it is in the list
+        self.run_keys(about, ["ap1"], keys=["l", 'Attic,  "rack" \\2', "esc"])
+        self.assertEqual(self.config.switches["ap1"].location, 'Attic, "rack" \\2')
+        self.run_keys(about, ["ap2", "sw1"], keys=["l", "enter", "esc"])
+        self.assertEqual(self.config.switches["sw1"].location, 'Attic, "rack" \\2')
+        self.assertEqual(self.config.switches["sw1"].options["stack"], "st1/1")
+
+        # Esc changes nothing, the last row removes it
+        self.run_keys(about, ["ap1"], keys=["l", "esc", "l", "end", "enter", "esc"])
+        self.assertEqual(self.config.switches["ap1"].location, "")
+        self.assertNotEqual(self.config.switches["ap2"].location, "")
+
+        # Another change of the line keeps it
+        self.config.put_switch("ap2", "10.0.0.7", self.config.switches["ap2"].options)
+        self.assertEqual(Config().switches["ap2"].location, 'Attic, "rack" \\2')
+
+    def test_location_column(self):
+        self.assertNotIn("LOCATION", view.overview(self.work)[0])
+        self.config.put_location("sw1", "Källare")
+        self.config.put_location("ap1", "ชั้นใต้ดิน")
+        self.config.put_location("ap2", "A place with a name that is long")
+        head, rows = view.overview(self.work)
+        place = head.index("NOTES")
+        texts = {row[1]: row[2] for row in rows if row[0] == "switch"}
+
+        for text in texts.values():
+            self.assertEqual(view.text_width(text[:text.index("never asked")]), place)
+
+    def test_location_without_quotes(self):
+        with open(self.config.path("switches.conf"), "a", encoding="utf-8") as handle:
+            handle.write("ap3 10.0.0.8 location=Attic rack\n")
+
+        with self.assertRaisesRegex(ConfigError, "needs quotes"):
+            Config()
 
     def test_letters(self):
         self.assertEqual(self.run_keys(self.screen.choose, "Edit", ["s  one", "v  two"], 0, "sv", keys=["v"]), 1)

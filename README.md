@@ -25,6 +25,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | add a switch: name, address, its stack and number (`st1/1`), and its login |
+| `i` | [about a switch](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location |
 | `w` | the [way to a switch](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
@@ -43,7 +44,7 @@ marks more than one. Anything else can still be typed, in the last row.
 
 Without the full screen: `netconfig --plan`, `--apply` (with
 `--save` to save it on the switch too), `--save`, `--table`,
-`--refresh`, `--status`, `--import NAME --group GROUP`, each for the switches
+`--refresh`, `--status`, `--info`, `--import NAME --group GROUP`, each for the switches
 or stacks named, or for all.
 
 ## The files
@@ -80,6 +81,20 @@ The members of a stack share their groups.
 In the full screen Enter on a port lets you choose this from a list, for all
 marked ports at once. A port in yellow is not like that on the switch yet: it
 shows what it has now and what it gets, and `u` deploys it.
+
+## About a device
+
+`i` shows what a device told the last time it was asked: model, firmware, MAC
+address, addresses, for an Omada switch the serial number, for OpenWrt how long
+it runs. For a stack or marked switches all of them are shown.
+
+`l` there sets the location, places in use already are in a list. It is kept
+here only, nothing goes to the device, and the overview gets a column for it.
+In `switches.conf`:
+
+```
+sw1          10.0.0.1           stack=st1/1 location="Attic, rack 2"
+```
 
 ## The way to a device
 

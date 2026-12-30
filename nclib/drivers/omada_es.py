@@ -48,6 +48,10 @@ LOGIN_ERRORS = {
 }
 
 
+# What the page of the system shows, by what it is called there
+ABOUT = {"MAC address": "sys_mac_addr", "Serial number": "serial_number", "IP address": "sys_ipv4", "Subnet mask": "subnet", "Gateway": "gateway", "DNS server": "dns_server"}
+
+
 class HttpError(SwitchError):
     """An answer with an HTTP error, and what the switch said in it."""
 
@@ -370,6 +374,7 @@ class OmadaEs:
                 links=links,
                 pvids={int(port["port_id"]): int(port["pvid"]) for port in pvids["port_list"]},
                 vlans=vlans,
+                info={label: str(info[key]) for label, key in ABOUT.items() if info.get(key)},
                 settings={
                     "VLANs": {vid: [vlan.name, vlan.ports, vlan.lags] for vid, vlan in vlans.items()},
                     "PVIDs": pvids["port_list"],

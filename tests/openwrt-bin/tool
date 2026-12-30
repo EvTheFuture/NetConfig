@@ -209,6 +209,8 @@ def main():
     elif name == "ubus":
         with open(os.path.join(ROOT, "board.json"), encoding="utf-8") as handle:
             print(json.dumps(json.load(handle), indent=1))
+    elif name == "ip":
+        print("7: br-lan    inet 10.0.20.1/24 brd 10.0.20.255 scope global br-lan\\       valid_lft forever preferred_lft forever")
     elif name == "wg":
         # Not a real key, but one that is as long and always the same
         source = sys.stdin.read().strip() if words[0] == "pubkey" else ROOT

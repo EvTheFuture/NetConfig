@@ -92,7 +92,7 @@ class FakeSwitch:
         """Return the result of a GET."""
         ports = range(1, PORTS + 1)
         return {
-            "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332"},
+            "/system_summary/system_information_status": {"des": self.hostname, "hw_ver": "ES210X-M2 1.0", "fw_ver": "1.0.1 Build 20251128 Rel.41332", "sys_mac_addr": "02-00-00-00-00-01", "serial_number": "EXAMPLE1", "sys_ipv4": "10.0.0.1", "subnet": "255.255.255.0", "gateway": ""},
             "/switching/port_settings_status": {"lag_list": [], "port_list": [{"port_id": port, "port_speed_actual": self.links.get(port, "Link Down"), "port_state_cfg": "3"} for port in ports]},
             "/qvlan/port_config_status": {"lag_list": [], "port_list": [{"port_id": port, "pvid": str(self.pvids[port]), "ingress_checking": "1"} for port in ports]},
             "/lag/lag_configuration_status": {"lag_list": [{"lag_id": 1, "lag_group": []}]},

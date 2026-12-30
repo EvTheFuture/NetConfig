@@ -103,6 +103,14 @@ class Case(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertEqual(self.texts(), [])
 
+    def test_info(self):
+        info = self.work.refresh("gw").info
+        self.assertEqual(info["Addresses"], "br-lan 10.0.20.1/24")
+        self.assertRegex(info["Running for"], r"^\d+ (d|h) \d+ (h|min)$")
+
+        # What it runs for changes, the plan does not see that
+        self.assertEqual(self.texts(), [])
+
     def test_import_changes_nothing(self):
         odd = self.work.import_switch("gw", "")
         self.assertEqual(odd, [])

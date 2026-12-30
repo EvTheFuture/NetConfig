@@ -4,17 +4,17 @@ import curses
 import os
 import shlex
 import subprocess
-import unicodedata
 
 from . import view
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import user_of
-from .known import ALONE, group_entries, value_of
+from .known import ALONE, group_entries, location_entries, value_of
 from .lines import head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
 from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, split_address, write_routes
+from .view import text_width
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
@@ -34,6 +34,8 @@ n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
 a       add a switch
+i       about the switch: where it is, its model, firmware, addresses and
+        more, as it said the last time. l there sets the location
 w       the way to the switch: through jump hosts, and other addresses that
         are tried when the usual one does not answer
 l       logins: change or clear the password of the switch, and the
@@ -58,11 +60,6 @@ Nothing goes to a switch before you said yes to its list of changes. Each
 one is checked afterwards. Without saving, a restart of the switch can take
 it back to how it was. An OpenWrt device takes a change back by itself when
 netconfig does not reach it any more."""
-
-
-def text_width(text):
-    """Return the columns a text takes: marks over a letter take none."""
-    return sum(0 if unicodedata.category(char) in ("Mn", "Me") else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
 
 
 def edit_line(value, place, key):
@@ -257,13 +254,13 @@ class Screen:
 
         return first, left, width, inner
 
-    def show(self, title, lines, confirm=False, answers=""):
+    def show(self, title, lines, confirm=False, answers="", leave="cancel"):
         """Show lines that can be scrolled; return True for a yes.
 
         ANSWERS is what to say about other keys than y, like "d deploy, s
-        save": then the key is returned.
+        save": then the key is returned. LEAVE is what Esc does then.
         """
-        foot = f"{answers}, Esc cancel" if answers else "y to confirm, n or Esc to cancel" if confirm else "Up Down scroll, Esc back"
+        foot = f"{answers}, Esc {leave}" if answers else "y to confirm, n or Esc to cancel" if confirm else "Up Down scroll, Esc back"
         keys = [answer.split()[0] for answer in answers.split(", ") if answer]
         lines = [(line, view.PLAIN) if isinstance(line, str) else line for line in lines]
         top = 0
@@ -704,6 +701,23 @@ class Overview(RouterPages, Screen):
             self.work.config.put_switch(name, address, {"stack": stack, "via": via})
             self.login(name)
 
+    def about(self, names):
+        """Show what is known of switches, and set where they are."""
+        while True:
+            lines = [line for name in names for line in view.info_lines(self.work, name) + [("", view.PLAIN)]][:-1]
+            what = names[0] if len(names) == 1 else f"{len(names)} switches"
+
+            if not self.show(f"About {what}", lines, answers="l location" + (" of all of them" if len(names) > 1 else ""), leave="back"):
+                return
+
+            config = self.work.config
+            now = {config.switches[name].location for name in names}
+            location = self.pick(f"Location of {what}", "Where it is, kept here only", location_entries(config), now.pop() if len(now) == 1 else "", empty=True, other="Another place", none="(none)")
+
+            if location is not None:
+                for name in names:
+                    config.put_location(name, location)
+
     def ways(self, name):
         """The ways to a switch: change them, add one, remove one."""
         chosen = 0
@@ -1065,6 +1079,8 @@ class Overview(RouterPages, Screen):
             self.import_one(row[1])
         elif key == "a":
             self.add_switch()
+        elif key == "i" and names:
+            self.about(names)
         elif key == "w" and row and row[0] == "switch":
             self.ways(row[1])
         elif key == "l":
@@ -1096,7 +1112,7 @@ class Overview(RouterPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, t table, g groups, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, t table, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

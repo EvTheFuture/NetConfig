@@ -77,6 +77,11 @@ def group_entries(config):
     return [f"{group}  {len(vlans)} VLAN{'' if len(vlans) == 1 else 's'}" for group, vlans in config.groups.items()]
 
 
+def location_entries(config):
+    """Return the places where the switches are, each one once."""
+    return sorted({switch.location for switch in config.switches.values()} - {""})
+
+
 def closed(line, field):
     """Tell whether nothing else than what is listed can be right."""
     return bool(field.choices) or field.key in ("bands", "on", "via")

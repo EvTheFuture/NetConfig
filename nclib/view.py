@@ -1,6 +1,7 @@
 """The rows of the lists and tables, as text with a colour for each row."""
 
 import time
+import unicodedata
 
 from .config import number_list
 from .model import ConfigError
@@ -13,6 +14,19 @@ PLAIN = ""
 
 # Did a switch save what it runs
 SAVED = {True: "yes", False: "NO", None: "?"}
+
+
+def text_width(text):
+    """Return the columns a text takes: marks over a letter take none."""
+    return sum(0 if unicodedata.category(char) in ("Mn", "Me") else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def cell(text, width):
+    """Return a text of the user as wide as a column, cut when it is longer."""
+    while text_width(text) > width:
+        text = text[:-1]
+
+    return text + " " * (width - text_width(text))
 
 
 def age(when):
@@ -68,8 +82,13 @@ def switch_status(work, name):
 
 def overview(work):
     """Return the rows (kind, key, text, colour, reason) and the heading."""
-    head = f"{'SWITCH':<16} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  NOTES"
+    head = f"{'SWITCH':<16} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
     rows = []
+
+    # The column is only there when it is used
+    places = [text_width(switch.location) for switch in work.config.switches.values() if switch.location]
+    width = min(20, max([8, *places])) if places else 0
+    head += (cell("LOCATION", width) + "  " if width else "") + "NOTES"
 
     for stack, members in work.config.stacks().items():
         alone = members[0].name == stack and len(members) == 1
@@ -95,7 +114,7 @@ def overview(work):
                 f"{(age(work.asked[switch.name]) if state else '-'):>5}",
                 f"{(SAVED[work.saved(switch.name)[0]] if state else '-'):<5}",
             ]
-            text = " ".join(cells) + "  " + why
+            text = " ".join(cells) + "  " + (cell(switch.location, width) + "  " if width else "") + why
 
             other = work.other_way(switch.name)
 
@@ -113,6 +132,43 @@ def overview(work):
         rows.append(("group", group, text, PLAIN, "a VLAN group: Enter shows its VLANs"))
 
     return head, rows
+
+
+def info_lines(work, name):
+    """Return all that is known of a switch itself, as (text, colour) lines."""
+    switch = work.config.switches[name]
+    state = work.states.get(name)
+    way = work.other_way(name)
+    about = {
+        "Location": switch.location or "not set (l sets it)",
+        "Kind": switch.kind,
+        "Stack": f"{switch.stack}, number {switch.member}" if switch.options.get("stack") else "",
+        "Reached at": (way or switch.routes[0]).text,
+        "VLAN groups": ", ".join(work.config.groups_of(switch)),
+    }
+
+    if state:
+        up = sum(bool(link) for link in state.links.values())
+        about.update({
+            "Model": state.model,
+            "Firmware": state.firmware,
+            "Its own name": state.hostname,
+            **state.info,
+            "Management": f"VLAN {state.management_vlan}" if state.vlan_enabled and state.management_vlan else "",
+            "Ports": f"{len(state.ports)}, {up} with a link",
+            "VLANs": str(len(state.vlans)),
+            "Saved": {True: "yes", False: "NO, it runs something else", None: "not known"}[work.saved(name)[0]],
+            "Asked": f"{age(work.asked[name])} ago" + ("" if state.info else ", r in the overview asks it for more"),
+        })
+
+    lines = [(name, PLAIN)] + [(f"  {label:<14} {text}", PLAIN) for label, text in about.items() if text]
+
+    if name in work.failed:
+        lines.append((f"  {'Last time':<14} {work.failed[name]}", BAD))
+    elif not state:
+        lines.append(("  never asked (r in the overview asks it)", WARN))
+
+    return lines
 
 
 def marks_text(marks):

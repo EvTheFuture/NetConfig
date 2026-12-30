@@ -74,6 +74,9 @@ class State:
     saved: bool = None
     unsaved: list = dataclasses.field(default_factory=list)
 
+    # What else it tells about itself, by what it is: only to be shown
+    info: dict = dataclasses.field(default_factory=dict)
+
     # The settings of an OpenWrt device by package, as uci.parse gives them,
     # and what else its driver has to know
     uci: dict = dataclasses.field(default_factory=dict)

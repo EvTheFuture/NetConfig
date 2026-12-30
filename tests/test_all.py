@@ -82,6 +82,20 @@ class Case(unittest.TestCase):
         with open(self.config.path(name), "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def test_info(self):
+        self.config.put_location("sw1", "Attic, rack 2")
+        self.assertIn(("  never asked (r in the overview asks it)", "warn"), view.info_lines(self.work, "sw1"))
+        self.work.refresh("sw1")
+
+        # It is known the next time too
+        self.again()
+        text = "\n".join(line for line, _ in view.info_lines(self.work, "sw1"))
+
+        for words in ("Attic, rack 2", "ES210X-M2", "EXAMPLE1", "02-00-00-00-00-01", "10, 1 with a link"):
+            self.assertIn(words, text)
+
+        self.assertNotIn("Gateway", text)
+
     def test_import_changes_nothing(self):
         odd = self.work.import_switch("sw1", "home")
         self.assertEqual(odd, [])

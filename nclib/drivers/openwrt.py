@@ -52,6 +52,9 @@ for p in network wireless dhcp firewall netconfig; do
     part "uci $p"
     [ -f "/etc/config/$p" ] && uci -c /etc/config -q -X show "$p"
 done
+part uptime; cut -d . -f 1 /proc/uptime
+part macs; for d in /sys/class/net/*; do [ -e "$d/address" ] && echo "${d##*/} $(cat "$d/address")"; done
+part addresses; ip -o addr show scope global 2>/dev/null
 part sum; sum
 part pending; uci -c /etc/config changes
 part ports
@@ -205,6 +208,12 @@ umount -l /etc/config || fail "it is on the flash, but the copy in memory is sti
 rm -rf /tmp/netconfig/run
 part kept
 """
+
+
+def running(seconds):
+    """Return how long a device runs, in words."""
+    days, hours, minutes = seconds // 86400, seconds // 3600 % 24, seconds // 60 % 60
+    return f"{days} d {hours} h" if days else f"{hours} h {minutes} min"
 
 
 class HostKeyError(SwitchError):
@@ -410,9 +419,32 @@ class OpenWrt:
         state.links = {port: self.link(ports.get(port)) for port in state.ports}
         state.unsaved = [name for name in saved if name != "@mounted"]
         state.saved = not state.unsaved
+        state.info = self.about(state, board, parts)
         self.read_vlans(state)
         state.management_vlan = self.management(state)
         return state
+
+    @staticmethod
+    def about(state, board, parts):
+        """Return what the device tells about itself, to be shown."""
+        macs = dict(line.split() for line in parts["macs"].splitlines() if len(line.split()) == 2)
+        found = {}
+
+        # Like "7: br-lan    inet 10.0.0.1/24 brd ..."
+        for line in parts["addresses"].splitlines():
+            words = line.split()
+
+            if len(words) > 3 and words[2] in ("inet", "inet6"):
+                found.setdefault(words[1], []).append(words[3])
+
+        info = {
+            "Processor": board.get("system", ""),
+            "Kernel": board.get("kernel", ""),
+            "MAC address": macs.get(state.facts["bridge"]) or macs.get("eth0", ""),
+            "Addresses": "; ".join(f"{name} {', '.join(values)}" for name, values in found.items()),
+            "Running for": running(int(parts["uptime"])) if parts["uptime"].isdigit() else "",
+        }
+        return {label: text for label, text in info.items() if text}
 
     @staticmethod
     def link(port):

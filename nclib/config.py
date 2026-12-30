@@ -8,7 +8,7 @@ import dataclasses
 import os
 import re
 
-from .lines import FILES, KINDS, check_line, head_of, read_line
+from .lines import FILES, KINDS, check_line, head_of, quote, read_line
 from .model import ConfigError, port_key
 from .routes import ROUTES, WORDS, read_routes
 
@@ -25,6 +25,7 @@ SWITCHES_HEAD = """\
 #          https=yes     omada-es: use HTTPS; with insecure=yes any
 #                        certificate goes
 #          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
+#          location="TEXT"   where it is, kept here only
 #
 # The way there, when it is not reached directly or not always:
 #          via=[USER@]JUMP[:PORT]   through this ssh jump host, or several with
@@ -62,7 +63,10 @@ PORTS_HEAD = """\
 """
 
 # What a line of switches.conf can have
-OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge") + WORDS
+OPTIONS = ("groups", "stack", "user", "type", "https", "insecure", "bridge", "location") + WORDS
+
+# The words of a line. A value in quotes may have spaces in it
+WORDS_RE = re.compile(r'[a-z]+="(?:[^"\\]|\\.)*"(?=\s|$)|\S+')
 
 
 @dataclasses.dataclass
@@ -98,6 +102,11 @@ class Switch:
     def kind(self):
         """The kind of switch, the name of its driver."""
         return self.options.get("type") or "omada-es"
+
+    @property
+    def location(self):
+        """Where it is, in words of the user."""
+        return " ".join(self.options.get("location", "").split())
 
     @property
     def member(self):
@@ -354,7 +363,7 @@ class Config:
     def load_switches(self):
         """Read switches.conf."""
         for number, line in enumerate(self.lines("switches.conf"), 1):
-            words = line.split()
+            words = WORDS_RE.findall(line)
             where = f"switches.conf line {number}"
 
             if not words or words[0].startswith("#"):
@@ -372,7 +381,10 @@ class Config:
                 key, equals, value = word.partition("=")
 
                 if not equals or key not in OPTIONS:
-                    raise ConfigError(f"{where}: unknown option {word!r}")
+                    raise ConfigError(f"{where}: unknown option {word!r}" + (" (a location with spaces needs quotes: location=\"...\")" if "location" in options else ""))
+
+                if len(value) > 1 and value[0] == value[-1] == '"':
+                    value = re.sub(r"\\(.)", r"\1", value[1:-1])
 
                 if key.startswith("alt"):
                     options[ROUTES] = f"{options.get(ROUTES, '')} {word}".strip()
@@ -549,8 +561,13 @@ class Config:
 
     def put_switch(self, name, address, options):
         """Add a switch, or change its line."""
-        words = " ".join(value if key == ROUTES else f"{key}={value}" for key, value in options.items() if value)
+        words = " ".join(value if key == ROUTES else f"{key}={quote(value)}" for key, value in options.items() if value)
         self.put_line("switches.conf", SWITCHES_HEAD, name, f"{name:<12} {address:<18} {words}".rstrip())
+
+    def put_location(self, name, location):
+        """Set where a switch is; an empty text removes it."""
+        switch = self.switches[name]
+        self.put_switch(name, switch.address, dict(switch.options, location=" ".join(location.split())))
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""
