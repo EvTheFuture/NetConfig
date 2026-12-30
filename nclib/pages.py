@@ -1,4 +1,4 @@
-"""The pages of an OpenWrt device: networks, WiFi, WireGuard, the firewall."""
+"""The pages of an OpenWrt device or a Linux host: networks, WiFi, the firewall."""
 
 import shutil
 import subprocess
@@ -6,7 +6,7 @@ import subprocess
 from . import view
 from .imports import kinds_text
 from .known import closed, radios, suggest, takes_many
-from .lines import KINDS, YES, Line, check_line
+from .lines import FIREWALL, KINDS, ORDERED, YES, Line, check_line
 from .model import ConfigError
 from .work import client_text
 
@@ -16,6 +16,8 @@ FRESH = {
     "zone": {"input": "reject", "output": "accept", "forward": "reject"},
     "rule": {"do": "accept", "to": "router"},
     "redirect": {"from": "wan", "to": "lan", "proto": "tcp"},
+    "nat": {"do": "masquerade", "to": "wan"},
+    "mark": {"from": "lan"},
     "tunnel": {"port": "51820"},
 }
 
@@ -25,17 +27,52 @@ MENU = (
     ("ssid", "WiFi", "the WiFi networks and their passwords"),
     ("radio", "Radios", "channel, width, country, power"),
     ("tunnel", "WireGuard", "tunnels to other devices and phones"),
-    ("zone", "Firewall: zones", "which networks belong together"),
+    ("zone", "Firewall: zones", "which networks or interfaces belong together"),
     ("forward", "Firewall: forwards", "which zone may reach which"),
     ("rule", "Firewall: rules", "single things that are let in or not"),
     ("redirect", "Firewall: port forwards", "from the internet to a host inside"),
+    ("nat", "Firewall: NAT rules", "which address the others see, where masquerading is not enough"),
+    ("mark", "Firewall: marks", "packets get a number, for a route or another rule"),
+    ("address", "Names for addresses", "@NAME in the firewalls, the same for all devices"),
+    ("fwgroups", "Firewall: groups", "lines that more than one device gets"),
 )
+
+# What a Linux host has of it, and what the kinds are called
+LINUX = (*FIREWALL, "address", "fwgroups")
+KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 
 FEET = {
     "ssid": ", P password",
     "tunnel": ", c the file for a phone",
     "rule": ", + - move it",
+    "nat": ", + - move it",
+    "mark": ", + - move it",
 }
+
+
+def menu_of(kind):
+    """Return the menu of a kind of device."""
+    return [entry for entry in MENU if kind == "openwrt" or entry[0] in LINUX]
+
+
+def front_of(name, line, group=""):
+    """Return what stands before the name of a new line."""
+    if line.kind in FIREWALL:
+        return f"[{group}]/{line.kind}/" if group else f"{name}/{line.kind}/"
+
+    return {"ssid": "", "address": "", "tunnel": f"{line.parts[0]}/"}.get(line.kind, f"{name}/")
+
+
+def fw_entries(config):
+    """Return the groups of firewall rules, each with what it is for."""
+    found = []
+
+    for group in config.fw_groups:
+        count = sum(line.group == group for line in config.lines_of["firewall.conf"].values())
+        users = [switch.name for switch in config.switches.values() if group in switch.fw]
+        found.append(f"{group}  {count} line{'' if count == 1 else 's'}, for {', '.join(users) or 'no device'}")
+
+    return found
 
 
 def client_lines(work, line):
@@ -86,19 +123,54 @@ class RouterPages:
         chosen = 0
 
         while True:
-            rows = [f"{title:<26} {self.count(name, kind):<14} {text}" for kind, title, text in MENU]
-            chosen = self.choose(f"{name}, OpenWrt", rows, chosen)
+            its = self.work.config.switches[name].kind
+            menu = menu_of(its)
+            rows = [f"{title:<26} {self.count(name, kind):<14} {text}" for kind, title, text in menu]
+            chosen = self.choose(f"{name}, {KIND_WORDS[its]}", rows, chosen)
 
             if chosen is None:
                 return
 
-            if MENU[chosen][0] == "ports":
+            if menu[chosen][0] == "ports":
                 self.ports(self.work.config.switches[name].stack)
+            elif menu[chosen][0] == "fwgroups":
+                self.guard(self.fw_groups, name)
             else:
-                self.guard(self.lines, name, MENU[chosen][0])
+                self.guard(self.lines, name, menu[chosen][0])
+
+    def fw_groups(self, name):
+        """Choose the groups of firewall rules that a device gets."""
+        config = self.work.config
+        title = f"{name} gets the lines of these groups, after its own"
+        known = fw_entries(config)
+
+        if known:
+            value = self.mark_many(title, known, config.switches[name].fw, "A new group", self.wrong_groups)
+        else:
+            value = self.type_more(title, "The name of a new group, there is none yet", self.wrong_groups) or None
+
+        if value is not None:
+            config.put_fw(name, value)
+
+    def which_group(self, name, kind):
+        """Ask who gets a new line: the group, empty for the device alone."""
+        groups = self.work.config.switches[name].fw if kind in FIREWALL else []
+
+        if not groups:
+            return ""
+
+        chosen = self.choose(f"Who gets the new {KINDS[kind].one}?", [f"Only {name}"] + [f"All of the group {entry}" for entry in fw_entries(self.work.config) if entry.split("  ")[0] in groups])
+
+        return None if chosen is None else "" if chosen == 0 else [group for group in self.work.config.fw_groups if group in groups][chosen - 1]
 
     def count(self, name, kind):
         """Return how many of a kind a device has, as short text."""
+        if kind == "fwgroups":
+            return ",".join(self.work.config.switches[name].fw) or "-"
+
+        if kind == "address":
+            return str(len(self.work.config.of_kind(kind)))
+
         if name not in self.work.states:
             return "never asked"
 
@@ -160,7 +232,7 @@ class RouterPages:
             self.guard(self.wifi_password, line)
         elif key == "c" and line.kind == "tunnel":
             self.guard(self.client, line)
-        elif key in ("+", "-") and line.kind == "rule":
+        elif key in ("+", "-") and line.kind in ORDERED:
             return self.move_rule(name, line, 1 if key == "+" else -1)
 
         return 0
@@ -224,7 +296,10 @@ class RouterPages:
             self.add_member(name)
             return
 
-        self.form(name, Line(kind, "", options))
+        group = self.which_group(name, kind)
+
+        if group is not None:
+            self.form(name, Line(kind, "", options), group=group)
 
     def change_line(self, name, line):
         """Change a line. One that was to be removed stays then."""
@@ -272,7 +347,7 @@ class RouterPages:
             line = self.work.add_client(tunnel, other.strip(), {"via": name, "address": address.strip(), "full": "yes" if full else ""})
             self.note = f"{line.key} is made: u deploys it, then c shows the file for it"
 
-    def form(self, name, line, old=None):
+    def form(self, name, line, old=None, group=""):
         """Let the fields of a line be edited until all is right."""
         kind = KINDS[line.kind]
         chosen = 0
@@ -291,7 +366,7 @@ class RouterPages:
             count = len(lines) - 2
             room = max(1, self.window.getmaxyx()[0] - 6)
             top = max(0, min(chosen - room // 2, len(lines) - room))
-            self.box(f"{old or 'New ' + kind.one}", "Enter change, Delete clear, Down to Done, Esc cancel", lines, top, chosen)
+            self.box(f"{old or 'New ' + kind.one + (f' for [{group}]' if group else '')}", "Enter change, Delete clear, Down to Done, Esc cancel", lines, top, chosen)
             key = self.key()
             place = self.move(key, chosen, count)
 
@@ -308,10 +383,10 @@ class RouterPages:
                 except ConfigError as error:
                     wrong = str(error).removeprefix(f"{line.key}: ")
             elif key == "enter":
-                wrong = self.edit_field(name, line, field, chosen == 0)
+                wrong = self.edit_field(name, line, field, chosen == 0, line.group or group)
                 chosen += not wrong
 
-    def edit_field(self, name, line, field, is_name):
+    def edit_field(self, name, line, field, is_name, group=""):
         """Ask for one field; returns what is wrong with the answer."""
         if is_name:
             # A radio is there already, so its name is one of the device
@@ -319,8 +394,7 @@ class RouterPages:
             text = self.pick(KINDS[line.kind].one, "Which radio" if known else "Its name", known, line.name)
 
             if text:
-                front = {"ssid": "", "tunnel": f"{line.parts[0]}/", "network": f"{name}/", "radio": f"{name}/"}.get(line.kind, f"{name}/{line.kind}/")
-                line.key = front + text.strip()
+                line.key = front_of(name, line, group) + text.strip()
 
             return ""
 

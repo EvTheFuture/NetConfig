@@ -10,6 +10,7 @@ import sys
 from . import view
 from .config import Config, config_dir, move_old_files
 from .imports import kinds_text
+from .lines import ROUTERS
 from .model import ConfigError, SwitchError
 from .work import Work
 
@@ -119,7 +120,7 @@ def command(work, options):
     names = names_of(work.config, options.name)
 
     if options.do_import:
-        if len(names) != 1 or (not options.group and work.config.switches[names[0]].kind != "openwrt"):
+        if len(names) != 1 or (not options.group and work.config.switches[names[0]].kind not in ROUTERS):
             raise ConfigError("--import takes one switch and --group GROUP")
 
         odd = work.import_switch(names[0], options.group)

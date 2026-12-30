@@ -52,7 +52,7 @@ def switch_status(work, name):
 
     switch = work.config.switches[name]
 
-    if not work.config.groups_of(switch):
+    if not work.config.groups_of(switch) and switch.kind != "linux":
         return WARN, "in no VLAN group (g sets it)"
 
     try:
@@ -109,7 +109,7 @@ def overview(work):
                 f"{switch.address:<21}",
                 f"{(state.model if state else '-'):<14.14}",
                 f"{(state.firmware.split(' ')[0] if state else '-'):<8}",
-                f"{(','.join(work.config.groups_of(switch)) or '-'):<14}",
+                f"{(','.join(switch.fw if switch.kind == 'linux' else work.config.groups_of(switch)) or '-'):<14}",
                 f"{(len(state.vlans) if state else '-'):>5}",
                 f"{(age(work.asked[switch.name]) if state else '-'):>5}",
                 f"{(SAVED[work.saved(switch.name)[0]] if state else '-'):<5}",
@@ -145,6 +145,7 @@ def info_facts(work, name):
         "Stack": f"{switch.stack}, number {switch.member}" if switch.options.get("stack") else "",
         "Reached at": (way or switch.routes[0]).text,
         "VLAN groups": ", ".join(work.config.groups_of(switch)),
+        "Firewall groups": ", ".join(switch.fw),
     }
 
     if state:
@@ -155,8 +156,8 @@ def info_facts(work, name):
             "Its own name": state.hostname,
             **state.info,
             "Management": f"VLAN {state.management_vlan}" if state.vlan_enabled and state.management_vlan else "",
-            "Ports": f"{len(state.sockets)}, {up} with a link",
-            "VLANs": str(len(state.vlans)),
+            "Ports": f"{len(state.sockets)}, {up} with a link" if switch.kind != "linux" else "",
+            "VLANs": str(len(state.vlans)) if switch.kind != "linux" else "",
             "Saved": {True: "yes", False: "NO, it runs something else", None: "not known"}[work.saved(name)[0]],
             "Asked": f"{age(work.asked[name])} ago" + ("" if state.info else ", r in the overview asks it for more"),
         })
@@ -312,6 +313,12 @@ def line_words(line):
     return ", ".join(words)
 
 
+def address_facts(work, line):
+    """Return the same for a name for addresses, which is on no device."""
+    users = [one.key for one in work.config.lines_of["firewall.conf"].values() if any(part.removeprefix("!") == f"@{line.name}" for field in ("src", "dst", "host") for part in one.list(field))]
+    return line, True, line.name, "used" if users else "not used", GOOD if users else PLAIN, (f"used by {', '.join(users)}" if users else f"@{line.name} can be used as src=, dst= or host= of the firewall")
+
+
 def line_facts(work, name, kind):
     """Return the lines of one kind for a device, and what only it has.
 
@@ -319,9 +326,13 @@ def line_facts(work, name, kind):
     """
     lines = work.config.of_kind(kind, name)
     state = work.states.get(name)
+
+    if kind == "address":
+        return [address_facts(work, line) for line in lines]
+
     plan = work.plan(name) if state else None
     others = [line for line in work.there(name).lines if line.kind == kind] if state else []
-    labels = {id(line): line.key if kind in ("ssid", "tunnel") else line.name for line in lines + others}
+    labels = {id(line): line.key if kind in ("ssid", "tunnel") else line.name + (f" [{line.group}]" if line.group else "") for line in lines + others}
     found = []
 
     for line in lines:

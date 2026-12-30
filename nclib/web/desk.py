@@ -17,6 +17,7 @@ import traceback
 
 from .. import view
 from ..config import Config
+from ..lines import ROUTERS
 from ..model import Cancelled, ConfigError, SwitchError
 from ..pages import client_lines, import_lines
 from ..work import Work
@@ -314,7 +315,7 @@ def import_one(work, job, name, group):
     job.say(f"asking {name}...")
     odd = work.import_switch(name, group)
 
-    if work.config.switches[name].kind == "openwrt":
+    if work.config.switches[name].kind in ROUTERS:
         lines = import_lines(work, odd)
     else:
         lines = [f"Its VLANs are in the group {group}, its ports in the files."]

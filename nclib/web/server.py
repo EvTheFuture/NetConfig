@@ -26,9 +26,9 @@ from collections import Counter
 
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, parse_vid, state_dir
 from ..grid import Grid
-from ..lines import KINDS, WORD_RE, Line, check_line
+from ..lines import FIREWALL, KINDS, ORDERED, ROUTERS, WORD_RE, Line, check_line
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
-from ..pages import check_password, password_there
+from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
@@ -527,9 +527,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return name
 
     def device(self, session, name):
-        """Return the name of an OpenWrt device."""
-        if session.desk.work.config.switches[self.switch(session, name)].kind != "openwrt":
-            raise Refused(400, f"{name} is no OpenWrt device")
+        """Return the name of an OpenWrt device or a Linux host."""
+        if session.desk.work.config.switches[self.switch(session, name)].kind not in ROUTERS:
+            raise Refused(400, f"{name} is no OpenWrt device and no Linux host")
 
         return name
 
@@ -957,7 +957,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def post_import(self, session, body):
         """Take what a switch has into the files."""
         name = self.switch(session, body.get("name"))
-        group = word_of(body, "group", needed=session.desk.work.config.switches[name].kind != "openwrt")
+        group = word_of(body, "group", needed=session.desk.work.config.switches[name].kind not in ROUTERS)
 
         if group and not NAME_RE.match(group):
             raise Refused(400, "the name of a group has letters, digits and _ . - only")
@@ -1262,15 +1262,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not isinstance(options, dict):
             raise Refused(400, "no options")
 
+        group = word_of(body, "group", False) if kind in FIREWALL and not old else ""
+
+        if group and group not in work.config.switches[name].fw:
+            raise Refused(400, f"{name} is not in the group {group}")
+
         # A tunnel keeps its name, and a line of a device its device
-        if kind == "ssid":
+        if kind in ("ssid", "address"):
             key = short
         elif old:
             key = old.key.rpartition("/")[0] + "/" + short
         elif kind == "tunnel":
             key = f"{self.word(body, 'tunnel')}/{short}"
         else:
-            key = f"{name}/{short}" if kind in ("network", "radio") else f"{name}/{kind}/{short}"
+            key = front_of(name, Line(kind, "", {}), group) + short
 
         values = {field.key: text_of(options, field.key) for field in KINDS[kind].fields}
         line = Line(kind, key, {field: value for field, value in values.items() if value}, text_of(body, "text"))
@@ -1310,12 +1315,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def post_move(self, session, body):
         """Let a rule of the firewall change places with its neighbour."""
         config = session.desk.work.config
-        line = self.line(session, "rule", body.get("key"))
-        lines = config.of_kind("rule", line.device)
+        kind = body.get("kind", "rule")
+
+        if kind not in ORDERED:
+            raise Refused(400, "these have no order")
+
+        line = self.line(session, kind, body.get("key"))
+        lines = [one for one in config.of_kind(kind) if one.front == line.front]
         place = [one.key for one in lines].index(line.key) + (1 if body.get("down") is True else -1)
 
         if 0 <= place < len(lines):
             config.swap(line, lines[place])
+
+    def post_fwgroups(self, session, body):
+        """Set the groups of firewall rules of a device, new ones are made."""
+        name = self.device(session, body.get("name"))
+        session.desk.work.config.put_fw(name, [word_of({"group": group}, "group") for group in list_of(body, "groups")])
 
     def post_file(self, session, body):
         """Write one of the files, all of it."""

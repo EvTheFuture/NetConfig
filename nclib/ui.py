@@ -11,7 +11,7 @@ from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, P
 from .drivers import user_of
 from .grid_page import GridPage
 from .known import ALONE, group_entries, jump_entries, location_entries, value_of
-from .lines import head_of
+from .lines import ROUTERS, head_of
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, SwitchError
 from .pages import RouterPages
 from .plan import port_after
@@ -686,8 +686,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         free = []
 
         for stack, members in self.work.config.stacks().items():
-            # A switch alone has no stack to join, an OpenWrt device neither
-            if members[0].options.get("stack") and members[0].kind != "openwrt":
+            # A switch alone has no stack to join, a router neither
+            if members[0].options.get("stack") and members[0].kind not in ROUTERS:
                 numbers = {switch.member for switch in members}
                 free += [(stack, number) for number in range(1, 10) if number not in numbers][:1]
 
@@ -708,7 +708,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
     def add_switch(self):
         """Ask for a new switch."""
-        kinds = ["TP-Link Omada ES switch", "OpenWrt router or access point, over ssh"]
+        kinds = ["TP-Link Omada ES switch", "OpenWrt router or access point, over ssh", "Linux host with nftables, its firewall only, over ssh"]
         kind = self.choose("Add a switch", kinds)
 
         if kind is None:
@@ -722,8 +722,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if via is None:
             return
 
-        if kind == 1:
-            self.work.config.put_switch(name, address, {"type": "openwrt", "via": via})
+        if kind > 0:
+            self.work.config.put_switch(name, address, {"type": ROUTERS[kind - 1], "via": via})
 
             # A key of ssh may be enough, else the password is asked for
             self.refresh_all([name])
@@ -871,11 +871,11 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
 
     def import_one(self, name):
         """Take the VLANs and ports of a switch into the files."""
-        router = self.work.config.switches[name].kind == "openwrt"
+        router = self.work.config.switches[name].kind in ROUTERS
         known = group_entries(self.work.config)
         now = (self.work.config.switches[name].groups or [""])[0]
         question = "The VLAN group its VLANs go into" + ("" if known else ", a new one" + (" (empty: no VLANs)" if router else ""))
-        group = self.pick(f"Import {name}", question, known, now, empty=router, other="A new group", none="None, import no VLANs")
+        group = "" if self.work.config.switches[name].kind == "linux" else self.pick(f"Import {name}", question, known, now, empty=router, other="A new group", none="None, import no VLANs")
 
         if group is None or (not group and not router):
             return
@@ -902,6 +902,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             ("w  the WiFi networks and radios", "wifi.conf", head_of("wifi.conf")),
             ("g  WireGuard", "wireguard.conf", head_of("wireguard.conf")),
             ("f  the firewall", "firewall.conf", head_of("firewall.conf")),
+            ("a  the names for addresses", "addresses.conf", head_of("addresses.conf")),
         ]
         chosen = self.choose("Edit", [text for text, _, _ in files], keys="".join(text[0] for text, _, _ in files))
 
@@ -1120,7 +1121,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         elif key == "enter" and row:
             if row[0] == "group":
                 self.vlans(row[1])
-            elif row[0] == "switch" and self.work.config.switches[row[1]].kind == "openwrt":
+            elif row[0] == "switch" and self.work.config.switches[row[1]].kind in ROUTERS:
                 self.device(row[1])
             else:
                 self.ports(stack)

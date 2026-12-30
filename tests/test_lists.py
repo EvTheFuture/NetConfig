@@ -15,6 +15,7 @@ from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.known import closed, suggest, takes_many, value_of  # noqa: E402
 from nclib.lines import KINDS, Line, read_line  # noqa: E402
 from nclib.model import ConfigError, State, Vlan  # noqa: E402
+from nclib.pages import menu_of  # noqa: E402
 from nclib.ui import Overview  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -107,6 +108,29 @@ class ListsTest(unittest.TestCase):
     def test_first_group(self):
         self.run_keys(self.screen.groups, "ap1", keys=["home"])
         self.assertEqual(self.groups(), ["home"])
+
+    def test_firewall(self):
+        """The groups of rules, and who gets a new line."""
+        self.config.put_switch("vm1", "10.0.0.7", {"type": "linux"})
+        self.run_keys(self.screen.fw_groups, "vm1", keys=["servers"])
+        self.assertEqual(self.config.switches["vm1"].fw, ["servers"])
+        self.run_keys(self.screen.fw_groups, "ap1", keys=["enter"])
+        self.assertEqual(self.config.switches["ap1"].fw, ["servers"])
+        self.assertIn("[ ] servers  0 lines, for vm1", self.screen.boxes[-1][1])
+        self.assertEqual([self.run_keys(self.screen.which_group, "vm1", "rule", keys=keys) for keys in (["enter"], ["down", "enter"], ["esc"])], ["", "servers", None])
+        self.assertEqual(self.run_keys(self.screen.which_group, "ap2", "rule", keys=[]), "")
+
+        # Its name gets the group, an address has neither
+        line = Line("rule", "", {})
+        self.run_keys(self.screen.edit_field, "vm1", line, None, True, "servers", keys=["ssh"])
+        self.assertEqual(line.key, "[servers]/rule/ssh")
+        line = Line("address", "", {})
+        self.run_keys(self.screen.edit_field, "vm1", line, None, True, "", keys=["web"])
+        self.assertEqual(line.key, "web")
+
+    def test_menus(self):
+        self.assertEqual([kind for kind, _, _ in menu_of("linux")], ["zone", "forward", "rule", "redirect", "nat", "mark", "address", "fwgroups"])
+        self.assertIn("ssid", [kind for kind, _, _ in menu_of("openwrt")])
 
     def test_stack(self):
         self.assertEqual(self.run_keys(self.screen.ask_stack, "sw2", keys=["enter"]), "")

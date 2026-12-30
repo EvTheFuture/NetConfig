@@ -7,9 +7,9 @@ from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import find_drivers, user_of
 from ..grid import Grid
 from ..known import closed, group_entries, jump_entries, location_entries, radios, suggest, takes_many, value_of
-from ..lines import FILES, KINDS, YES, Line, head_of
+from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
-from ..pages import FRESH, MENU
+from ..pages import FRESH, front_of, fw_entries, menu_of
 from ..plan import port_after
 
 SEVERITY = {view.PLAIN: 0, view.GOOD: 0, view.WARN: 1, view.BAD: 2}
@@ -182,7 +182,10 @@ def lines(work, name, kind):
     counts = {}
     rows = []
 
-    for one, _, _ in MENU:
+    switch = work.config.switches[name]
+    menu = [entry for entry in menu_of(switch.kind) if entry[0] != "fwgroups"]
+
+    for one, _, _ in menu:
         if one == "ports":
             continue
 
@@ -193,11 +196,12 @@ def lines(work, name, kind):
             rows = facts
 
     return {
-        "kinds": [{"kind": one, "title": title, "text": text, **counts.get(one, {})} for one, title, text in MENU],
+        "kinds": [{"kind": one, "title": title, "text": text, **counts.get(one, {})} for one, title, text in menu],
+        "fw": {"known": entries(fw_entries(work.config)), "chosen": switch.fw},
         "one": KINDS[kind].one if kind in KINDS else "",
         "rows": [
             {
-                "key": line.key, "ours": ours, "label": label, "mark": mark, "colour": colour, "why": without_keys(why.replace("waits for u: ", "after a deploy: ").replace(". Enter takes it into them", "")),
+                "key": line.key, "front": line.front, "ours": ours, "label": label, "mark": mark, "colour": colour, "why": without_keys(why.replace("waits for u: ", "after a deploy: ").replace(". Enter takes it into them", "")),
                 "words": view.line_words(line), "text": line.text if ours else "", "removed": line.removed, "phone": bool(line["key"]), "password": line["security"].startswith("wpa"),
                 "devices": work.on_devices(line) if ours else {},
             }
@@ -220,7 +224,7 @@ def form(work, name, kind, key):
             line.options["on"] = name
 
         # Where the list for a field depends on the name of the line
-        line.key = {"ssid": "new", "tunnel": f"new/{name}"}.get(kind, f"{name}/new")
+        line.key = f"new/{name}" if kind == "tunnel" else front_of(name, line) + "new"
 
     there = {}
 
@@ -254,6 +258,7 @@ def form(work, name, kind, key):
         "was": line.write() if key else "",
         "options": {option: value for option, value in line.options.items() if option != "remove"},
         "fields": fields,
+        "groups": work.config.switches[name].fw if kind in FIREWALL and not key else [],
         "names": entries(radios(work.states.get(name))) if kind == "radio" else [],
         "tunnels": sorted({one.parts[0] for one in members}),
         "mine": sorted({one.parts[0] for one in members if one.device == name and not one["key"]}),

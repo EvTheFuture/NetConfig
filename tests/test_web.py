@@ -15,6 +15,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 import test_all  # noqa: E402
 import test_openwrt  # noqa: E402
+from fake_linux import FakeLinux  # noqa: E402
 from web_key import Key  # noqa: E402
 
 from nclib.config import Config  # noqa: E402
@@ -455,6 +456,29 @@ class Routers(Web, unittest.TestCase):
         self.good("/api/move", {"key": "gw/rule/two"})
         self.good("/api/move", {"key": "gw/rule/two", "down": True})
         self.assertEqual([line.name for line in Config().of_kind("rule", "gw")], ["one", "two"])
+        self.bad(400, "no order", "/api/move", {"kind": "zone", "key": "gw/zone/lan"})
+
+    def test_linux(self):
+        host = FakeLinux("vm")
+        self.addCleanup(host.close)
+        os.environ["NETCONFIG_SSH"] = os.path.join(HERE, "fake_linux.py")
+        self.good("/api/add", {"name": "vm", "address": host.address, "kind": "linux"})
+        self.job("/api/refresh", {"names": ["vm"]})
+        self.good("/api/fwgroups", {"name": "vm", "groups": ["servers"]})
+        lines = self.good("/api/lines?name=vm&kind=rule")
+        self.assertEqual(([one["kind"] for one in lines["kinds"]][:2], lines["fw"]["chosen"]), (["zone", "forward"], ["servers"]))
+        self.good("/api/line", {"kind": "address", "name": "vm", "short": "admins", "options": {"is": "10.0.20.5"}})
+        form = self.good("/api/form?name=vm&kind=rule")
+        self.assertEqual(form["groups"], ["servers"])
+        self.assertIn({"value": "@admins", "text": "10.0.20.5"}, next(field for field in form["fields"] if field["key"] == "src")["known"])
+        self.good("/api/line", {"kind": "zone", "name": "vm", "short": "lan", "options": {"interfaces": "eth0", "input": "reject", "output": "accept", "forward": "reject"}})
+        body = {"kind": "rule", "name": "vm", "short": "ssh", "group": "servers", "options": {"do": "accept", "from": "lan", "to": "router", "proto": "tcp", "port": "22", "src": "@admins"}}
+        self.assertEqual(self.good("/api/line", body)["key"], "[servers]/rule/ssh")
+        self.bad(400, "not in the group", "/api/line", dict(body, short="x", group="others"))
+        self.bad(409, "no @admins", "/api/remove", {"kind": "address", "key": "admins"})
+        rows = self.good("/api/lines?name=vm&kind=rule")["rows"]
+        self.assertEqual([(one["label"], one["mark"]) for one in rows], [("ssh [servers]", "waits")])
+        self.assertEqual(self.good("/api/lines?name=vm&kind=address")["rows"][0]["mark"], "used")
 
     def test_wifi_and_a_phone(self):
         self.job("/api/refresh", {"names": ["gw"]})

@@ -4,6 +4,8 @@
 "use strict";
 
 (function () {
+    // The kinds of devices that have lines of their own, and are asked over ssh
+    const ROUTERS = ["openwrt", "linux"];
     const $ = (id) => document.getElementById(id);
 
     const state = {
@@ -1241,16 +1243,17 @@
 
         const names = all.map((one) => one.name);
         const ports = all.reduce((sum, one) => sum + (one.ports || 0), 0);
-        const router = all[0].kind === "openwrt";
+        const router = ROUTERS.includes(all[0].kind);
+        const linux = all[0].kind === "linux";
         const notes = all.filter((one) => one.note && one.note !== "ok");
         draw("place", [all, router], () => {
             $("place-name").textContent = state.view.stack;
-            $("place-sub").textContent = [router ? "OpenWrt" : all.length > 1 ? `${all.length} switches shown as one` : all[0].model, ports ? plural(ports, "port") : "", ...notes.map((one) => all.length > 1 ? `${one.name}: ${one.note}` : one.note)].filter(Boolean).join(" · ");
+            $("place-sub").textContent = [router ? (linux ? "Linux host" : "OpenWrt") : all.length > 1 ? `${all.length} switches shown as one` : all[0].model, ports ? plural(ports, "port") : "", ...notes.map((one) => all.length > 1 ? `${one.name}: ${one.note}` : one.note)].filter(Boolean).join(" · ");
             $("place-actions").replaceChildren(
                 button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
                 button("Save", () => act("s", names), "", "Save on the switch what it runs now (s)"),
-                button("Groups", () => act("g", names), "", "Its VLAN groups (g)"),
+                ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
                 ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
@@ -1259,7 +1262,7 @@
 
     function renderTabs(router) {
         const kinds = router && state.device && state.device.kinds;
-        const tabs = [["ports", "Ports"], ["table", "VLAN grid"]];
+        const tabs = members()[0].kind === "linux" ? [] : [["ports", "Ports"], ["table", "VLAN grid"]];
 
         for (const one of kinds || []) {
             if (one.kind !== "ports") {
@@ -1412,8 +1415,14 @@
             return;
         }
 
-        const router = members()[0].kind === "openwrt";
+        const router = ROUTERS.includes(members()[0].kind);
         const wanted = {};
+
+        // A Linux host has no ports here, only its firewall
+        if (members()[0].kind === "linux" && (view.tab === "ports" || view.tab === "table")) {
+            view.tab = "zone";
+        }
+
         const newest = latest("device");
 
         if (view.tab === "ports" || view.tab === "table") {
@@ -1821,7 +1830,7 @@
 
         const { name } = members()[0];
         const severity = { good: 0, warn: 1, bad: 2, "": 0 };
-        draw("device", [device.rows, view.tab], () => {
+        draw("device", [device.rows, device.fw, view.tab], () => {
             const list = el("div", "fleet lines");
             list.id = "lines";
             list.setAttribute("role", "table");
@@ -1841,12 +1850,14 @@
 
                 if (!one.ours) {
                     tools.append(button("Take into the files", () => takeLine(name, one), "", "Then it can be changed here"));
-                } else if (view.tab === "rule") {
-                    const place = ours.indexOf(one);
-                    const up = button("↑", () => send("/api/move", { key: one.key }), "quiet", "Before the rule above");
-                    const down = button("↓", () => send("/api/move", { key: one.key, down: true }), "quiet", "After the rule below");
+                } else if (["rule", "nat", "mark"].includes(view.tab)) {
+                    // Those of a group have an order of their own
+                    const near = ours.filter((other) => other.front === one.front);
+                    const place = near.indexOf(one);
+                    const up = button("↑", () => send("/api/move", { kind: view.tab, key: one.key }), "quiet", "Before the rule above");
+                    const down = button("↓", () => send("/api/move", { kind: view.tab, key: one.key, down: true }), "quiet", "After the rule below");
                     up.disabled = place === 0;
-                    down.disabled = place === ours.length - 1;
+                    down.disabled = place === near.length - 1;
                     add(tools, up, down);
                 } else if (one.password) {
                     tools.append(button("Password", () => editPassword(one.key)));
@@ -1862,6 +1873,11 @@
             const top = el("div", "section-head");
             const about = (device.kinds.find((one) => one.kind === view.tab) || {}).text || "";
             add(top, el("span", "dim", about), button(`Add a ${device.one}`, () => view.tab === "tunnel" ? addMember(name) : editLine(name, view.tab, null)));
+
+            if (["zone", "forward", "rule", "redirect", "nat", "mark"].includes(view.tab)) {
+                top.lastChild.before(button(`Groups: ${device.fw.chosen.join(", ") || "none"}`, () => editFwGroups(name, device.fw), "", "Lines that more than one device gets"));
+            }
+
             top.firstChild.classList.add("place-sub");
             $("device").replaceChildren(top, device.rows.length ? list : el("p", "empty", "None yet."));
         });
@@ -2022,13 +2038,14 @@
 
     function importOne(name) {
         const one = find(name);
-        const router = one.kind === "openwrt";
+        const router = ROUTERS.includes(one.kind);
+        const linux = one.kind === "linux";
         const known = state.data.groups.map((entry) => ({ value: entry.name, text: plural(entry.vlans.length, "VLAN") }));
         const input = combo("Group", one.groups[0], known);
         const self = box(`Import ${name}`, [
-            el("p", "dim", "It is asked for its VLANs and ports" + (router ? ", networks, WiFi, tunnels and firewall" : "") + ", and they go into the files. Nothing is changed on it."),
-            group("The VLAN group its VLANs go into", input, router ? "Empty: no VLANs are taken" : "A new name makes a new group"),
-        ], [
+            el("p", "dim", linux ? "What netconfig made there goes into the files, when it is not in them. Nothing is changed on it." : "It is asked for its VLANs and ports" + (router ? ", networks, WiFi, tunnels and firewall" : "") + ", and they go into the files. Nothing is changed on it."),
+            linux ? null : group("The VLAN group its VLANs go into", input, router ? "Empty: no VLANs are taken" : "A new name makes a new group"),
+        ].filter(Boolean), [
             ["Import", "primary", async () => await start("/api/import", { name, group: input.value() }, true, self.wrong) ? undefined : false],
         ]);
     }
@@ -2065,6 +2082,13 @@
         ]);
     }
 
+    function editFwGroups(name, fw) {
+        const input = combo("Groups", fw.chosen.join(","), fw.known, { many: true });
+        const self = box(`Firewall groups of ${name}`, [group("It gets the lines of these groups, after its own", input, "Several with commas. A new name makes a new group")], [
+            ["Set", "primary", async () => await send("/api/fwgroups", { name, groups: input.values() }, self.wrong) ? undefined : false],
+        ]);
+    }
+
     async function addSwitch() {
         const found = await get("/api/ways");
 
@@ -2073,7 +2097,7 @@
         }
 
         const kind = el("select");
-        const words = { "omada-es": "TP-Link Omada ES switch", openwrt: "OpenWrt router or access point, over ssh" };
+        const words = { "omada-es": "TP-Link Omada ES switch", openwrt: "OpenWrt router or access point, over ssh", linux: "Linux host with nftables, its firewall only, over ssh" };
 
         for (const one of state.data.kinds) {
             const option = el("option", "", words[one] || one);
@@ -2087,7 +2111,7 @@
         for (const stack of state.data.stacks) {
             const all = stack.members.map(find);
 
-            if (!stack.alone && all[0].kind !== "openwrt") {
+            if (!stack.alone && !ROUTERS.includes(all[0].kind)) {
                 const used = new Set(all.map((one) => one.member));
                 const number = [1, 2, 3, 4, 5, 6, 7, 8, 9].find((one) => !used.has(one));
 
@@ -2106,7 +2130,7 @@
         const self = box("Add a switch", [
             field("Kind", kind),
             add(el("div", "pair"), field("Name", name), field("Address", address)),
-            add(el("div", "pair"), group("Stack and number", stack, "Like st1/2, empty when it is alone"), field("User", user, "Empty: admin, on OpenWrt root")),
+            add(el("div", "pair"), group("Stack and number", stack, "Like st1/2, empty when it is alone"), field("User", user, "Empty: admin, on OpenWrt and Linux root")),
             add(el("div", "pair"), group("Through a jump host", via, "Empty: directly"), group("Location", place)),
         ], [
             ["Add and ask it", "primary", async () => {
@@ -2351,10 +2375,19 @@
             }
         }
 
+        // Who gets the new line: this device, or all of a group
+        const place = form.groups.length ? el("select") : null;
+
+        for (const value of place ? ["", ...form.groups] : []) {
+            const option = el("option", "", value ? `All of the group ${value}` : `Only ${name}`);
+            option.value = value;
+            place.append(option);
+        }
+
         const buttons = [
             [one ? "Set" : "Add", "primary", async () => {
                 const options = Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, value()]));
-                const body = { kind, name, short: shortValue(), options, text: text.value, key: form.key, was: form.was };
+                const body = { kind, name, short: shortValue(), options, text: text.value, key: form.key, was: form.was, group: place ? place.value : "" };
 
                 if (tunnel) {
                     body.tunnel = tunnel.name;
@@ -2375,7 +2408,7 @@
         }
 
         const list = el("div", "panel-body");
-        add(list, kind === "radio" ? group("Which radio (needed)", short) : field("Name (needed)", short), ...fields, field("Description", text, "Kept here only"));
+        add(list, kind === "radio" ? group("Which radio (needed)", short) : field("Name (needed)", short), ...(place ? [field("Who gets it", place)] : []), ...fields, field("Description", text, "Kept here only"));
         const self = box(one ? one.key : `New ${form.one}${tunnel ? ` in ${tunnel.name}` : ""}`, [list], buttons, { wide: true });
 
         if (!one) {

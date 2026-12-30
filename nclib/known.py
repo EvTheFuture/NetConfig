@@ -7,6 +7,7 @@ import ipaddress
 
 from . import uci
 from .drivers import user_of
+from .lines import ANY, FIREWALL, ROUTER, ROUTERS, is_ip
 from .router import radio_band
 from .routes import split_address
 
@@ -24,6 +25,7 @@ COMMON = {
         "echo-request  ping", "echo-reply", "destination-unreachable", "packet-too-big", "time-exceeded", "bad-header",
         "unknown-header-type", "router-solicitation", "router-advertisement", "neighbour-solicitation", "neighbour-advertisement",
     ),
+    "log": ("yes  with the name of the rule before it",),
     "limit": ("10/minute", "10/sec", "100/sec", "1000/sec"),
     "country": (
         "AT  Austria", "AU  Australia", "BE  Belgium", "CA  Canada", "CH  Switzerland", "CZ  Czechia", "DE  Germany", "DK  Denmark",
@@ -47,10 +49,10 @@ CHANNELS = {
 }
 
 # The fields that take more than one value, with commas
-MANY = ("bands", "dns", "dst", "icmp", "networks", "on", "port", "proto", "routes", "src", "via")
+MANY = ("bands", "dns", "dst", "icmp", "interfaces", "is", "networks", "on", "port", "proto", "routes", "src", "via")
 
 # These say all by themselves, so nothing goes with them
-ALONE = ("all", "any")
+ALONE = ("all", ANY, ROUTER, "*")
 
 
 def value_of(entry):
@@ -70,6 +72,10 @@ def once(entries):
 
 def takes_many(line, field):
     """Tell whether a field can have more than one value."""
+    # Rules and marks can be for more than one zone
+    if field.key in ("from", "to"):
+        return line.kind in ("rule", "mark")
+
     # A tunnel listens on one port only
     return field.key in MANY and not (line.kind == "tunnel" and field.key == "port")
 
@@ -93,7 +99,7 @@ def jump_entries(config, name):
 
     # A device that is behind another one is passed after that one
     for switch in config.switches.values():
-        if switch.kind == "openwrt" and switch.name != name:
+        if switch.kind in ROUTERS and switch.name != name:
             host, port = split_address(switch.address)
             hop = f"{user_of(switch)}@{f'[{host}]' if ':' in host else host}" + (f":{port}" if port else "")
             via = switch.options.get("via")
@@ -135,10 +141,47 @@ def networks_of(lines):
     return found
 
 
+def zones_for(config, name, line, field, there):
+    """Return what a line of the firewall can have as its zone."""
+    zones = [one.name for one in config.of_kind("zone", name)] + [one.name for one in there("zone")]
+    words = []
+
+    if line.kind == "rule" or (field.key == "from" and (line.kind == "mark" or (line.kind == "redirect" and config.switches[name].kind == "linux"))):
+        words.append(f"{ROUTER}  the {'host' if config.switches[name].kind == 'linux' else 'router'} itself")
+
+    if line.kind == "rule" or (field.key == "from" and line.kind in ("mark", "redirect")):
+        words.append(f"{ANY}  every zone")
+
+    return once(words[:1] + zones + words[1:])
+
+
+def address_entries(config, name, there, alone):
+    """Return the names for addresses, and the networks of a device.
+
+    ALONE is for a field that takes one host only.
+    """
+    names = [f"@{line.name}  {line['is']}" for line in config.of_kind("address") if not (alone and ("," in line["is"] or "/" in line["is"]))]
+    return once(names + ([] if alone else networks_of(config.of_kind("network", name) + there("network"))))
+
+
+def own_addresses(config, name, state):
+    """Return the addresses that a device has itself."""
+    found = [f"{part.partition('/')[0]}  {line.name}" for line in config.of_kind("network", name) if "/" in line["address"] for part in line.list("address")]
+    return once(found + [f"{part.partition('/')[0]}  {port}" for port, values in (state.facts.get("interfaces", {}) if state else {}).items() if port != "lo" for part in values])
+
+
+def mark_entries(config):
+    """Return the marks that are in use, by what sets them."""
+    return once([f"{line['set']}  as {line.key}" for line in config.of_kind("mark")])
+
+
 def interfaces(state):
     """Return the ports and the other interfaces of a device."""
     if not state:
         return []
+
+    if "interfaces" in state.facts:
+        return [f"{name}  {', '.join(values)}".rstrip() for name, values in state.facts["interfaces"].items() if name != "lo"]
 
     names = [f"{port}  port" for port in state.ports]
     names += [f"{name}  VLAN device" for name in state.facts.get("virtual", ())]
@@ -187,8 +230,20 @@ def suggest(work, name, line, field, there):
         return once(interfaces(state))
 
     if key in ("from", "to"):
-        zones = [one.name for one in config.of_kind("zone", name)] + [one.name for one in there("zone")]
-        return once((["router  the router itself"] if line.kind == "rule" else []) + zones + (["any  every zone"] if line.kind == "rule" else []))
+        return zones_for(config, name, line, field, there)
+
+    if key == "interfaces":
+        return once(interfaces(state) + (["*  all that are in no other zone"] if config.switches[name].kind == "linux" else []))
+
+    if key == "is":
+        hosts = [f"{split_address(switch.address)[0]}  {switch.name}" for switch in config.switches.values() if not is_ip(split_address(switch.address)[0])]
+        return once(networks_of(config.of_kind("network")) + hosts)
+
+    if key in ("set", "mark"):
+        return mark_entries(config)
+
+    if key == "networks" and config.switches[name].kind == "linux":
+        return []
 
     if key in ("network", "networks"):
         found = [one.name for one in config.of_kind("network", name)] + [one.name for one in there("network")]
@@ -224,8 +279,11 @@ def suggest(work, name, line, field, there):
     if key == "routes":
         return once(networks_of(config.of_kind("network", line.device) + (there("network") if line.device == name else [])))
 
-    if key in ("src", "dst") and line.kind == "rule":
-        return once(networks_of(config.of_kind("network", name) + there("network")))
+    if key in ("src", "dst", "host") and line.kind in FIREWALL:
+        return address_entries(config, name, there, key == "host")
+
+    if key == "address" and line.kind == "nat":
+        return own_addresses(config, name, state)
 
     # An address inside a tunnel is always one of its own
     if key == "address" and line.kind != "network":
