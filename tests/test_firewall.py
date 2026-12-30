@@ -2,7 +2,10 @@
 """Tests of the firewall of all devices: python3 tests/test_firewall.py"""
 
 import os
+import shutil
+import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -10,10 +13,13 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 # The path has to be set before these can be found
 import test_openwrt  # noqa: E402
+from fake_linux import FakeLinux  # noqa: E402
 
 from nclib import uci  # noqa: E402
+from nclib.drivers.linux import Linux  # noqa: E402
 from nclib.lines import Line, read_line  # noqa: E402
-from nclib.model import ConfigError  # noqa: E402
+from nclib.model import ConfigError, SwitchError  # noqa: E402
+from nclib.nft import chains_that_drop  # noqa: E402
 
 
 class Common(test_openwrt.Case):
@@ -238,6 +244,211 @@ class OnOpenWrt(Common):
         self.assertEqual(self.texts(), [])
         self.config.put(Line("zone", "gw/zone/vpn", {"interfaces": "*", "input": "accept", "output": "accept", "forward": "reject"}))
         self.assertIn("for Linux hosts", self.plan().errors[0])
+
+
+class OnLinux(Common):
+    """The same lines as a table of nftables."""
+
+    def setUp(self):
+        super().setUp()
+        self.host = FakeLinux("vm")
+        self.addCleanup(self.host.close)
+        os.environ["NETCONFIG_SSH"] = os.path.join(HERE, "fake_linux.py")
+        self.config.put_switch("vm", self.host.address, {"type": "linux"})
+        times = (Linux.settle_s, Linux.undo_s)
+        self.addCleanup(lambda: (setattr(Linux, "settle_s", times[0]), setattr(Linux, "undo_s", times[1])))
+        Linux.settle_s, Linux.undo_s = 0, 30
+
+    def zones(self):
+        """Give the host two zones."""
+        self.put_line("vm/zone/lan interfaces=eth0,wg* input=accept output=accept forward=accept")
+        self.put_line("vm/zone/wan interfaces=* input=drop output=accept forward=drop masq=yes mss=yes")
+
+    def text(self):
+        """Return the file that the host would get, without its head."""
+        plan = self.plan("vm")
+        self.assertEqual(plan.errors, [])
+        self.takes(plan.text)
+        return "\n".join(line.strip() for line in plan.text.splitlines() if not line.startswith("#"))
+
+    def takes(self, text):
+        """Let the real nft look at it, where there is one."""
+        if shutil.which("nft") and shutil.which("unshare") and not subprocess.run(["unshare", "-rn", "nft", "list", "ruleset"], capture_output=True, check=False).returncode:
+            done = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True, check=False)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_nothing(self):
+        state = self.work.refresh("vm")
+        self.assertEqual((state.firmware, state.hostname, state.saved), ("Alpine Linux v3.25", "vm", True))
+        self.assertEqual(self.texts("vm"), [])
+
+    def test_deploy_save_and_remove(self):
+        self.zones()
+        self.put_line("vm/rule/ssh do=accept from=any to=router proto=tcp port=22")
+        self.assertEqual(self.texts("vm")[2], "rule ssh: new, do accept, from any, to router, proto tcp, port 22")
+        self.apply("vm")
+        self.assertIn("table inet netconfig {", self.host.read("nft"))
+        self.assertEqual(self.host.read("etc/netconfig/firewall.nft"), "")
+        self.assertEqual(self.work.saved("vm"), (False, ["firewall"]))
+        self.assertEqual(self.texts("vm"), [])
+        self.work.save("vm")
+        self.assertEqual(self.host.read("etc/netconfig/firewall.nft"), self.host.read("run/netconfig/firewall.nft"))
+        self.assertTrue(os.path.exists(self.host.path("etc/runlevels/boot/netconfig-fw")))
+        self.assertTrue(os.access(self.host.path("etc/init.d/netconfig-fw"), os.X_OK))
+        self.assertEqual(self.work.refresh("vm").saved, True)
+
+        # The scripts of the service are at least good for a shell
+        for path in ("etc/init.d/netconfig-fw", "etc/netconfig/load"):
+            self.assertEqual(subprocess.run(["sh", "-n", self.host.path(path)], check=False).returncode, 0)
+
+        # After a restart the service loads it, and netconfig knows it again
+        os.unlink(self.host.path("nft"))
+        shutil.rmtree(self.host.path("run/netconfig"))
+        self.assertEqual(len(self.texts("vm")), 3)
+        environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
+        subprocess.run(["sh", self.host.path("etc/netconfig/load")], check=True, env=environment)
+        self.assertEqual(self.texts("vm"), [])
+
+        self.config.put(read_line("firewall.conf", "vm/rule/ssh do=accept from=lan to=router proto=tcp port=22,2222", "test"))
+        self.assertEqual(self.texts("vm"), ["rule ssh: from any to lan, port 22 to 22,2222"])
+
+        for line in list(self.config.lines_of["firewall.conf"].values()):
+            self.config.drop(line)
+
+        self.assertEqual(self.texts("vm"), ["zone lan: removed", "zone wan: removed", "rule ssh: removed"])
+        self.apply("vm", save=True)
+        self.assertEqual(self.host.read("nft"), "")
+        self.assertFalse(os.path.exists(self.host.path("etc/netconfig/firewall.nft")))
+        self.assertFalse(os.path.exists(self.host.path("etc/runlevels/boot/netconfig-fw")))
+
+    def test_goes_back(self):
+        """A rule that shuts netconfig out does not stay."""
+        self.zones()
+        self.apply("vm")
+        before = self.host.read("nft"), self.host.read("run/netconfig/firewall.nft")
+        Linux.undo_s = 3
+        self.put_line("vm/rule/shut do=drop from=any to=router proto=tcp port=22")
+
+        with self.assertRaisesRegex(SwitchError, "not reached|as it was before"):
+            self.apply("vm")
+
+        for _ in range(100):
+            if os.path.exists(self.host.path("run/netconfig/try/undone")):
+                break
+
+            time.sleep(0.1)
+
+        self.assertEqual((self.host.read("nft"), self.host.read("run/netconfig/firewall.nft")), before)
+
+    def test_somebody_else(self):
+        self.host.write("nft", "table ip other {\n\tchain x {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n")
+        self.zones()
+        plan = self.plan("vm")
+        self.assertTrue(any("ip other (input)" in text for text in plan.warnings))
+        self.apply("vm")
+        self.assertIn("table ip other {", self.host.read("nft"))
+        self.host.write("nft", self.host.read("nft").replace("masquerade", "accept"))
+        self.assertEqual(self.texts("vm"), ["the table there was changed by somebody else: loaded again"])
+        self.apply("vm")
+        self.assertIn("masquerade", self.host.read("nft"))
+        self.put_line("vm/mark/x set=1 from=router user=999.net".replace("999.net", "x"))
+        self.put_line("vm/rule/x do=accept from=lan to=wan log=999.net")
+
+        with self.assertRaisesRegex(SwitchError, "nftables does not take it: Error: it does not take that"):
+            self.apply("vm")
+
+    def test_import(self):
+        self.zones()
+        self.put("addresses.conf", "admins is=10.0.20.5")
+        self.put_line("vm/rule/b do=accept from=lan to=router src=@admins  About it")
+        self.put_line("vm/rule/a do=drop from=lan to=router log=\"no: \"")
+        self.apply("vm")
+
+        for line in list(self.config.lines_of["firewall.conf"].values()):
+            self.config.drop(line)
+
+        self.config.drop(self.config.lines_of["addresses.conf"]["admins"])
+        self.assertEqual(self.work.import_switch("vm", ""), [])
+        self.assertEqual(self.keys("rule", "vm"), ["vm/rule/b", "vm/rule/a"])
+        self.assertEqual(self.texts("vm"), [])
+        self.put("addresses.conf", "admins is=10.0.20.5,10.0.20.6")
+        self.assertEqual(self.texts("vm"), ["@admins: 10.0.20.5 to 10.0.20.5,10.0.20.6"])
+
+    def test_filter(self):
+        self.zones()
+        self.put_line("vm/zone/dmz interfaces=wg9 input=reject output=accept forward=reject")
+        self.put_line("vm/rule/no do=drop from=dmz to=router")
+        self.put_line("vm/rule/ssh do=accept from=any to=router proto=tcp port=22,20-23 src=10.0.0.0/8,2001:db8::/32 limit=5/min log=yes")
+        self.put_line("vm/rule/ping do=accept from=wan to=router proto=icmp icmp=echo-request,3/4 family=ipv4")
+        self.put_line("vm/rule/out do=reject from=router to=wan proto=tcp port=25")
+        self.put_line("vm/forward/lan-wan from=lan to=wan")
+        text = self.text()
+
+        # wg9 is no part of wg*, and * is all that nobody else has
+        self.assertIn('iifname "eth0" jump input_lan\niifname "wg*" iifname != "wg9" jump input_lan', text)
+        self.assertIn('iifname != "eth0" iifname != "wg*" iifname != "wg9" jump input_wan', text)
+
+        # In the chain of a zone the rules are in the order of the file
+        dmz = text[text.index("chain input_dmz"):text.index("chain forward_dmz")]
+        self.assertLess(dmz.index("rule/no"), dmz.index("rule/ssh"))
+        self.assertIn('ip saddr 10.0.0.0/8 meta l4proto 6 th dport 20-23 limit rate 5/minute counter log prefix "ssh: " accept', dmz)
+        self.assertIn('ip6 saddr 2001:db8::/32 meta l4proto 6', dmz)
+        self.assertIn('icmp type 8 counter accept comment "rule/ping"\nicmp type 3 icmp code 4', text.replace("meta nfproto ipv4 ", ""))
+        self.assertNotIn("icmpv6 type 128", text)
+        self.assertIn('meta l4proto 6 th dport 25 counter jump refuse comment "rule/out"', text[text.index("chain output_wan"):])
+
+    def test_nat_and_marks(self):
+        self.zones()
+        self.put_line("vm/redirect/web from=wan proto=tcp port=80 to=lan host=10.0.20.5 toport=8080")
+        self.put_line("vm/redirect/all from=wan proto=any host=10.0.20.6 dst=198.51.100.8")
+        self.put_line("vm/redirect/six from=wan proto=tcp port=80 host=2001:db8::5 toport=81")
+        self.put_line("vm/redirect/dns from=router proto=udp port=53 host=10.0.20.53 mark=5")
+        self.put_line("vm/nat/keep do=keep to=wan dst=10.0.0.0/8")
+        self.put_line("vm/nat/fixed do=snat to=wan src=10.0.20.5 address=198.51.100.9")
+        self.put_line("vm/mark/vpn set=0x10/0xff from=lan src=10.0.20.0/24")
+        self.put_line("vm/mark/user set=11 from=router user=1000 proto=tcp port=443")
+        self.put_line("vm/mark/old set=12 from=router cgroup=1048577")
+        text = self.text()
+        self.assertIn("th dport 80 fib daddr type local counter dnat ip to 10.0.20.5:8080", text)
+        self.assertIn("ip daddr 198.51.100.8 counter dnat ip to 10.0.20.6 ", text)
+        self.assertIn("dnat ip6 to [2001:db8::5]:81", text)
+        self.assertIn("meta mark == 0x5 counter dnat ip to 10.0.20.53", text[text.index("chain dstnat_output"):])
+        self.assertLess(text.index("nat/keep"), text.index("masquerade"))
+        self.assertIn("counter snat ip to 198.51.100.9", text)
+        self.assertIn("meta mark set meta mark & 0xffffff00 | 0x10", text[text.index("chain mark_prerouting"):])
+        self.assertIn("meta skuid 1000 meta l4proto 6 th dport 443 counter meta mark set 0xb", text)
+        self.assertIn("meta cgroup 1048577 counter meta mark set 0xc", text)
+        self.assertIn("tcp option maxseg size set rt mtu", text)
+
+    def test_wrong(self):
+        self.put_line("vm/zone/lan networks=lan input=accept output=accept forward=accept")
+        self.assertIn("needs interfaces=", self.plan("vm").errors[0])
+        self.config.put(read_line("firewall.conf", "vm/zone/lan interfaces=eth0 input=accept output=accept forward=accept", "test"))
+        self.put_line("vm/rule/x do=accept from=dmz to=router")
+        self.assertIn("no zone dmz", self.plan("vm").errors[0])
+        self.config.drop(self.config.lines_of["firewall.conf"]["vm/rule/x"])
+        self.put_line("vm/zone/two interfaces=eth0 input=accept output=accept forward=accept")
+        self.assertIn("eth0 is in the zone lan already", self.plan("vm").errors[0])
+        self.host.write("uid", "1000")
+
+        with self.assertRaisesRegex(SwitchError, "has to be root"):
+            self.work.refresh("vm")
+
+    def test_backup(self):
+        self.zones()
+        self.apply("vm")
+        self.assertEqual(self.work.take_backups(["vm"], self.said.append), {})
+        first = self.work.backups.list("vm")[0]
+        name, data = self.work.backup_file(first)
+        self.assertTrue(name.endswith(".nft"))
+        self.assertIn(b"table inet netconfig {", data)
+        self.put_line("vm/forward/lan-wan from=lan to=wan")
+        self.apply("vm")
+        self.assertTrue(any(line.startswith("+") and "forward/lan-wan" in line for line in self.work.compare_backups(first)))
+
+    def test_others_that_drop(self):
+        text = "table ip filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy accept;\n\t\tjump mine\n\t}\n\tchain mine {\n\t\ttcp dport 1 drop\n\t}\n\tchain FORWARD {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tcomment \"drop\"\n\t}\n}\n"
+        self.assertEqual(chains_that_drop(text), ["ip filter (input)"])
 
 
 if __name__ == "__main__":

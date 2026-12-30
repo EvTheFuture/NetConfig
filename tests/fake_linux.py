@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""A stand-in for a Linux host with nftables, and for the ssh that goes to it.
+
+It is a directory with the few files that are read, like that of OpenWrt. The
+scripts run in the shell of this computer, with the paths moved into it.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PATHS = r"(?<![\w/.}])/(run/netconfig|run/systemd|etc/netconfig|etc/init\.d|etc/runlevels|etc/systemd|etc/os-release|proc/(?:sys|net|uptime|device-tree)|sys/class|sbin/openrc-run(?=[ \]]))"
+
+
+class FakeLinux:
+    """One host. Its address is the directory it lives in."""
+
+    def __init__(self, name):
+        self.name = name
+        self.top = tempfile.mkdtemp(prefix=f"nc-{name}-")
+        self.root = os.path.join(self.top, "root")
+        self.write("etc/os-release", 'NAME="Alpine Linux"\nPRETTY_NAME="Alpine Linux v3.25"\n')
+        self.write("proc/sys/kernel/hostname", name)
+        self.write("proc/uptime", "90061.5 1.0")
+        self.write("proc/sys/net/ipv4/ip_forward", "1")
+        self.write("sbin/openrc-run", "")
+        os.chmod(self.path("sbin/openrc-run"), 0o755)
+        self.write("etc/init.d/README", "")
+
+        for index, port in enumerate(("lo", "eth0", "eth1", "docker0")):
+            self.write(f"sys/class/net/{port}/ifindex", str(index))
+
+        with open(os.path.join(self.top, "ssh.json"), "w", encoding="utf-8") as handle:
+            json.dump({"linux": True}, handle)
+
+    def path(self, name):
+        """Return the path of a file of the host."""
+        return os.path.join(self.root, name)
+
+    def write(self, name, text):
+        """Write a file of the host."""
+        os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
+
+        with open(self.path(name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def read(self, name):
+        """Return a file of the host, empty when it is not there."""
+        if not os.path.exists(self.path(name)):
+            return ""
+
+        with open(self.path(name), encoding="utf-8") as handle:
+            return handle.read()
+
+    @property
+    def address(self):
+        """Return what goes into switches.conf."""
+        return "@" + self.top.replace("/", "%")
+
+    def close(self):
+        """Remove the directory."""
+        shutil.rmtree(self.top, ignore_errors=True)
+
+
+def ssh(words):
+    """Be ssh: the last two words are the address and the command."""
+    root = os.path.join(words[-2].lstrip("@").replace("%", "/"), "root")
+    loaded = os.path.join(root, "run/netconfig/firewall.nft")
+
+    # A rule with the name "shut" keeps netconfig out
+    if os.path.exists(loaded):
+        with open(loaded, encoding="utf-8") as handle:
+            if "rule/shut" in handle.read():
+                print("ssh: connect to host: Connection timed out", file=sys.stderr)
+                return 255
+
+    script = re.sub(PATHS, lambda match: f"{root}/{match.group(1)}", sys.stdin.read())
+    path = os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"]
+    environment = dict(os.environ, FAKE_ROOT=root, PATH=path)
+    return subprocess.run(["sh", "-s"], input=script, text=True, env=environment, check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(ssh(sys.argv[1:]))

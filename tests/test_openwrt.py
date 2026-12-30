@@ -95,6 +95,10 @@ class Case(unittest.TestCase):
         state = self.work.refresh((device or self.router).name)
         return next(one.options for one in uci.sections(state, package) if one.name == name)
 
+
+class Devices(Case):
+    """All that is not about the firewall alone."""
+
     # Reading and importing
 
     def test_read(self):

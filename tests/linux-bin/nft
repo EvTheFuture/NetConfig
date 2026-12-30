@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""A stand-in for nft: it keeps tables as text, and knows a word it refuses."""
+
+import os
+import re
+import sys
+
+STORE = os.path.join(os.environ["FAKE_ROOT"], "nft")
+BLOCK = re.compile(r"^table (\w+ \w+) \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
+
+
+def tables():
+    """Return the tables by name."""
+    if not os.path.exists(STORE):
+        return {}
+
+    with open(STORE, encoding="utf-8") as handle:
+        return {match.group(1): match.group(0) for match in BLOCK.finditer(handle.read())}
+
+
+def store(found):
+    """Keep the tables."""
+    with open(STORE, "w", encoding="utf-8") as handle:
+        handle.write("".join(found.values()))
+
+
+def main(words):
+    """Do what the words say."""
+    check = "-c" in words
+    words = [word for word in words if word not in ("-c", "-s")]
+    found = tables()
+
+    if words == ["--version"]:
+        print("nftables v1.1.6 (stand-in)")
+    elif words[:1] == ["-f"]:
+        with sys.stdin if words[1] == "-" else open(words[1], encoding="utf-8") as handle:
+            text = handle.read()
+
+        if "999.net" in text:
+            sys.exit("Error: it does not take that")
+
+        for name in re.findall(r"^delete table (\w+ \w+)$", text, re.MULTILINE):
+            found.pop(name, None)
+
+        # Comments are not kept, like in the real one
+        for match in BLOCK.finditer(re.sub(r"^#.*\n", "", text, flags=re.MULTILINE)):
+            found[match.group(1)] = match.group(0)
+
+        if not check:
+            store(found)
+    elif words[:2] == ["list", "table"]:
+        if " ".join(words[2:]) not in found:
+            sys.exit("Error: No such file or directory")
+
+        print(found[" ".join(words[2:])], end="")
+    elif words == ["list", "ruleset"]:
+        print("".join(found.values()), end="")
+    else:
+        sys.exit(f"Error: {words}")
+
+
+main(sys.argv[1:])

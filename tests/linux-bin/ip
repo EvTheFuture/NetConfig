@@ -1,0 +1,6 @@
+#!/bin/sh
+# A stand-in for ip: the addresses of a host with two cards and Docker
+echo '1: lo    inet 127.0.0.1/8 scope host lo'
+echo '2: eth0    inet 10.0.20.7/24 brd 10.0.20.255 scope global eth0'
+echo '3: eth1    inet 198.51.100.7/24 scope global eth1'
+echo '4: docker0    inet 172.17.0.1/16 scope global docker0'
