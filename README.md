@@ -32,6 +32,7 @@ cd NetConfig
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch |
+| `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
 | `t` | which port is in which VLAN |
 | `p` | what would change; changes nothing |
 | `u` | the same, then `d` deploys it, or `s` deploys it and saves it on the switch |
@@ -44,8 +45,9 @@ marks more than one. Anything else can still be typed, in the last row.
 
 Without the full screen: `netconfig --plan`, `--apply` (with
 `--save` to save it on the switch too), `--save`, `--table`,
-`--refresh`, `--status`, `--info`, `--import NAME --group GROUP`, each for the switches
-or stacks named, or for all.
+`--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
+each for the switches or stacks named, or for all. For one backup:
+`--compare`, `--restore`, `--export`.
 
 ## The files
 
@@ -220,7 +222,7 @@ go on without: then a password is kept in memory only.
   forgotten, clear it and type the logins again.
 - The key `l` changes and clears the password of a switch and the master
   password. Clearing the master password removes all saved logins, as nothing
-  could open them any more. The passwords on the switches stay as they are.
+  could open them any more; the [backups](#backups) stay. The passwords on the switches stay as they are.
 - The same without the full screen: `netconfig --forget NAME`, `--master` to
   change the master password, `--clear-master`.
 - Every switch has its own login: a password is asked for with the name of the
@@ -230,12 +232,61 @@ go on without: then a password is kept in memory only.
   next time it is asked for, and the new one is saved when it works.
 - Without `py3-cryptography` everything else works, but no login is saved.
 
+## Backups
+
+One is made before every deploy and every restore, and whenever you want: `b`
+shows those of the switch, of the marked ones, or on a VLAN group those of all.
+There `b` makes one, and Enter tells what can be done with the row:
+
+| | | Without the full screen |
+|---|---|---|
+| `b` | make a backup now (`B` in the overview: of every switch) | `--backup [NAME...]` |
+| | list them | `--backups [NAME...]` |
+| `c` | what is different: between two, or with the device as it is now. Passwords and keys are not shown, only that they are others | `--compare BACKUP [BACKUP]` |
+| `r` | give it back to the device | `--restore BACKUP` |
+| `x` | write the file that the web page of the device takes, **not encrypted** | `--export BACKUP [--to PATH]` |
+| `D` | delete it | |
+| `E` | encrypt all that are not yet | `--encrypt-backups` |
+
+BACKUP is the name in the list; the name of a switch is its newest one.
+
+- **Kept** are the last 20 of each device, in `~/.local/state/netconfig/backup/`.
+  Older ones are deleted when a new one is made.
+- **Encrypted** with the master password, like the logins. Each file opens with
+  that password alone, also on another computer or without `logins.enc`. What
+  and when it is of can be seen without it.
+- **Without a master password** they are not encrypted, only your user can read
+  them, and the list says so. The same goes for those of older versions of
+  netconfig. They stay like that until you press `E`.
+- **Changing the master password** encrypts the backups again with the new one.
+- **Clearing it** leaves them as they are: they still open, with the password
+  that was in use then. When it is forgotten nobody can open them, so export
+  what you need before.
+
+### A restore
+
+The device gets **all** its settings of that time back and restarts, like on
+its web page. Its address and its passwords are those of that time too.
+
+1. A backup of how it is now is made. No backup, no restore.
+2. The device gets the file. On OpenWrt changes that were not saved go, as the
+   file goes to the flash; files that are in no backup stay.
+3. netconfig waits for the restart, asks the device, and names what is not as
+   in the backup.
+
+Unlike a deploy nothing takes it back by itself, so think of how to reach the
+device when its address was another one. A backup of another model is refused.
+The files of netconfig stay as they are: `p` shows what is different then, `u`
+would deploy it again.
+
+An Omada switch probably puts in its file what it has **saved**, not what it
+runs. What was not saved is named with the backup, as far as it is known.
+
 ## What happens in a change
 
 1. The switch is asked again. When it is not as it was in the list you said
    yes to, nothing is done.
-2. Its settings and its own backup file go to
-   `~/.local/state/netconfig/backup/`. No backup, no change.
+2. A [backup](#backups) is made. No backup, no change.
 3. The changes, one at a time; the first one is looked at before the others.
    A port joins its new VLANs before it leaves the old ones.
 4. The switch is asked once more, whether all is as it should be. Only then
@@ -245,9 +296,6 @@ go on without: then a password is kept in memory only.
 A VLAN on a switch that is in none of its groups is named and left alone:
 nothing is ever deleted. A change that would leave no port with a link in the
 management VLAN is refused.
-
-The backups have the passwords and keys of the switch in them and are not
-encrypted. Only your user can read them.
 
 ## Saved or not
 
@@ -271,11 +319,15 @@ switch is asked. The address, QoS and the other settings are not.
 
 - LAGs: ports in one are left alone.
 - The address and the management VLAN of a new switch, in one go.
-- Port speed and state, and a restore of a backup from here.
+- Port speed and state.
 - On OpenWrt: fixed addresses for clients, preshared keys of WireGuard (one
   that is there stays), WiFi with a RADIUS server or as a client, PPPoE, the
   VLANs of swconfig. All of that is left alone.
 - Tried on real switches: reading. Changing has run against a stand-in only.
+- A restore has not been tried on any real device. For Omada switches it was
+  worked out from the web pages of the firmware and has run against a stand-in;
+  for OpenWrt it has also run with the programs of a 25.12 image, without a
+  real restart.
 - OpenWrt has run against a stand-in, and against the settings, the firewall
   and the ssh server of a 25.12 image. Not on a real device, so not with real
   radios, ports or tunnels.
@@ -289,6 +341,7 @@ has to have is in `nclib/drivers/__init__.py`.
 
 ```sh
 python3 tests/test_all.py
+python3 tests/test_backups.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_routes.py

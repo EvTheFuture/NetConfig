@@ -6,6 +6,7 @@ import shlex
 import subprocess
 
 from . import view
+from .backup_pages import BackupPages
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, parse_vid, write_private
 from .drivers import user_of
 from .known import ALONE, group_entries, location_entries, value_of
@@ -28,6 +29,8 @@ u       show what would change, then deploy it: with or without saving it on
         the switch
 s       save on the switch what it runs now. SAVED is NO when that is not
         what it was last saved with from here, ? when that is not known
+b  B    the backups of the switch: make one, compare, restore, export; on a
+        VLAN group those of all. B makes a backup of every switch now
 t       which port of the stack is in which VLAN
 g       the VLAN groups of the switch or the stack
 n       a new VLAN group
@@ -55,6 +58,10 @@ Of OpenWrt:     a add, Enter change, d the description, D remove, P the
                 password of a WiFi network, c the file for a phone, + and -
                 move a rule of the firewall. "not here" is on the device
                 only: Enter takes it into the files
+
+Of the backups: b makes one, Enter shows what can be done with the row: c
+                compare, r restore, x export, D delete. E encrypts all that
+                are not yet
 
 Nothing goes to a switch before you said yes to its list of changes. Each
 one is checked afterwards. Without saving, a restart of the switch can take
@@ -526,7 +533,7 @@ class Screen:
         self.work.load_cache()
 
 
-class Overview(RouterPages, Screen):
+class Overview(BackupPages, RouterPages, Screen):
     """The first page and the pages behind it."""
 
     def __init__(self, window, work):
@@ -854,9 +861,9 @@ class Overview(RouterPages, Screen):
             found = self.work.forget([name])
             self.note = f"{name}: the password is cleared" if found else f"{name}: no password was saved"
         elif key == "m":
-            self.work.change_master()
-            self.note = "the master password is changed"
-        elif self.show("Clear the master password?", ["All saved switch logins are removed with it.", "They have to be typed again."], confirm=True):
+            left = self.work.change_master()
+            self.note = "the master password is changed" + (f", but {len(left)} backups still have the old one" if left else ", for the backups too")
+        elif self.show("Clear the master password?", ["All saved switch logins are removed with it.", "They have to be typed again.", "", "The encrypted backups stay, and still need this password to be opened."], confirm=True):
             self.work.clear_master()
             self.note = "the master password and all saved logins are cleared"
 
@@ -1089,6 +1096,10 @@ class Overview(RouterPages, Screen):
             self.changes(names, key == "u")
         elif key == "s" and names:
             self.save(names)
+        elif key == "b":
+            self.backups(names or None)
+        elif key == "B":
+            self.make_backups(list(self.work.config.switches))
         elif key == "t" and stack:
             self.show(f"VLANs of {stack}", view.table_lines(self.work, stack))
         elif key == "g" and stack:
@@ -1135,7 +1146,7 @@ class Overview(RouterPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, t table, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, b backups, t table, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

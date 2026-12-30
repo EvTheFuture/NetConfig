@@ -11,6 +11,10 @@ check_name(name), and these methods, which raise SwitchError when it fails:
     apply(step)        make one plan.Step
     save()             keep the changes over a restart
 
+    restore(data, say) give the switch a backup file back and return when it has
+                       restarted; without this method the file can only be
+                       exported, for the web page of the switch
+
     probe(wait)        look if it answers at all, within WAIT seconds to connect;
                        only asked of a switch with more than one route
 

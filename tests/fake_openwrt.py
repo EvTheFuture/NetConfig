@@ -6,12 +6,14 @@ shell of this computer, with the paths moved into that directory and with
 tools from openwrt-bin/ in place of those of OpenWrt.
 """
 
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -166,6 +168,7 @@ class FakeOpenWrt:
             os.makedirs(os.path.join(self.root, path))
 
         self.write("proc/mounts", "")
+        self.write("proc/sys/kernel/random/boot_id", "first")
         self.write("board.json", json.dumps(dict(BOARD, hostname=name)))
 
         for package, text in {**FILES, **(files or {})}.items():
@@ -257,13 +260,27 @@ def ssh(words):
     root = os.path.join(top, "root")
 
     if words[-1].startswith("sysupgrade"):
-        sys.stdout.buffer.write(b"\x1f\x8bBACKUP")
+        packed = io.BytesIO()
+
+        with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+            for package in sorted(os.listdir(os.path.join(root, "etc/config"))):
+                archive.add(os.path.join(root, "etc/config", package), f"etc/config/{package}")
+
+        sys.stdout.buffer.write(packed.getvalue())
+        return 0
+
+    if "restore.tgz" in words[-1]:
+        os.makedirs(os.path.join(root, "tmp/netconfig"), exist_ok=True)
+
+        with open(os.path.join(root, "tmp/netconfig/restore.tgz"), "wb") as handle:
+            handle.write(sys.stdin.buffer.read())
+
         return 0
 
     # The paths of the device become those of the directory. A path inside of
     # another one, like flash/etc/config, is not touched
     script = sys.stdin.read()
-    script = re.sub(r"(?<![\w/.}])/(etc/config|tmp/netconfig|proc/mounts|sys/class/net)", root + r"/\1", script)
+    script = re.sub(r"(?<![\w/.}])/(etc/config|tmp/netconfig|proc/mounts|proc/sys|sys/class/net)", root + r"/\1", script)
     script = script.replace("mount --bind / ", f"mount --bind {root}/ ")
     path = os.path.join(HERE, "openwrt-bin") + ":" + os.environ["PATH"]
     environment = dict(os.environ, FAKE_ROOT=root, PATH=path, SSH_CONNECTION=f"10.0.20.9 50000 {how['server']} 22")

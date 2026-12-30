@@ -18,7 +18,7 @@ try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 except ImportError:
     # The rest of the program works without it, only nothing is remembered
-    AESGCM = None
+    AESGCM = InvalidTag = None
 
 FILE = "logins.enc"
 MIN_MASTER = 8
@@ -85,6 +85,10 @@ class Logins:
             return tuple(base64.b64decode(data[name], validate=True) for name in ("salt", "nonce", "data"))
         except (KeyError, OSError, TypeError, ValueError) as error:
             raise ConfigError(f"{self.path} cannot be read: {error}") from error
+
+    def saved_salt(self):
+        """Return what the key of the file is made with, None without a file."""
+        return self.load()[0] if self.exists else None
 
     def decrypt(self, key, salt, nonce, data):
         """Return the logins in the encrypted part."""

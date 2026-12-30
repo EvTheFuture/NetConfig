@@ -171,6 +171,48 @@ def info_lines(work, name):
     return lines
 
 
+def backup_rows(backups):
+    """Return backups as rows, the key is their id."""
+    width = max([10] + [len(backup.name) for backup in backups])
+    head = f"{'TAKEN':<16} {'AGO':>4}  {'DEVICE':<{width}} {'WHY':<17} {'FIRMWARE':<10} {'SIZE':>7}  ENCRYPTED"
+    rows = []
+
+    for backup in backups:
+        about = backup.about
+        taken = time.strftime("%Y-%m-%d %H:%M", time.localtime(backup.when))
+        firmware = (about.get("firmware") or "-").split(" ")[0]
+        text = f"{taken:<16} {age(backup.when):>4}  {backup.name:<{width}} {about.get('why') or '-':<17} {firmware:<10} {f'{(backup.size + 1023) // 1024} kB':>7}  {'yes' if backup.encrypted else 'NO'}"
+        colour, why = PLAIN, f"{backup.id}, {about.get('model') or 'model not known'}"
+
+        if backup.error:
+            colour, why = BAD, backup.error
+        elif not backup.encrypted:
+            colour = WARN
+            why += ": passwords and keys can be read in the file, E encrypts it"
+
+        if about.get("unsaved"):
+            why += f"; not saved on the switch then: {', '.join(about['unsaved'])}"
+
+        rows.append(("backup", backup.id, text, colour, why))
+
+    return head, rows
+
+
+def compare_lines(lines):
+    """Return what is different as (text, colour) lines."""
+    if not lines:
+        return [("Nothing is different.", GOOD)]
+
+    # A line that went away, and one that came
+    colours = {"-": BAD, "+": GOOD}
+    return [(line, colours.get(line[2:3], PLAIN) if line.startswith("  ") else PLAIN) for line in lines]
+
+
+def note_colour(text):
+    """Return the colour of a line that may be a warning."""
+    return WARN if text.startswith("[warn]") else PLAIN
+
+
 def marks_text(marks):
     """Return the VLANs of a port as short text: U 1 T 20-31."""
     parts = []

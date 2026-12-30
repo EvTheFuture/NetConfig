@@ -8,6 +8,7 @@ When netconfig does not come back after a change, to say that it still
 reaches the device, the device takes the change back by itself.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -209,6 +210,28 @@ rm -rf /tmp/netconfig/run
 part kept
 """
 
+# The way of LuCI: unpack it over the settings, then restart
+RESTORE = COMMON + r"""
+file=/tmp/netconfig/restore.tgz
+[ -d /tmp/netconfig/try ] && [ ! -d /tmp/netconfig/try/decided ] && fail "a change is being tried there, wait two minutes"
+[ "$(md5sum <"$file" | cut -d ' ' -f 1)" = "$SUM" ] || fail "the backup did not arrive as a whole, nothing was changed"
+names=$(tar -tzf "$file") || fail "it cannot read the backup, nothing was changed"
+boot=$(cat /proc/sys/kernel/random/boot_id)
+if mounted; then
+    # Else it would go to the copy in memory, and be gone with the restart
+    umount -l /etc/config || fail "the copy of the settings in memory is still in use, nothing was changed"
+    rm -rf /tmp/netconfig/run
+fi
+sysupgrade -r "$file" >/dev/null || fail "not all of the backup could be written, is the flash full? It was not restarted"
+# The list of what netconfig made has to fit to the settings
+echo "$names" | grep -q '^/*etc/config/netconfig$' || rm -f /etc/config/netconfig
+rm -f "$file"
+sync
+( sleep 2; reboot ) >/dev/null 2>&1 </dev/null &
+part "boot $boot"
+part restored
+"""
+
 
 def running(seconds):
     """Return how long a device runs, in words."""
@@ -237,6 +260,10 @@ class OpenWrt:
     # How long the device gets to load the settings, and waits to be reached
     settle_s = 6
     undo_s = UNDO_S
+
+    # How long a restart may take, and how often to look
+    restart_s = 300
+    look_s = 5
 
     def __init__(self, switch):
         self.switch = switch
@@ -285,8 +312,11 @@ class OpenWrt:
 
         return words + (["-p", str(port)] if port else []) + ["-l", self.user, "--", host]
 
-    def run(self, script, command="sh -s", timeout=TIMEOUT_S, wait=10):
-        """Run a script there and return its output as bytes."""
+    def run(self, script, command="sh -s", timeout=TIMEOUT_S, wait=10, data=b""):
+        """Run a script there and return its output as bytes.
+
+        Without a script COMMAND gets DATA as its input.
+        """
         if self.switch.through:
             self.switch.through.ensure()
 
@@ -308,7 +338,7 @@ class OpenWrt:
                 environment.update({"SSH_ASKPASS": helper, "SSH_ASKPASS_REQUIRE": "force", "NETCONFIG_ASKPASS": self.password})
 
             try:
-                done = subprocess.run([*self.command(wait), command], input=script.encode("utf-8"), capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
+                done = subprocess.run([*self.command(wait), command], input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True)
             except FileNotFoundError as error:
                 raise SwitchError("ssh is not installed (apk add openssh-client)") from error
             except subprocess.TimeoutExpired as error:
@@ -514,6 +544,43 @@ class OpenWrt:
             raise SwitchError("the device gave no backup file")
 
         return data
+
+    def restore(self, data, say):
+        """Unpack a backup there and restart, as the web page does it."""
+        say("giving it the backup, do not switch it off")
+        self.run("", "umask 077; mkdir -p /tmp/netconfig && cat >/tmp/netconfig/restore.tgz", data=data)
+        parts = self.parts(f"SUM={hashlib.md5(data).hexdigest()}\n" + RESTORE)
+
+        if "restored" not in parts:
+            raise SwitchError("it did not say if it took the backup")
+
+        boot = next(name[5:] for name in parts if name.startswith("boot "))
+        say(f"waiting for its restart, {self.restart_s // 60} minutes at most")
+        self.wait_restart(boot)
+
+    def wait_restart(self, boot):
+        """Wait until the device runs since another start than BOOT."""
+        end = time.monotonic() + self.restart_s
+        why = "no answer"
+
+        while time.monotonic() < end:
+            time.sleep(self.look_s)
+
+            try:
+                now = self.run("cat /proc/sys/kernel/random/boot_id\n", timeout=20).decode("ascii", "replace").strip()
+            except (LoginError, HostKeyError):
+                # It answers, with the logins or keys of the backup
+                return
+            except SwitchError as error:
+                why = str(error)
+                continue
+
+            if now and now != boot:
+                return
+
+            why = "it did not restart"
+
+        raise SwitchError(f"not reached after the restore ({why}). It has the address of the time of the backup now")
 
     # Changing
 

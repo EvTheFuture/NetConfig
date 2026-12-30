@@ -9,6 +9,8 @@ import json
 import os
 import shlex
 import sys
+import tarfile
+import uuid
 
 ROOT = os.environ["FAKE_ROOT"]
 CONFIG = os.path.join(ROOT, "etc/config")
@@ -239,6 +241,28 @@ def main():
                     pass
             elif os.path.exists(path):
                 os.unlink(path)
+    elif name == "sysupgrade":
+        # Only -r FILE gets here. It writes to the flash, or over what is
+        # mounted there when somebody forgot about that
+        if os.path.exists(os.path.join(ROOT, "full")):
+            sys.exit(1)
+
+        with tarfile.open(words[1]) as archive:
+            archive.extractall(ROOT, filter="data")
+
+        note("restored")
+    elif name == "reboot":
+        if os.path.exists(os.path.join(ROOT, "stuck")):
+            return
+
+        # What was mounted is gone, and what it runs is what is on the flash
+        if os.path.isdir(CONFIG + ".under"):
+            umount([CONFIG])
+
+        with open(os.path.join(ROOT, "proc/sys/kernel/random/boot_id"), "w", encoding="utf-8") as handle:
+            handle.write(str(uuid.uuid4()))
+
+        note("reboot")
     elif name == "ifup":
         note(f"ifup {words[0]}")
 

@@ -11,6 +11,7 @@ import re
 import secrets
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -59,6 +60,18 @@ class HttpError(SwitchError):
         super().__init__(f"{path}: HTTP {code}")
         self.code = code
         self.raw = raw
+
+
+class NoAnswer(SwitchError):
+    """Nothing came back, or nothing that can be read."""
+
+
+def form_file(name, data):
+    """Return a file as the form of a web page sends it, and its type."""
+    # With the names and the order of a browser, the switch reads it itself
+    boundary = "----WebKitFormBoundary" + secrets.token_hex(8)
+    head = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    return head.encode("ascii") + data + f"\r\n--{boundary}--\r\n".encode("ascii"), f"multipart/form-data; boundary={boundary}"
 
 
 def through_tunnel(tunnel, context):
@@ -116,6 +129,10 @@ class OmadaEs:
     TYPE = "omada-es"
     MAX_VLANS = 32
 
+    # How long a restore may take, as on the web page, and how often to look
+    restart_s = 240
+    look_s = 3
+
     @staticmethod
     def PORT(switch):
         """Return the port of the web page."""
@@ -171,14 +188,17 @@ class OmadaEs:
             if not isinstance(getattr(error.__cause__, "reason", None), ssl.SSLCertVerificationError):
                 raise
 
-    def fetch(self, path, body=None, timeout=TIMEOUT_S):
-        """Send one request and return the raw answer."""
+    def fetch(self, path, body=None, timeout=TIMEOUT_S, kind="application/json;charset=utf-8"):
+        """Send one request and return the raw answer.
+
+        A BODY of bytes is sent as it is, KIND tells what it is.
+        """
         if self.switch.through:
             self.switch.through.ensure()
 
-        data = None if body is None else json.dumps(body).encode("utf-8")
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode("utf-8")
         headers = {
-            "Content-Type": "application/json;charset=utf-8",
+            "Content-Type": kind,
             "Cache-Control": "no-cache",
             "X-Requested-With": "XMLHttpRequest",
             "SourceType": "switch_web",
@@ -199,15 +219,15 @@ class OmadaEs:
                 raw = b""
 
             raise HttpError(path, error.code, raw) from error
-        except OSError as error:
-            raise SwitchError(f"no answer: {getattr(error, 'reason', error)}") from error
+        except (OSError, http.client.HTTPException) as error:
+            raise NoAnswer(f"no answer: {getattr(error, 'reason', error)}") from error
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, **how):
         """Send one request and return the result of its JSON answer."""
         refused = None
 
         try:
-            raw = self.fetch(path, body)
+            raw = self.fetch(path, body, **how)
         except HttpError as error:
             # The reason can be in it, the web page looks there too
             refused = error
@@ -216,7 +236,7 @@ class OmadaEs:
         try:
             answer = json.loads(raw)
         except ValueError as error:
-            raise refused or SwitchError(f"{path}: the answer is not JSON") from error
+            raise refused or NoAnswer(f"{path}: the answer is not JSON") from error
 
         if not isinstance(answer, dict):
             raise refused or SwitchError(f"{path}: unexpected answer")
@@ -390,12 +410,80 @@ class OmadaEs:
 
     def backup(self):
         """Return the backup file the web page would download."""
+        # The page asks this before. Firmware 1.0.4 has another question, and
+        # would encrypt it with a password if it was told to
+        try:
+            self.call("/system_tools/get_backup_status")
+        except HttpError:
+            try:
+                self.call("/system_tools/post_backup_status", {"is_encrypt": "0", "password": ""})
+            except HttpError:
+                # Then the file itself tells if it is good
+                pass
+
         data = self.fetch("/system_tools/get_backup_file")
 
         if not data or data.lstrip()[:14] == b'{"error_code":':
             raise SwitchError("the switch gave no backup file")
 
         return data
+
+    def restore(self, data, say):
+        """Give the switch a backup file, as its web page does.
+
+        It takes over all of its settings and restarts by itself.
+        """
+        self.call("/system_tools/get_restore_status")
+
+        # Firmware 1.0.4 looks at the first bytes before it takes the rest
+        try:
+            body, kind = form_file("user-config.cfg", data[:100])
+            answer = self.call("/system_tools/check_restore_file_chunk", body, kind=kind)
+        except HttpError:
+            answer = {}
+
+        if answer.get("is_encrypted") == 1:
+            raise SwitchError("this backup file is encrypted by the switch itself: export it and use the web page")
+
+        body, kind = form_file("user-config.cfg", data)
+        say("giving it the backup, do not switch it off")
+
+        try:
+            self.call("/system_tools/post_restore_file", body, kind=kind, timeout=self.restart_s)
+        except NoAnswer:
+            # It may have restarted already, the web page does not wait for
+            # an answer either
+            pass
+
+        # The login ends with the restart
+        self.token = ""
+        self.wait_restart(say)
+
+    def wait_restart(self, say):
+        """Wait until the switch says that it restarted."""
+        end = time.monotonic() + self.restart_s
+        gone = False
+        say(f"waiting for its restart, {self.restart_s // 60} minutes at most")
+
+        while time.monotonic() < end:
+            time.sleep(self.look_s)
+
+            try:
+                done = self.call("/system_tools/get_restore_loop_status", timeout=10).get("reboot")
+            except NoAnswer:
+                gone = True
+                continue
+            except SwitchError as error:
+                if not gone and not isinstance(error, HttpError):
+                    raise SwitchError(f"the switch did not take the backup: {error}") from error
+
+                done = False
+
+            # It was away and answers again: that is a restart too
+            if done or gone:
+                return
+
+        raise SwitchError("not reached after the restore. It has the address of the time of the backup now" if gone else "the switch did not restart, so the backup may not be active")
 
     def apply(self, step):
         """Make one change."""

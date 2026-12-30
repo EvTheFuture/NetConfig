@@ -8,6 +8,7 @@ import os
 import time
 
 from . import uci
+from .backups import KEEP, Backups, Locked, compare, file_name
 from .config import GroupVlan, Port, locked, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
@@ -28,11 +29,16 @@ BUSY_S = 20
 class Work:
     """The switches of a configuration and what they last said."""
 
+    # How often a device is asked after its restart, and the seconds between
+    tries = 10
+    retry_s = 10
+
     def __init__(self, config, ask):
         """ASK gets a title and a question, and returns a password or nothing."""
         self.config = config
         self.ask = ask
         self.logins = Logins(config.path(FILE))
+        self.backups = Backups(os.path.join(state_dir(), "backup"), self.logins)
 
         # What was typed, by switch and user: a password is never tried on
         # another switch than the one it was typed for
@@ -376,7 +382,7 @@ class Work:
             return
 
         if not self.logins.exists:
-            master = self.new_master("Choose a master password to save the logins (empty: do not save)")
+            master = self.new_master("Choose a master password for the saved logins and backups (empty: do without)")
 
             if master:
                 self.logins.create(master)
@@ -446,7 +452,8 @@ class Work:
     def clear_master(self):
         """Forget the master password and every login that it opens.
 
-        It is not asked for, so this is the way out when it is forgotten.
+        It is not asked for, so this is the way out when it is forgotten. The
+        backups stay, and still open with it.
         """
         self.logins.clear()
         self.passwords = {}
@@ -454,14 +461,19 @@ class Work:
         self.without_saved = not self.logins.usable
 
     def change_master(self):
-        """Encrypt the saved logins with a new master password."""
+        """Encrypt the saved logins and the backups with a new master password.
+
+        Returns the backups that still have the old one.
+        """
         self.open_logins()
         master = self.new_master("The new master password (empty: keep the old one)")
 
         if not master:
             raise Cancelled()
 
+        old = self.logins.key, self.logins.salt
         self.logins.create(master)
+        return self.backups.renew(*old)
 
     def keep(self, name, state):
         """Remember what a switch said, on the disk too."""
@@ -513,14 +525,19 @@ class Work:
         if not state or not state.settings or not record:
             return None, []
 
-        # JSON has text keys only
-        now = json.loads(json.dumps(state.settings))
-        differ = [key for key, value in now.items() if key in record["settings"] and record["settings"][key] != value]
+        differ = self.differs(state, record)
 
         if differ:
             return False, differ
 
         return (True if record["saved"] else None), []
+
+    @staticmethod
+    def differs(state, record):
+        """Return what a switch runs that is not in a record."""
+        # JSON has text keys only
+        now = json.loads(json.dumps(state.settings))
+        return [key for key, value in now.items() if key in record["settings"] and record["settings"][key] != value]
 
     def save(self, name):
         """Save on the switch what it runs now."""
@@ -623,7 +640,7 @@ class Work:
                 say(f"{name}: nothing to change")
                 return
 
-            self.backup(name, driver, state, say)
+            self.backup(name, driver, state, say, "before a deploy")
             at_once = getattr(driver, "AT_ONCE", False)
             state = (self.deploy if at_once else self.step_by_step)(name, driver, plan, say)
             self.keep(name, state)
@@ -725,16 +742,275 @@ class Work:
 
         return state
 
-    def backup(self, name, driver, state, say):
-        """Keep how the switch is now, before anything is changed."""
-        base = os.path.join(state_dir(), "backup", f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
-        write_private(base + ".json", json.dumps(state.to_json(), indent=1))
+    # Backups
+
+    def snapshot(self, name, driver, state, why):
+        """Return what a backup is made of: about it, the state, the file."""
+        switch = self.config.switches[name]
+        record = self.record(name)
+        about = {"address": switch.address, "kind": switch.kind, "model": state.model, "firmware": state.firmware, "why": why}
+
+        # The file of a switch is likely what it saved, not what it runs. That
+        # of an OpenWrt device is always what it runs
+        if state.saved is None and record:
+            about["unsaved"] = self.differs(state, record)
+
+        # As it is read from a file, where all keys are text
+        return about, json.loads(json.dumps(state.to_json())), driver.backup()
+
+    def backup(self, name, driver, state, say, why, spare=()):
+        """Keep how the switch is now, before anything is changed.
+
+        The oldest ones go, but not those with an id in SPARE.
+        """
+        self.unlock()
 
         try:
-            write_private(base + ".cfg", driver.backup())
-            say(f"{name}: backup in {base}.cfg")
-        except SwitchError as error:
+            made = self.backups.add(name, *self.snapshot(name, driver, state, why))
+        except (ConfigError, SwitchError) as error:
             raise SwitchError(f"no backup, so nothing was changed: {error}") from error
+
+        say(f"{name}: backup in {made.path}" + ("" if made.encrypted else ", NOT encrypted: there is no master password"))
+
+        try:
+            gone = self.backups.prune(name, (made.id, *spare))
+        except ConfigError as error:
+            # The new one is there, that is what counts
+            say(f"{name}: {error}")
+            return made
+
+        if gone:
+            say(f"{name}: {len(gone)} older backups deleted, the last {KEEP} are kept")
+
+        return made
+
+    def look(self, name, what):
+        """Log in to a switch, read it, and return WHAT(driver, state)."""
+        driver = None
+
+        try:
+            driver = self.connect(name)
+            state = driver.read()
+            self.keep(name, state)
+            return what(driver, state)
+        except SwitchError as error:
+            self.failed[name] = str(error)
+            raise
+        finally:
+            self.leave(driver)
+
+    def take_backups(self, names, say):
+        """Make a backup of switches; return what went wrong, by switch.
+
+        One that does not answer does not stop the others.
+        """
+        self.unlock()
+        wrong = {}
+
+        for name in names:
+            say(f"{name}: making a backup...")
+
+            try:
+                self.look(name, lambda driver, state, name=name: self.backup(name, driver, state, say, "by hand"))
+            except Cancelled:
+                raise
+            except (ConfigError, SwitchError) as error:
+                wrong[name] = str(error).removeprefix("no backup, so nothing was changed: ")
+                say(f"{name}: no backup: {wrong[name]}")
+
+        return wrong
+
+    def open_backup(self, backup):
+        """Return the state and the file in a backup, asking for what opens it."""
+        try:
+            return self.backups.read(backup)
+        except Locked:
+            pass
+
+        if not self.logins.usable:
+            raise ConfigError("encrypted backups need a package: apk add py3-cryptography")
+
+        # Most have the master password of now
+        try:
+            same = not self.logins.is_open and self.logins.saved_salt() == self.backups.salt_of(backup)
+        except ConfigError:
+            # The file with the logins is damaged, the backup is not
+            same = False
+
+        if same:
+            self.open_logins()
+            return self.backups.read(backup)
+
+        question = f"The master password that was in use on {time.strftime('%Y-%m-%d', time.localtime(backup.when))} (empty: stop)"
+        first = question
+
+        while True:
+            master = self.ask(f"Open {backup.id}", first)
+
+            if not master:
+                raise Cancelled()
+
+            if self.backups.unlock(backup, master):
+                return self.backups.read(backup)
+
+            first = "Wrong, or the backup is damaged. " + question
+
+    def compare_backups(self, old, new=None):
+        """Return what is different in NEW against OLD, as lines.
+
+        Without NEW it is the device as it is now, nothing is kept of it.
+        """
+        before = self.open_backup(old)
+
+        if new:
+            return compare(before, self.open_backup(new))
+
+        if old.name not in self.config.switches:
+            raise ConfigError(f"{old.name} is not in switches.conf any more")
+
+        return compare(before, self.look(old.name, lambda driver, state: self.snapshot(old.name, driver, state, "")[1:]))
+
+    def backup_file(self, backup):
+        """Return the name and the content for the web page of the device."""
+        data = self.open_backup(backup)[1]
+        return file_name(backup, data), data
+
+    def export_backup(self, backup, path):
+        """Write the file for the web page, NOT encrypted; return its path."""
+        name, data = self.backup_file(backup)
+        path = os.path.abspath(os.path.expanduser(path or "."))
+        path = os.path.join(path, name) if os.path.isdir(path) else path
+
+        if os.path.exists(path):
+            raise ConfigError(f"{path} is there already, it is left as it is")
+
+        if not os.path.isdir(os.path.dirname(path)):
+            raise ConfigError(f"there is no directory {os.path.dirname(path)}")
+
+        try:
+            write_private(path, data)
+        except OSError as error:
+            raise ConfigError(f"{path} could not be written: {error}") from error
+
+        return path
+
+    def encrypt_backups(self):
+        """Encrypt the backups that are not; return how many it were."""
+        if not self.logins.usable:
+            raise ConfigError("encrypted backups need a package: apk add py3-cryptography")
+
+        plain = [backup for backup in self.backups.list() if not backup.encrypted and not backup.error]
+
+        if plain:
+            # Asked for again when it was left empty before
+            self.without_saved = False
+            self.unlock()
+
+            if not self.logins.is_open:
+                raise Cancelled()
+
+        for backup in plain:
+            self.backups.encrypt(backup)
+
+        return len(plain)
+
+    def restore_notes(self, backup):
+        """Return what to know before a backup is restored, as lines.
+
+        It is refused here already when it cannot be done.
+        """
+        name = backup.name
+        switch = self.config.switches.get(name)
+
+        if backup.error:
+            raise ConfigError(backup.error)
+
+        if not switch:
+            raise ConfigError(f"{name} is not in switches.conf any more: add it, or export the backup")
+
+        if not hasattr(driver_of(switch), "restore"):
+            raise ConfigError(f"netconfig cannot restore this kind of device ({switch.kind}): export the backup, and use its web page")
+
+        self.same_device(backup, switch.kind, self.states.get(name))
+        state = self.states.get(name)
+        made = time.strftime("%Y-%m-%d %H:%M", time.localtime(backup.when))
+        lines = [f"{name} gets ALL its settings of {made} back and RESTARTS: its network is away for some minutes.", "Its address, its logins and its passwords are those of that time again, too.", "Nothing takes this back by itself. A backup of how it is now is made first."]
+
+        if backup.about.get("address") not in (None, switch.address):
+            lines.append(f"[warn] It had another address then: {backup.about['address']}. netconfig looks for it at {switch.address}.")
+
+        if state and backup.about.get("firmware") not in (None, "", state.firmware):
+            lines.append(f"[warn] It had another firmware then: {backup.about['firmware']}. Now it has {state.firmware}.")
+
+        if backup.about.get("unsaved"):
+            lines.append(f"[warn] Not saved on the switch then, so likely not in the backup: {', '.join(backup.about['unsaved'])}.")
+
+        return lines + ["The files of netconfig stay as they are: p shows afterwards what is different from them."]
+
+    @staticmethod
+    def same_device(backup, kind, state):
+        """Refuse a backup of another kind or model of device."""
+        about = backup.about
+
+        if about.get("kind") not in (None, kind):
+            raise ConfigError(f"this is a backup of another kind of device ({about['kind']}, not {kind})")
+
+        if state and state.model and about.get("model") not in (None, "", state.model):
+            raise ConfigError(f"this is a backup of another model ({about['model']}, not {state.model})")
+
+    def restore(self, backup, say):
+        """Give a device a backup back, and look how it is afterwards."""
+        name = backup.name
+        self.restore_notes(backup)
+        old, data = self.open_backup(backup)
+
+        def give(driver, state):
+            self.same_device(backup, self.config.switches[name].kind, state)
+            self.backup(name, driver, state, say, "before a restore", (backup.id,))
+            driver.restore(data, lambda text: say(f"{name}: {text}"))
+
+        self.look(name, give)
+        state = self.come_back(name, say)
+
+        # It started with what it has saved
+        self.keep_saved(name, state)
+        lines = self.restored_differs(old, state)
+        say(f"{name}: restored, it answers again" + ("" if lines else " and is as it was then"))
+
+        for line in lines:
+            say(f"{name}: not as in the backup: {line}")
+
+        if self.config.vlans_of(self.config.switches[name]) and self.plan(name).steps:
+            say(f"{name}: the files of netconfig want something else, u would deploy that (p shows it, I takes over what the device has)")
+
+    def come_back(self, name, say):
+        """Ask a device that just restarted, which can take a little."""
+        for left in range(self.tries - 1, -1, -1):
+            try:
+                return self.refresh(name)
+            except (LoginError, LoginUnclear, Cancelled) as error:
+                raise SwitchError(f"the backup is restored and {name} answers, but the login failed: {error}. The password is that of the time of the backup") from error
+            except SwitchError as error:
+                if not left:
+                    raise SwitchError(f"the backup was given to {name}, but it is not reached: {error}") from error
+
+                say(f"{name}: it does not answer yet")
+                time.sleep(self.retry_s)
+
+        return None
+
+    @staticmethod
+    def restored_differs(old, state):
+        """Return what is not as in a backup after it was restored."""
+        now = json.loads(json.dumps(state.to_json()))
+        lines = []
+
+        for part in ("settings", "uci"):
+            for key, value in (old.get(part) or {}).items():
+                if key in now[part] and now[part][key] != value:
+                    lines.append(key)
+
+        return lines
 
     def import_switch(self, name, group):
         """Take the VLANs of a switch into a group, and its ports.

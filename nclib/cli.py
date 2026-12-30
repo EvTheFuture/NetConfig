@@ -72,6 +72,48 @@ def refresh(work, names):
     return good
 
 
+def backup_command(work, options):
+    """Do what the options about backups say and return the exit code."""
+    if options.backups:
+        head, rows = view.backup_rows(work.backups.list(options.name or None))
+        print(f"{'BACKUP':<34} {head}")
+
+        for _, name, text, colour, _ in rows:
+            print(paint(f"{name:<34} {text}", colour))
+
+        return 0
+
+    if options.compare:
+        if len(options.compare) > 2:
+            raise ConfigError("--compare takes one backup, or two")
+
+        for text, colour in view.compare_lines(work.compare_backups(*map(work.backups.find, options.compare))):
+            print(paint(text, colour))
+
+        return 0
+
+    if options.export:
+        print(f"Not encrypted: {work.export_backup(work.backups.find(options.export), options.to)}")
+        return 0
+
+    if options.encrypt_backups:
+        print(f"{work.encrypt_backups()} backups encrypted.")
+        return 0
+
+    backup = work.backups.find(options.restore)
+    print(f"Restore {backup.id}?")
+
+    for text in work.restore_notes(backup):
+        print(paint(f"  {text}", view.note_colour(text)))
+
+    if input("Type yes: ") != "yes":
+        print("Nothing was changed.")
+        return 1
+
+    work.restore(backup, print)
+    return 0
+
+
 def command(work, options):
     """Do what the options say and return the exit code."""
     names = names_of(work.config, options.name)
@@ -103,6 +145,9 @@ def command(work, options):
                 print(paint(text, colour))
 
         return 0
+
+    if options.backup:
+        return 1 if work.take_backups(names, print) else 0
 
     if options.save and not options.apply:
         for name in names:
@@ -166,11 +211,18 @@ def main():
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
+    what.add_argument("--backup", action="store_true", help="make a backup of the switches now")
+    what.add_argument("--backups", action="store_true", help="list the backups, asks no switch")
+    what.add_argument("--compare", nargs="+", metavar="BACKUP", help="what is different between two backups, or between one and the switch as it is now. BACKUP is a name from --backups, or that of a switch for its newest one")
+    what.add_argument("--restore", metavar="BACKUP", help="give a switch a backup back: it asks before, and the switch restarts")
+    what.add_argument("--export", metavar="BACKUP", help="write the file for the web page of the switch, not encrypted")
+    what.add_argument("--encrypt-backups", action="store_true", help="encrypt the backups that are not")
     what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files, of an OpenWrt device its other settings too")
     what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
     parser.add_argument("--save", action="store_true", help="save on the switches what they run now; or what --apply made")
+    parser.add_argument("--to", metavar="PATH", help="the file or directory for --export, else the one you are in")
     parser.add_argument("--group", help="the VLAN group for --import")
     parser.add_argument("--route", default="auto", metavar="ROUTE", help="auto: the way that answers; or primary, alt, alt2...: this one alone, without trying the others")
     options = parser.parse_args()
@@ -182,7 +234,10 @@ def main():
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, lambda what, _: sys.exit(128 + what))
 
-    if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master):
+    if options.to and not options.export:
+        parser.error("--to goes with --export")
+
+    if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master or options.backup or options.backups or options.compare or options.restore or options.export or options.encrypt_backups):
         parser.error("--save goes alone or with --apply")
 
     try:
@@ -194,8 +249,12 @@ def main():
         work.tell = lambda text: print(text, file=sys.stderr)
 
         if options.master:
-            work.change_master()
-            print("The saved logins have the new master password.")
+            left = work.change_master()
+            print("The saved logins and the backups have the new master password.")
+
+            for backup in left:
+                print(paint(f"Still with the old one: {backup.id}", view.WARN))
+
             return 0
 
         if options.forget:
@@ -209,6 +268,8 @@ def main():
             if not work.logins.exists:
                 raise ConfigError("no logins are saved")
 
+            print("The encrypted backups stay, and still need this password to be opened.")
+
             if input("This removes the master password and ALL saved logins. Type yes: ") != "yes":
                 print("Nothing was removed.")
                 return 1
@@ -217,7 +278,10 @@ def main():
             print("The master password and all saved logins are removed.")
             return 0
 
-        if options.status or options.info or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
+        if options.backups or options.compare or options.restore or options.export or options.encrypt_backups:
+            return backup_command(work, options)
+
+        if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.apply or options.save or options.do_import:
             if not work.config.switches:
                 raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 

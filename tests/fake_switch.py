@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A stand-in for an ES210X-M2 with firmware 1.0.1, as far as it is known."""
 
+import copy
 import hashlib
 import http.server
 import json
+import re
 import threading
 
 PORTS = 10
@@ -30,6 +32,12 @@ class FakeSwitch:
         self.ignore_writes = False
         self.lose_after = None
         self.no_backup = False
+
+        # Firmware 1.0.4 asks about backups in another way
+        self.newer = False
+        self.backups = {}
+        self.restored = 0
+        self.refuse_restore = False
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -44,12 +52,56 @@ class FakeSwitch:
 
             def do_POST(self):
                 """Answer a question or make a change."""
-                size = int(self.headers["Content-Length"])
-                owner.answer(self, json.loads(self.rfile.read(size)))
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                form = re.fullmatch("multipart/form-data; boundary=(.+)", self.headers["Content-Type"])
+                owner.answer(self, owner.file_in(raw, form[1]) if form else json.loads(raw))
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.address = f"127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def file_in(raw, boundary):
+        """Return the file in a form, which has to be like that of a browser."""
+        head, _, rest = raw.partition(b"\r\n\r\n")
+        assert head.startswith(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename='.encode())
+        data, _, end = rest.rpartition(f"\r\n--{boundary}--\r\n".encode())
+        assert end == b""
+        return data
+
+    def system_tools(self, path, body):
+        """Return the raw answer about backups and restores."""
+        if path == "/system_tools/get_backup_status" and not self.newer:
+            return b'{"error_code": 0}'
+
+        if path == "/system_tools/post_backup_status" and self.newer:
+            assert body == {"is_encrypt": "0", "password": ""}
+            return b'{"error_code": 0}'
+
+        if path == "/system_tools/get_restore_status":
+            return b'{"error_code": 0, "result": {}}'
+
+        if path == "/system_tools/check_restore_file_chunk" and self.newer:
+            assert len(body) <= 100
+            return b'{"error_code": 0, "result": {"is_encrypted": 2}}'
+
+        if path == "/system_tools/get_backup_file":
+            if self.no_backup:
+                return b'{"error_code":1}'
+
+            data = f"BACKUP {len(self.backups)}".encode()
+            self.backups[data] = copy.deepcopy((self.vlans, self.pvids, self.password))
+            return data
+
+        if path == "/system_tools/post_restore_file":
+            if self.refuse_restore or body not in self.backups:
+                return b'{"error_code": 1}'
+
+            self.vlans, self.pvids, self.password = copy.deepcopy(self.backups[body])
+            self.restored += 1
+            return b'{"error_code": 0}'
+
+        return None
 
     def answer(self, handler, body):
         """Send what the switch says to one request."""
@@ -79,11 +131,14 @@ class FakeSwitch:
 
             return b'{"error_code": 0, "result": {"token": "tok"}}'
 
+        if path == "/system_tools/get_restore_loop_status":
+            return json.dumps({"error_code": 0, "result": {"reboot": bool(self.restored)}}).encode()
+
         if token != "tok":
             return b'{"error_code": 7405}'
 
-        if path == "/system_tools/get_backup_file":
-            return b'{"error_code":1}' if self.no_backup else b"BACKUP"
+        if path.startswith("/system_tools/"):
+            return self.system_tools(path, body)
 
         result = self.read(path) if body is None else self.write(path, body)
         return None if result is None else json.dumps({"error_code": 0, "result": result}).encode()
