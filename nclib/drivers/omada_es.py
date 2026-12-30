@@ -403,8 +403,9 @@ class OmadaEs(WebSwitch):
     def set_place(self, address, mask, gateway, vid):
         """Set both without being reached in between.
 
-        The VLAN goes first: when the switch takes that one only, a restart
-        surely takes it back.
+        The VLAN is sent first: when the switch takes that one only, a restart
+        takes it back. In which order it does them is up to the switch, both
+        are there by then.
         """
         bodies = {MANAGEMENT: {"management_vlan_id": str(vid)}, ADDRESS: self.address_body(address, mask, gateway)}
 

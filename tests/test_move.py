@@ -4,7 +4,9 @@
 import contextlib
 import io
 import os
+import socket
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -16,7 +18,7 @@ import test_all  # noqa: E402
 import test_web  # noqa: E402
 
 from nclib import cli, move  # noqa: E402
-from nclib.config import Config, GroupVlan  # noqa: E402
+from nclib.config import Config, GroupVlan, Switch  # noqa: E402
 from nclib.drivers.omada_es import OmadaEs  # noqa: E402
 from nclib.model import ConfigError, SwitchError  # noqa: E402
 from nclib.move import Move, read_target  # noqa: E402
@@ -153,7 +155,9 @@ class MoveTest(Quick, unittest.TestCase):
     def test_without_contact_in_between(self):
         self.through_another()
         self.move(save=True)
-        self.assertEqual([path for path, _ in self.new.writes], ["/qvlan/management_vlan_status", "/system_summary/ip_settings_status"])
+
+        # The stand-in has a thread for each request, so any can be first
+        self.assertEqual({path for path, _ in self.new.writes}, {"/qvlan/management_vlan_status", "/system_summary/ip_settings_status"})
         self.assertEqual((self.new.management, self.new.saved), (20, 1))
         self.assertEqual(Config().switches["sw2"].address, f"127.0.0.7:{self.port}")
 
@@ -183,6 +187,41 @@ class MoveTest(Quick, unittest.TestCase):
             Move(self.work, "sw2", read_target("127.0.0.7/8", "", 20)).run(self.said.append, True, lambda _: True)
 
         self.assertEqual(len(self.new.writes), 2)
+
+    def test_the_vlan_is_sent_first(self):
+        driver = self.work.connect("sw2")
+        self.addCleanup(self.work.leave, driver)
+        sent = []
+
+        with mock.patch.object(driver, "at_once", lambda requests, *_: sent.append(requests) or [b'{"error_code": 0}'] * 2):
+            driver.set_place("127.0.0.7", "255.0.0.0", "0.0.0.0", 20)
+
+        # First it is only asked
+        self.assertEqual([body for _, body in sent[0]], [None, None])
+        self.assertEqual([path for path, _ in sent[1]], ["/qvlan/management_vlan_status", "/system_summary/ip_settings_status"])
+
+    def test_they_arrive_together(self):
+        got = []
+
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def listen():
+                both = [server.accept()[0] for _ in range(2)]
+                early = [one.recv(4096) for one in both]
+                last = [one.recv(4096) for one in both]
+                got.extend(zip(early, last))
+
+                for one in both:
+                    one.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    one.close()
+
+            thread = threading.Thread(target=listen, daemon=True)
+            thread.start()
+            driver = OmadaEs(Switch("sw9", "127.0.0.1:%d" % server.getsockname()[1], {}))
+            self.assertEqual(driver.at_once([("/one", b"first"), ("/two", b"second")]), [b"ok", b"ok"])
+            thread.join(5)
+
+        # All but the last byte of both was there before
+        self.assertEqual([(early.split()[1], early[-4:], last) for early, last in got], [(b"/one", b"firs", b"t"), (b"/two", b"econ", b"d")])
 
     def test_not_taken_at_once(self):
         self.through_another()

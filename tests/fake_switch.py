@@ -61,6 +61,7 @@ class FakeSwitch:
                 owner.answer(self, owner.file_in(raw, form[1]) if form else json.loads(raw))
 
         self.handler = Handler
+        self.busy = threading.Lock()
         self.server = None
         self.open = False
         self.serve("127.0.0.1", 0)
@@ -154,7 +155,10 @@ class FakeSwitch:
     def answer(self, handler, body):
         """Send what the switch says to one request."""
         lost = self.lose_after is not None and len(self.writes) >= self.lose_after
-        raw = b"" if lost else self.reply(handler.path, body, handler.headers.get("Authorization"))
+
+        # A switch does one thing after the other too
+        with self.busy:
+            raw = b"" if lost else self.reply(handler.path, body, handler.headers.get("Authorization"))
 
         if raw is None or lost:
             handler.send_error(404 if raw is None else 500)
