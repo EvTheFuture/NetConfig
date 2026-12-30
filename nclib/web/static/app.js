@@ -641,6 +641,14 @@
         one.id = id;
         one.log = log;
         state.jobBox = one;
+
+        // A question that was faster than this box would be under it
+        if (state.questionBox) {
+            state.questionBox.node.close();
+            state.questionBox.node.showModal();
+            state.questionBox.node.querySelector("input").focus();
+        }
+
         followJob();
     }
 
