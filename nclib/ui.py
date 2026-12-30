@@ -1,6 +1,7 @@
 """The full screen: a frame, lists, and boxes over them."""
 
 import curses
+import ipaddress
 import os
 import shlex
 import subprocess
@@ -694,7 +695,7 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         wrong = ""
 
         while True:
-            address = self.prompt(title, wrong or "Its address and the length of the network, like 10.0.20.5/24", address)
+            address = self.prompt(title, wrong or f"The NEW address, like 10.0.20.5/24 (now {now.address})", address)
 
             if address is None:
                 return
@@ -705,12 +706,16 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             except ConfigError as error:
                 wrong = str(error)
 
-        gateway = self.pick(title, "Its gateway", gateway_entries(self.work, network), gateway, empty=True, none="None, only this network reaches it")
+        # The old one does not fit another network
+        if gateway and ipaddress.ip_address(gateway) not in network:
+            gateway = ""
+
+        gateway = self.pick(title, f"The NEW gateway (now {now.gateway or 'none'})", gateway_entries(self.work, network), gateway, empty=True, none="No gateway, only this network reaches it")
         known = management_entries(self.work, name, state)
 
         # With 802.1Q off there is no VLAN to choose
         if gateway is not None and known:
-            vid = self.pick(title, "The VLAN it is managed from", known, vid, only=True)
+            vid = self.pick(title, f"The NEW management VLAN (now {now.vid})", known, vid, only=True)
 
         if gateway is None or vid is None:
             return

@@ -2333,12 +2333,12 @@
         }
 
         const address = textInput(found.address);
-        const gateway = combo("Gateway", found.gateway, found.gateways);
-        const vlan = combo("VLAN", found.vlan, found.vlans, { only: true });
+        const gateway = combo("New gateway", found.gateway, found.gateways);
+        const vlan = combo("New management VLAN", found.vlan, found.vlans, { only: true });
         const self = box(`Move ${name}`, [
-            field("Its address and the length of the network", address, "Like 10.0.20.5/24"),
-            group("Its gateway", gateway, "Empty: none, only its own network reaches it"),
-            group("The VLAN it is managed from", vlan, "The computer that netconfig runs on has to get into it. What to do is shown before anything is changed"),
+            field("The new address, with the length of its network", address, `Like 10.0.20.5/24. Now it is ${found.address}`),
+            group("The new gateway", gateway, `Empty: no gateway, only the new network reaches it. Now it is ${found.gateway || "none"}`),
+            group("The new management VLAN", vlan, `Now it is ${found.vlan}. The computer that netconfig runs on has to get into it. What to do is shown before anything is changed`),
         ], [
             ["Go on", "primary", async () => await start("/api/place", { name, address: address.value.trim(), gateway: gateway.value(), vlan: vlan.value() }, true, self.wrong) ? undefined : false],
         ]);
