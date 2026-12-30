@@ -71,7 +71,7 @@ def switch_data(work, switch):
         "kind": switch.kind,
         "user": user_of(switch),
         "location": switch.location,
-        "groups": work.config.groups_of(switch),
+        "groups": switch.fw if switch.kind == "linux" else work.config.groups_of(switch),
         "asked": work.asked.get(name) if state else None,
         "model": state.model if state else "",
         "firmware": state.firmware.split(" ")[0] if state else "",

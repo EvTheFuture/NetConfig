@@ -21,7 +21,8 @@ from .view import text_width
 KEYS = """\
 Up Down PgUp PgDn Home End   move
 Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
-        device: its ports, networks, WiFi, WireGuard and firewall
+        device: its ports, networks, WiFi, WireGuard and firewall; a Linux
+        host: its firewall
 Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
 r  R    ask the switch how it is configured; R every switch
@@ -61,9 +62,10 @@ In the grid:    arrows move, Space makes a cell T (tagged), U (untagged) or
                 of it. Yellow is not on the switch yet, - is a VLAN that
                 the port leaves: p shows the changes and deploys them
 In the VLANs:   a add, d the description, Enter the name and the description
-Of OpenWrt:     a add, Enter change, d the description, D remove, P the
+Of OpenWrt and Linux hosts:
+                a add, Enter change, d the description, D remove, P the
                 password of a WiFi network, c the file for a phone, + and -
-                move a rule of the firewall. "not here" is on the device
+                move a rule, a NAT rule or a mark. "not here" is on the device
                 only: Enter takes it into the files
 
 Of the backups: b makes one, Enter shows what can be done with the row: c

@@ -11,7 +11,8 @@ plugins:
 | | |
 |---|---|
 | `type=omada-es` | TP-Link Omada ES switches, written for the ES210X-M2 with firmware 1.0.1 and 1.0.4: VLANs and ports |
-| `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, the firewall |
+| `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, [the firewall](#the-firewall) |
+| `type=linux` | [a Linux host with nftables](#linux-hosts), its firewall only |
 
 ## Quick start
 
@@ -213,7 +214,75 @@ gw/redirect/web      from=wan proto=tcp port=443 to=lan host=10.0.20.5
   before stays, unless its line says `remove=yes` (`D` asks). Sections that
   netconfig made are listed on the device in `/etc/config/netconfig`.
 
-### A change, and the way back
+## The firewall
+
+The same lines are for OpenWrt and for Linux hosts:
+
+```
+# addresses.conf: names, used as @NAME. The name of a device is one too
+admins        is=10.0.20.5,10.0.99.0/24
+web           is=10.0.20.10
+
+# firewall.conf
+gw/zone/lan          networks=lan input=accept output=accept forward=accept
+gw/zone/wan          networks=wan input=drop output=accept forward=drop masq=yes mss=yes
+gw/rule/ssh          do=accept from=lan to=router proto=tcp port=22 src=@admins
+gw/redirect/web      from=wan proto=tcp port=443 to=lan host=@web
+gw/nat/office        do=keep to=wan dst=10.0.50.0/24
+gw/nat/mail          do=snat to=wan src=10.0.20.25 address=198.51.100.25
+gw/mark/vpn          set=0x10/0xff from=lan src=10.0.20.40
+vm1/zone/lan         interfaces=eth0,wg* input=reject output=accept forward=reject
+
+[servers]
+rule/web             do=accept from=any to=router proto=tcp port=80,443
+rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
+```
+
+- **Groups**: the lines under `[servers]` go to every device with `fw=servers`
+  in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
+  first, and one with the same name takes the place of that of the group.
+- **Order**: the first rule that fits decides. OpenWrt looks at rules for all
+  zones before those of one zone; where that would change the result,
+  netconfig writes such a rule once for every zone, like `ssh (guest)`.
+- **NAT rules** decide which address others see: `masquerade`, `snat` to a
+  fixed one, or `keep` for no NAT. They come before `masq=yes` of the zone.
+- **Marks** are numbers on packets, for a route (`ip rule fwmark`) or for
+  `mark=` of another rule. `0x10/0xff` changes only the bits of `0xff`. Without
+  `to=` a mark is set before the way is chosen. All marks that fit are set, the
+  last one stays.
+- **Zones** have `networks=` of OpenWrt, or `interfaces=`, where a `*` at the
+  end is for all that begin like that. A line of a group may have both.
+- `forward=` of a zone is for what goes between its own interfaces. To another
+  zone only goes what a forward, a rule or a port forward lets through.
+
+On OpenWrt all of it is in the usual settings, so LuCI shows it: rules and
+marks under Traffic Rules, NAT rules under NAT Rules. Where OpenWrt takes one
+address or port only, a line becomes more than one, like `web (2)`.
+
+### Linux hosts
+
+`type=linux`, over ssh as root, or as `user=` with sudo or doas that ask for no
+password. The host needs nftables, nothing else is installed.
+
+- All rules are in a table of their own, `inet netconfig`. Tables of others,
+  like those of Docker or of iptables, stay as they are. They can still drop
+  what is let through here; a note names them.
+- What goes in and out by an interface in no zone is let through.
+  `interfaces=*` is all that no other zone has.
+- The table is replaced as a whole or not at all. When netconfig does not get
+  to the host again with a new connection, **the host takes the change back by
+  itself** after two minutes. Connections that are open stay open.
+- `s` saves: `/etc/netconfig/firewall.nft`, and a service `netconfig-fw` that
+  loads it when the host starts (OpenRC or systemd). Until then a restart
+  leaves the host without these rules.
+- Only here: `from=router` for port forwards, and marks by `user=` or
+  `cgroup=` of the program that sends.
+- `I` takes back what netconfig made there, not the rules of others.
+- A port forward without `dst=` is for the addresses of the host only. OpenWrt
+  takes everything that comes from the zone to that port. And what a zone with
+  `forward=drop` sends to another zone is dropped here, on OpenWrt refused.
+
+## A change on OpenWrt, and the way back
 
 All changes of a device are made at once, on a copy of its settings in memory
 that is mounted over `/etc/config`:
@@ -493,6 +562,12 @@ switch is asked. The address, QoS and the other settings are not.
 
 - The web page and its service have not been used with real devices.
 - LAGs: ports in one are left alone.
+- Firewall: taking over rules of nftables that others made, and routes that
+  use the marks.
+- The firewall of Linux hosts has not been used on a real host. Its rules were
+  tried with real packets against those that OpenWrt 25.12 makes of the same
+  lines, over IPv4. The service that loads them at the start was not started
+  by a real OpenRC or systemd.
 - The address and the management VLAN of a new switch, in one go.
 - Port speed and state.
 - On OpenWrt: fixed addresses for clients, preshared keys of WireGuard (one
@@ -517,6 +592,7 @@ has to have is in `nclib/drivers/__init__.py`.
 ```sh
 python3 tests/test_all.py
 python3 tests/test_backups.py
+python3 tests/test_firewall.py
 python3 tests/test_grid.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
