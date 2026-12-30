@@ -46,6 +46,9 @@ class FakeNetgear:
         self.ignore = ()
         self.sessions = set()
         self.login_error = "Login failure"
+
+        # What other firmware writes instead, on the pages about VLANs
+        self.other = {}
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -98,6 +101,10 @@ class FakeNetgear:
             handler.send_error(reply)
             return
 
+        if isinstance(reply, str) and "/dot1q/" in handler.path:
+            for old, new in self.other.items():
+                reply = reply.replace(old, new)
+
         raw = reply if isinstance(reply, bytes) else reply.encode("latin-1")
         handler.send_response(200)
         handler.send_header("Content-Length", str(len(raw)))
@@ -119,7 +126,7 @@ class FakeNetgear:
         error = ""
 
         if name == "vlan_port_cfg_rw":
-            return self.members(form)
+            return self.members(form or {})
 
         if name == "vlan_port_cfg":
             return self.members({}) if form is None else 405

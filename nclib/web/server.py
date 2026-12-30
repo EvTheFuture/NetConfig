@@ -570,6 +570,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The groups of a stack."""
         return data.group_choice(session.desk.work, self.stack(session, words.get("stack")))
 
+    def get_copy(self, session, words):
+        """The switches to copy from, or what a copy of one would write."""
+        work = session.desk.work
+        name = self.switch(session, words.get("name"))
+
+        if not words.get("source"):
+            return {"known": work.copy_sources(name)}
+
+        return {"notes": [{"text": text, "warn": text.startswith("[warn]")} for text in work.copy_plan(self.switch(session, words.get("source")), name)[2]]}
+
     def get_ways(self, session, words):
         """The ways to a switch, or the jump hosts for a new one."""
         name = words.get("name", "")
@@ -1131,6 +1141,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name in [switch.name for switch in config.stacks()[stack]]:
             switch = config.switches[name]
             config.put_switch(name, switch.address, dict(switch.options, groups=",".join(groups)))
+
+    def post_copy(self, session, body):
+        """Give a switch the VLANs and ports of another one, in the files."""
+        source, name = self.switch(session, body.get("source")), self.switch(session, body.get("name"))
+        session.desk.work.copy_ports(source, name)
+        self.audit(session, f"copied the ports of {source} to {name}")
 
     def post_stackname(self, session, body):
         """Give a stack another name."""

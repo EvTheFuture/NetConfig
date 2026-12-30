@@ -12,9 +12,11 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 from fake_netgear import FakeNetgear  # noqa: E402
 
+from fake_switch import FakeSwitch  # noqa: E402
+
 from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.drivers.netgear_gs import ports_in  # noqa: E402
-from nclib.model import LoginError, LoginUnclear, SwitchError  # noqa: E402
+from nclib.model import ConfigError, LoginError, LoginUnclear, SwitchError  # noqa: E402
 from nclib.ui import Overview  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -183,6 +185,109 @@ class Case(unittest.TestCase):
 
         # There is no user to ask for
         self.assertEqual(asked, list(texts))
+
+    def replaced(self, **vlans):
+        """Return an Omada switch in the files that gets the ports of gs1."""
+        everyone = {port: "U" for port in range(1, 11)}
+        new = FakeSwitch("sw1", vlans.get("vlans") or {1: ("VLAN1", everyone)})
+        new.management = 1
+        new.links = {10: "1Gbps"}
+        self.addCleanup(new.server.server_close)
+        self.switch.vlans[20] = ["lan", "Static", {1: "T", 2: "U"}]
+        self.switch.vlans[30] = ["guest_network_1", "Static", {1: "T", 3: "T"}]
+        self.switch.vlans[1][2].pop(2)
+        self.switch.vlans[1][2].pop(3)
+        self.switch.pvids[2] = 20
+        self.config.put_vlans("old", [])
+        self.config.put_switch("gs1", self.switch.address, {"type": "netgear-gs"})
+        self.config.put_switch("sw1", new.address, {})
+        self.work.refresh("sw1")
+        return new
+
+    def test_copy_to_an_omada(self):
+        new = self.replaced()
+
+        with self.assertRaisesRegex(ConfigError, "no VLANs in the files yet"):
+            self.work.copy_plan("gs1", "sw1")
+
+        self.work.import_switch("gs1", "old")
+        self.config.put_port("gs1", 2, "access=20", "Printer")
+        groups, ports, lines = self.work.copy_plan("gs1", "sw1")
+        self.assertEqual(groups, ["old"])
+        self.assertEqual([port[1:] for port in ports[:4]], [(1, "trunk", ""), (2, "access=20", "Printer"), (3, "tagged=30", ""), (4, "access=1", "")])
+        self.assertIn("[warn] VLAN 30: the name 'guest_network_1' does not fit", "\n".join(lines))
+        self.assertNotIn(("sw1", 1), self.config.ports)
+        self.work.copy_ports("gs1", "sw1")
+        self.assertIn("does not fit", self.work.plan("sw1").errors[0])
+
+        # What has to be different is changed in the files
+        self.config.put_vlans("old", [GroupVlan(30, "guest", "")])
+        self.config.put_port("sw1", 9, "tagged", "")
+        self.config.put_port("sw1", 10, "access=1", "")
+        self.work.refresh("sw1")
+        self.work.apply("sw1", [step.text for step in self.work.plan("sw1").steps], self.said.append, True)
+        self.assertEqual(new.vlans[20], ("lan", {1: "T", 2: "U", 9: "T"}))
+        self.assertEqual(new.vlans[30], ("guest", {1: "T", 3: "T", 9: "T"}))
+        self.assertEqual(new.vlans[1][1], {port: "U" for port in (1, 4, 5, 6, 7, 8, 10)})
+        self.assertEqual(new.pvids[2], 20)
+        self.assertEqual(self.switch.writes, [])
+
+    def test_copy_with_other_groups(self):
+        self.replaced()
+        self.work.import_switch("gs1", "old")
+
+        # Its own group has all of them, with other names, and one more
+        self.config.put_vlans("mine", [GroupVlan(20, "a", ""), GroupVlan(30, "b", ""), GroupVlan(50, "c", "")])
+        self.config.put_switch("sw1", self.config.switches["sw1"].address, {"groups": "mine"})
+        groups, ports, _ = self.work.copy_plan("gs1", "sw1")
+        self.assertEqual((groups, ports[0]), ([], ("sw1", 1, "tagged=20,30/untagged=1", "")))
+
+        # One is missing there, and another has two names
+        self.config.put_vlans("less", [GroupVlan(20, "a", "")])
+        self.config.put_switch("sw1", self.config.switches["sw1"].address, {"groups": "less"})
+
+        with self.assertRaisesRegex(ConfigError, "VLAN 20 is lan on gs1 and a on sw1"):
+            self.work.copy_ports("gs1", "sw1")
+
+    def test_copy_in_the_text_ui(self):
+        self.replaced()
+        self.work.import_switch("gs1", "old")
+        screen = Overview.__new__(Overview)
+        screen.work = self.work
+        shown = []
+        screen.pick = lambda title, question, known, **_: known[0]
+        screen.show = lambda title, lines, **_: shown.append(lines) or len(shown) > 1
+        screen.copy_from("sw1")
+        self.assertNotIn(("sw1", 2), self.config.ports)
+        screen.copy_from("sw1")
+        self.assertEqual(self.config.ports["sw1", 2].text, "access=20")
+
+    def test_other_headings(self):
+        for old, new in (("PVID Configured  (1 to 4093)", "PVID (1 to 4093)"), ("Interface", "<table><tr><td>Port</td></tr></table>")):
+            self.switch.other[old] = new
+
+        self.assertEqual(self.work.refresh("gs1").pvids, {port: 1 for port in range(1, 9)})
+
+    def test_page_as_text(self):
+        self.switch.other[".vlanId"] = ".otherId"
+        state = self.work.refresh("gs1")
+        self.assertEqual({vid: vlan.name for vid, vlan in state.vlans.items()}, {1: "Default", 2: "Voice_VLAN", 3: "Auto-Video"})
+        self.assertEqual(state.facts["builtin"], [1, 2, 3])
+
+    def test_unexpected_page_is_kept(self):
+        self.switch.other[">g"] = ">x"
+        self.switch.other[".vlanId"] = ".otherId"
+        self.switch.other["VALUE=\"Default\""] = "VALUE=\"?\""
+
+        with self.assertRaisesRegex(SwitchError, "not as expected.*pages/gs1.txt") as caught:
+            self.work.refresh("gs1")
+
+        with open(str(caught.exception).rpartition(" is in ")[2], encoding="utf-8") as handle:
+            text = handle.read()
+
+        self.assertIn("===== /switching/dot1q/vlan_cfg.html", text)
+        self.assertNotIn("10.0.0.8", text)
+        self.assertNotIn(self.password, text)
 
     def test_ports_in(self):
         self.assertEqual(ports_in("g1, g3-g5"), {1, 3, 4, 5})

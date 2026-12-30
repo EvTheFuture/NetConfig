@@ -8,9 +8,11 @@ these switches, so every change is read back.
 
 import html.parser
 import json
+import os
 import re
 import urllib.parse
 
+from ..config import state_dir, write_private
 from ..model import TAGGED, UNTAGGED, LoginError, LoginUnclear, State, SwitchError, Vlan
 from ..webswitch import HttpError, NoAnswer, WebSwitch
 
@@ -29,6 +31,13 @@ BACKUP = "/base/system/http_file_upload.html"
 # The page is asked for at the first address, and only takes forms at the other
 MEMBERS = "/switching/dot1q/vlan_port_cfg.html"
 MEMBERS_FORM = "/switching/dot1q/vlan_port_cfg_rw.html"
+
+# Another name for the page with the PVIDs, some firmware has only one of them
+PVIDS_READ = "/switching/dot1q/qnp_port_cfg.html"
+
+# What is kept to look at when a page is not as expected: nothing in these is
+# secret, they have no addresses and no passwords
+TO_LOOK_AT = (PVIDS, PVIDS_READ, VLANS, MEMBERS, MEMBERS_FORM, LAGS)
 
 # What the buttons of the pages put in a field. Without it nothing is changed
 PRESSED = "16"
@@ -66,6 +75,10 @@ def ports_in(text):
         ports.update(range(int(first), int(last or first) + 1))
 
     return ports
+
+
+class Unexpected(SwitchError):
+    """A page is not like those the driver was written after."""
 
 
 class Page(html.parser.HTMLParser):
@@ -107,6 +120,10 @@ class Page(html.parser.HTMLParser):
             kind = (attrs.get("type") or "text").lower()
             sent = "disabled" not in attrs and (kind not in ("checkbox", "radio") or "checked" in attrs) and kind not in ("submit", "image", "button", "reset", "file")
             self.fields.append((attrs.get("name") or "", attrs.get("value") or "", sent))
+
+            # Some tables have fields that cannot be changed instead of text
+            if kind == "text":
+                self.handle_data(attrs.get("value") or "")
         elif tag == "select":
             self.select = (attrs.get("name") or "", [], [])
         elif tag == "option" and self.select:
@@ -154,12 +171,39 @@ class Page(html.parser.HTMLParser):
             if all(any(name.startswith(heading) for name in names) for heading in headings):
                 return [dict(zip(names, cells)) for cells in self.rows[index + 1:]]
 
-        raise SwitchError(f"the page has no table with {', '.join(headings)}")
+        raise Unexpected(f"the page has no table with {', '.join(headings)}")
 
 
 def cell(row, heading):
     """Return the cell of a row under what begins with the heading."""
     return row.get(heading) or next((text for name, text in row.items() if name.startswith(heading)), "")
+
+
+def pvid_rows(page):
+    """Return what a page with the PVIDs has for each port, by its number.
+
+    The headings are not the same in every firmware, so it goes by what is in
+    the cells: the port, the PVID, more, and the priority as the last one.
+    """
+    found = {}
+
+    for row in page.rows:
+        index = next((index for index, text in enumerate(row) if port_number(text)), None)
+
+        if index is None:
+            continue
+
+        cells = [text for text in row[index + 1:] if text]
+
+        if cells and cells[0].isdigit():
+            found[port_number(row[index])] = {
+                "pvid": cells[0],
+                "frames": next((text for text in cells if text.startswith(("Admit", "VLAN"))), ""),
+                "filtering": next((text for text in cells if text in ("Enable", "Disable")), ""),
+                "priority": cells[-1] if len(cells) > 2 and re.fullmatch("[0-7]", cells[-1]) else "",
+            }
+
+    return found
 
 
 class NetgearGs(WebSwitch):
@@ -265,14 +309,12 @@ class NetgearGs(WebSwitch):
 
         return found, page.value("sysName")
 
-    def read_address(self):
-        """Return the address as it is shown, nothing where there is no page."""
+    def ask_address(self):
+        """Return the page of the address, an empty one where there is none."""
         try:
-            page = self.ask(ADDRESS)
+            return self.ask(ADDRESS)
         except HttpError:
-            return {}
-
-        return {label: page.value(name) for label, name in ABOUT_ADDRESS.items() if page.value(name)}
+            return Page(b"")
 
     def read_ports(self):
         """Return the settings and the link of each port, by its number."""
@@ -296,7 +338,7 @@ class NetgearGs(WebSwitch):
                 ports[number] = [cell(row, heading) for heading in ("description", "adminmode", "portspeed", "linktrap")] + [frame]
 
         if not ports:
-            raise SwitchError("the switch shows no ports")
+            raise Unexpected("the switch shows no ports")
 
         return ports, links
 
@@ -305,17 +347,25 @@ class NetgearGs(WebSwitch):
         page = self.ask(LAGS)
 
         if not page.has("lag_name"):
-            raise SwitchError("the page with the LAGs is not as expected")
+            raise Unexpected("the page with the LAGs is not as expected")
 
         return sorted({port for row in page.rows for one in row for port in ports_in(one)})
 
     def read_pvids(self):
         """Return the row of each port on the page with the PVIDs."""
-        rows = {port_number(row.get("interface", "")): row for row in self.ask(PVIDS).table("interface", "pvidconfigured", "portpriority")}
-        rows.pop(0, None)
-        return rows
+        for path in (PVIDS, PVIDS_READ):
+            try:
+                rows = pvid_rows(self.ask(path))
+            except HttpError:
+                continue
 
-    def vlan_rows(self, page):
+            if rows:
+                return rows
+
+        raise Unexpected("the page with the PVIDs is not as expected")
+
+    @staticmethod
+    def vlan_rows(page):
         """Return what the page with the VLANs lists: name, type and row by id."""
         found = {}
 
@@ -327,8 +377,13 @@ class NetgearGs(WebSwitch):
                 label = "_".join(page.value(f"{front}.vlanName").split())
                 found[int(value)] = (label, page.value(f"{front}.vlanType"), front)
 
+        # Without such fields it is a plain table
+        for row in [] if found else page.rows:
+            if len(row) >= 3 and row[-3].isdigit() and row[-1] in ("Default", "Static", "Dynamic"):
+                found[int(row[-3])] = ("_".join(row[-2].split()), row[-1], "")
+
         if 1 not in found:
-            raise SwitchError("the page with the VLANs is not as expected")
+            raise Unexpected("the page with the VLANs is not as expected")
 
         return found
 
@@ -338,6 +393,9 @@ class NetgearGs(WebSwitch):
         PAGE is that of another VLAN, when there is one already.
         """
         page = page or self.ask(MEMBERS)
+
+        if not page.has("hiddenMem"):
+            raise Unexpected("the page with the members of a VLAN is not as expected")
 
         if str(vid) not in page.options.get("vlanid", ()):
             raise SwitchError(f"the switch has no VLAN {vid}")
@@ -368,7 +426,7 @@ class NetgearGs(WebSwitch):
         digits = page.value("hiddenMem").split(",")
 
         if len(digits) != len(columns) or not columns or set(digits) - set(MARKS):
-            raise SwitchError("the page with the members of a VLAN is not as expected")
+            raise Unexpected("the page with the members of a VLAN is not as expected")
 
         return columns, digits
 
@@ -390,17 +448,41 @@ class NetgearGs(WebSwitch):
     def read(self):
         """Return the state of the switch."""
         try:
+            return self.read_pages()
+        except Unexpected as error:
+            raise SwitchError(f"{error}. What it shows is in {self.keep_pages()}") from error
+
+    def keep_pages(self):
+        """Write the pages that matter to a file, and return its name."""
+        found = []
+
+        for path in TO_LOOK_AT:
+            try:
+                text = self.fetch(path).decode("latin-1")
+            except SwitchError as error:
+                text = f"{error}\n"
+
+            found.append(f"===== {path}\n{text}\n")
+
+        name = os.path.join(state_dir(), "pages", f"{self.switch.name}.txt")
+        write_private(name, "".join(found))
+        return name
+
+    def read_pages(self):
+        """Return the state as the pages have it."""
+        try:
             system, hostname = self.read_system()
             ports, links = self.read_ports()
             lag_ports = self.read_lag_ports()
             pvids = self.read_pvids()
             page = self.ask(VLANS)
             listed = self.vlan_rows(page)
-            management = int(page.value("mgmtvlan"))
+            address = self.ask_address()
+            management = int(page.value("mgmtvlan") or address.value("mgmt_vlan"))
             vlans = self.read_vlans(listed)
             self.settings = {
                 "VLANs": {vid: [vlan.name, vlan.ports, vlan.lags] for vid, vlan in vlans.items()},
-                "PVIDs": {port: [cell(row, heading) for heading in ("pvidconfigured", "acceptableframe", "ingressfiltering", "portpriority")] for port, row in pvids.items()},
+                "PVIDs": {port: list(row.values()) for port, row in pvids.items()},
                 "management VLAN": management,
                 "LAGs": lag_ports,
                 "port settings": ports,
@@ -415,14 +497,14 @@ class NetgearGs(WebSwitch):
                 ports=sorted(ports),
                 lag_ports=lag_ports,
                 links=links,
-                pvids={port: int(cell(row, "pvidconfigured")) for port, row in pvids.items()},
+                pvids={port: int(row["pvid"]) for port, row in pvids.items()},
                 vlans=vlans,
-                info={**{label: system[key] for label, key in ABOUT.items() if system.get(key)}, **self.read_address()},
+                info={**{label: system[key] for label, key in ABOUT.items() if system.get(key)}, **{label: address.value(name) for label, name in ABOUT_ADDRESS.items() if address.value(name)}},
                 settings=self.settings,
                 facts={"builtin": [vid for vid, (_, kind, _) in listed.items() if kind == "Default"], "max_vid": self.MAX_VID},
             )
         except (IndexError, KeyError, TypeError, ValueError) as error:
-            raise SwitchError(f"a page of the switch is not as expected: {error!r}") from error
+            raise Unexpected(f"a page of the switch is not as expected: {error!r}") from error
 
     def backup(self):
         """Return the file with the settings, as the page gives it.
@@ -458,6 +540,9 @@ class NetgearGs(WebSwitch):
         if step.vid not in listed:
             self.send(VLANS, page.form(vlan_id=str(step.vid), vlan_name=step.name, add=PRESSED))
         elif step.name and listed[step.vid][0] != step.name:
+            if not listed[step.vid][2]:
+                raise SwitchError(f"another name for VLAN {step.vid} cannot be set from here with this firmware: use the web page of the switch")
+
             row = {f"{listed[step.vid][2]}.CBox_1": "checkbox"}
             self.send(VLANS, page.form(vlan_id=str(step.vid), vlan_name=step.name, submt=PRESSED, **row))
         else:
@@ -494,10 +579,15 @@ class NetgearGs(WebSwitch):
         # The priority cannot be left empty, the switch refuses that after it
         # has taken the rest
         page = self.ask(PVIDS)
-        form = page.form(CBox_1="checkbox", inputBox_interface1=port, selectedPorts=f"{port};", multiple_ports="1", pvid=str(step.vid), priority=cell(row, "portpriority"), submt=PRESSED)
+
+        if not page.has("selectedPorts") or not page.has("pvid") or page.has("priority") and not row["priority"]:
+            raise SwitchError("the page with the PVIDs is not as expected")
+
+        priority = {"priority": row["priority"]} if page.has("priority") else {}
+        form = page.form(CBox_1="checkbox", inputBox_interface1=port, selectedPorts=f"{port};", multiple_ports="1", pvid=str(step.vid), submt=PRESSED, **priority)
         self.send(PVIDS, form)
 
-        if cell(self.read_pvids()[step.port], "pvidconfigured") != str(step.vid):
+        if self.read_pvids()[step.port]["pvid"] != str(step.vid):
             raise SwitchError(f"the switch did not take PVID {step.vid} for port {step.port}")
 
     def apply(self, step):

@@ -31,6 +31,7 @@ cd NetConfig
 | `w` | the [way to a switch](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a switch, and the master password |
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
+| `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
 | `N` | another name for a stack, on all its switches at once; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
@@ -426,6 +427,23 @@ would deploy it again.
 An Omada switch probably puts in its file what it has **saved**, not what it
 runs. What was not saved is named with the backup, as far as it is known.
 
+## From one switch to another
+
+To replace a switch, also by one of another kind:
+
+1. `a` adds the old and the new one, `r` asks the new one.
+2. `I` on the old one takes its VLANs into a group and its ports into the files.
+3. `C` on the new one, and choose the old one. It shows what goes into the files:
+   the group, and the same use for the port with the same number. A name that
+   the new switch does not take, or a port that it does not have, is told there.
+   Other ports of the new one stay as they are.
+4. Change what has to be different: Enter on the switch, or `t`, for the ports;
+   `e` for the names of the VLANs.
+5. `u` on the new one shows the changes and deploys them.
+
+Nothing is changed on the old one. A port of it that is as from the factory is
+`access=1` on the new one. LAGs, port speeds and the address are not copied.
+
 ## Netgear GS108Tv2
 
 In `switches.conf` it has `type=netgear-gs`. Groups, stacks, the grid, deploying
@@ -441,6 +459,9 @@ and saving are as for the other switches.
 - A backup is the text file of its web page. When it gives none, the backup has
   only what netconfig reads: VLANs, PVIDs and port settings. That is told.
   netconfig cannot restore it: export it, and use the web page of the switch.
+- When a page is not as netconfig knows it, reading stops and names a file in
+  `~/.local/state/netconfig/pages/` with the pages about VLANs, PVIDs and LAGs,
+  to look at. There are no passwords or addresses in it.
 - Ingress filtering is off on a new one: a port then takes in tagged frames of
   VLANs it is not in. netconfig leaves that as it is, it is under Port PVID
   Configuration on the web page of the switch.

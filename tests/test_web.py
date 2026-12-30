@@ -135,6 +135,18 @@ class Switches(Web, unittest.TestCase):
         """Return a switch of the overview."""
         return next(one for one in self.good("/api/state")["switches"] if one["name"] == name)
 
+    def test_copy(self):
+        self.page.login()
+        self.job("/api/import", {"name": "sw1", "group": "home"})
+        self.assertEqual(self.good("/api/copy?name=sw2")["known"], ["sw1"])
+        texts = [note["text"] for note in self.good("/api/copy?name=sw2&source=sw1")["notes"]]
+        self.assertIn("port 5   access=20", texts)
+        self.bad(404, "no such switch", "/api/copy", {"source": "sw9", "name": "sw2"})
+        self.bad(409, "cannot be copied", "/api/copy", {"source": "sw2", "name": "sw2"})
+        self.good("/api/copy", {"source": "sw1", "name": "sw2"})
+        self.assertEqual(Config().ports["sw2", 5].text, "access=20")
+        self.assertEqual(self.new.writes, [])
+
     def test_who_gets_in(self):
         self.assertIn(b"<title>netconfig</title>", self.page.send("/")[1])
         self.bad(404, "nothing", "/../server.py")

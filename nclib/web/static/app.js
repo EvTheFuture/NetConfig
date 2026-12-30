@@ -72,6 +72,7 @@
             [["g"], "its VLAN groups"],
             [["N"], "another name for its stack"],
             [["I"], "take its VLANs and ports into the files"],
+            [["C"], "copy the VLANs and ports of another switch to it, in the files"],
             [["w"], "the way to it"],
             [["t"], "the grid: which port is in which VLAN, and change it"],
             [["b"], "its backups: make, compare, restore, download"],
@@ -1291,7 +1292,7 @@
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
                 ...(isStack(all[0].stack) ? [button("Rename", () => act("N", names), "", "Another name for the stack (N)")] : []),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
-                ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
+                ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
         renderTabs(router);
     }
@@ -2052,6 +2053,8 @@
             openPanel({ type: "about", name: one.name });
         } else if (key === "I") {
             importOne(one.name);
+        } else if (key === "C") {
+            copyFrom(one.name);
         } else if (key === "w") {
             editWays(one.name);
         } else if (key === "t") {
@@ -2085,6 +2088,46 @@
             linux ? null : group("The VLAN group its VLANs go into", input, router ? "Empty: no VLANs are taken" : "A new name makes a new group"),
         ].filter(Boolean), [
             ["Import", "primary", async () => await start("/api/import", { name, group: input.value() }, true, self.wrong) ? undefined : false],
+        ]);
+    }
+
+    async function copyFrom(name) {
+        const choice = await get("/api/copy" + query({ name }));
+
+        if (!choice) {
+            return;
+        }
+
+        if (!choice.known.length) {
+            toast(`There is no other switch to copy to ${name}`, true);
+            return;
+        }
+
+        const source = el("select");
+
+        for (const one of choice.known) {
+            source.append(el("option", "", one));
+        }
+
+        box(`Copy to ${name}`, [field("The switch whose VLANs and ports it gets", source, "What would be written is shown first")], [
+            ["Show", "primary", async () => {
+                const plan = await get("/api/copy" + query({ name, source: source.value }));
+
+                if (!plan) {
+                    return false;
+                }
+
+                const list = el("pre", "log");
+
+                for (const line of plan.notes) {
+                    list.append(el("span", line.warn ? "warn" : "", line.text + "\n"));
+                }
+
+                const self = box(`Copy ${source.value} to ${name}?`, [list, el("p", "dim", "This goes into the files only. Change there what has to be different, then deploy it.")], [
+                    ["Copy", "primary", async () => await send("/api/copy", { source: source.value, name }, self.wrong) ? undefined : false],
+                ], { wide: true });
+                return undefined;
+            }],
         ]);
     }
 
@@ -2963,7 +3006,7 @@
             newGroup();
         } else if (fleet && key === "/") {
             $("search").focus();
-        } else if ("rpusgNiIwtb".includes(key)) {
+        } else if ("rpusgNiICwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {

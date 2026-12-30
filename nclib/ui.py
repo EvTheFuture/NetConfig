@@ -39,6 +39,8 @@ N       another name for the stack, on all its switches at once
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
+C       copy: give this switch the VLANs and the ports of another one, in the
+        files. Change there what has to be different, u deploys it
 a       add a switch
 i       about the switch: where it is, its model, firmware, addresses and
         more, as it said the last time. l there sets the location
@@ -933,6 +935,24 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if odd:
             self.note += f", left alone because used in a way of their own: port {', '.join(map(str, odd))}"
 
+    def copy_from(self, name):
+        """Give a switch the VLANs and ports of another one, on a yes."""
+        known = self.work.copy_sources(name)
+
+        if not known:
+            raise ConfigError("there is no other switch to copy from, or this is none with ports to copy to")
+
+        source = self.pick(f"Copy to {name}", f"The switch whose VLANs and ports {name} gets", known, only=True)
+
+        if source is None:
+            return
+
+        lines = [(text, view.note_colour(text)) for text in self.work.copy_plan(source, name)[2]]
+
+        if self.show(f"Copy {source} to {name}, in the files only?", lines, confirm=True):
+            self.work.copy_ports(source, name)
+            self.note = f"{name} has the ports of {source} in the files: Enter or t changes them, u deploys them"
+
     def edit(self):
         """Ask which file to edit."""
         files = [
@@ -1151,6 +1171,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
                 self.work.config.put_vlans(name, [])
         elif key == "I" and row and row[0] == "switch":
             self.import_one(row[1])
+        elif key == "C" and row and row[0] == "switch":
+            self.copy_from(row[1])
         elif key == "a":
             self.add_switch()
         elif key == "i" and names:

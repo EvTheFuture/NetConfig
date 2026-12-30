@@ -9,7 +9,7 @@ import time
 
 from . import uci
 from .backups import KEEP, Backups, Locked, compare, file_name
-from .config import GroupVlan, Port, locked, split_unique, stamp_of, state_dir, write_private
+from .config import GroupVlan, Port, locked, parse_use, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line
@@ -1090,6 +1090,91 @@ class Work:
         self.put_secret(f"wg:{line.key}", private)
         return line
 
+    def copy_sources(self, name):
+        """Return the switches whose ports another one can get."""
+        switches = self.config.switches
+        return [] if switches[name].kind in ROUTERS else [other for other, switch in switches.items() if other != name and switch.kind not in ROUTERS]
+
+    def copy_plan(self, source, target):
+        """Return what a copy of the ports of a switch to another one writes.
+
+        That is the groups the target gets, its new ports for put_ports, and
+        lines that tell it. Nothing is changed, and no switch is asked.
+        """
+        if source not in self.copy_sources(target):
+            raise ConfigError(f"the ports of {source} cannot be copied to {target}")
+
+        config = self.config
+        old, new = config.switches[source], config.switches[target]
+        vlans, there = config.vlans_of(old), config.vlans_of(new)
+        state, now = self.states.get(source), self.states.get(target)
+
+        if not vlans:
+            raise ConfigError(f"{source} has no VLANs in the files yet: I (Import) takes them and its ports from the switch first")
+
+        groups = []
+        lines = []
+
+        # With other names for the same VLANs its own groups are enough, when
+        # they have all of them
+        if set(vlans) - set(there):
+            groups = [group for group in config.groups_of(old) if group not in config.groups_of(new)]
+            both = [vid for vid in vlans if vid in there and vlans[vid].name != there[vid].name]
+
+            if both:
+                raise ConfigError(f"VLAN {both[0]} is {vlans[both[0]].name or '-'} on {source} and {there[both[0]].name or '-'} on {target}: make them the same first, or add the missing VLANs to a group of {target}")
+
+            there = {**vlans, **there}
+            lines.append(f"{target} gets the VLAN group{'s' if len(groups) > 1 else ''} {', '.join(groups)}")
+
+        driver = driver_of(new)
+
+        for vid, vlan in sorted(there.items()):
+            wrong = driver.check_name(vlan.name)
+
+            if wrong:
+                lines.append(f"[warn] VLAN {vid}: {wrong}")
+
+        count = len(set(there) | {1})
+
+        if count > driver.MAX_VLANS:
+            lines.append(f"[warn] {count} VLANs, {target} takes {driver.MAX_VLANS} at most")
+
+        ports = []
+
+        for port in state.ports if state else sorted(port for name, port in config.ports if name == source):
+            line = config.ports.get((source, port))
+
+            if not line or line.use == "-":
+                # As it is on the switch, from the factory it is in VLAN 1
+                use = port_use(state, port, set(vlans)) if state else None
+                line = None if use is None else Port(*parse_use(use or "access=1", source)[:2], line.description if line else "", parse_use(use or "access=1", source)[2])
+
+            had = config.ports.get((target, port))
+
+            if now and port not in now.ports:
+                lines.append(f"[warn] port {port}: {target} has no such port")
+            elif not line:
+                lines.append(f"[warn] port {port}: left alone, it is in a LAG or used in a way of its own")
+            else:
+                use = copied_use(line, vlans, set(vlans) == set(there))
+                text = line.description or (had.description if had else "")
+                ports.append((target, port, use, text))
+                before = f"   (was {had.text})" if had and had.text != use else ""
+                lines.append(f"port {port:<3} {use:<20} {text}".rstrip() + before)
+
+        return groups, ports, lines
+
+    def copy_ports(self, source, target):
+        """Give a switch the VLANs and the ports of another one, in the files."""
+        groups, ports, _ = self.copy_plan(source, target)
+
+        if groups:
+            switch = self.config.switches[target]
+            self.config.put_switch(target, switch.address, dict(switch.options, groups=",".join(switch.groups + groups)))
+
+        self.config.put_ports(ports)
+
     def import_vlans(self, name, group, state):
         """The VLANs and the ports."""
         switch = self.config.switches[name]
@@ -1136,6 +1221,18 @@ class Work:
                 odd.append(port)
 
         return odd
+
+
+def copied_use(line, vids, same):
+    """Return the USE for a port that is copied from another switch.
+
+    VIDS are the VLANs of that one. All of the VLANs stays that when the
+    switches have the SAME ones, else it would become others.
+    """
+    if line.use == "trunk" and line.tagged is None and not same:
+        return Port("trunk", line.vid, "", tuple(sorted(set(vids) - {line.vid, 1}))).text
+
+    return line.text
 
 
 def leaning(lines, key):
