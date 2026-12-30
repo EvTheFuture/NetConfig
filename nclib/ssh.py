@@ -21,6 +21,29 @@ def running(seconds):
     return f"{days} d {hours} h" if days else f"{hours} h {minutes} min"
 
 
+def copy_host_key(old, new, path=None):
+    """Let ssh know the host key of one name under another one too.
+
+    Else it would take any key the next time, as from a new device. PATH is
+    the file with the keys. Returns False when that was not possible.
+    """
+    path = path or os.path.expanduser("~/.ssh/known_hosts")
+
+    try:
+        # It finds the names that are not readable in the file too
+        found = [subprocess.run(["ssh-keygen", "-F", name, "-f", path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False).stdout.decode("utf-8", "replace") for name in (old, new)]
+        keys = [line.split(None, 1)[1] for line in found[0].splitlines() if line and line[0] not in "#@"]
+
+        if keys and not found[1].strip():
+            with open(path, "r+", encoding="utf-8", errors="surrogateescape") as handle:
+                text = handle.read()
+                handle.write(("" if text.endswith("\n") else "\n") + "".join(f"{new} {key}\n" for key in keys))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+    return True
+
+
 class HostKeyError(SwitchError):
     """It answers, with another host key than before."""
 

@@ -176,6 +176,15 @@ class Backups:
 
         return sorted(found, key=lambda backup: (-backup.when, backup.name))
 
+    def files_of(self, name):
+        """Return the files of all backups of a device, also damaged ones."""
+        try:
+            files = sorted(os.listdir(self.directory))
+        except OSError:
+            return []
+
+        return [file for file in files if re.fullmatch(re.escape(name) + r"-\d{8}-\d{6}\.(enc|cfg|json)", file)]
+
     def find(self, wanted):
         """Return the backup with an id; the name of a device is its newest."""
         found = self.list()

@@ -70,7 +70,7 @@
             [["s"], "save on the switch what it runs now"],
             [["i"], "about the switch: its place, model, addresses"],
             [["g"], "its VLAN groups"],
-            [["N"], "another name for its stack"],
+            [["N"], "another name for it. For a stack: on its row, or picked as a whole"],
             [["I"], "take its VLANs and ports into the files"],
             [["C"], "copy the VLANs and ports of another switch to it, in the files"],
             [["m"], "move an Omada switch: another address and management VLAN"],
@@ -964,14 +964,51 @@
 
     // --- what the server tells -----------------------------------------------------
 
+    // A switch that got another name, here or elsewhere, as [old, new]: one is
+    // gone and one is new, at the same address. Else null
+    function renamedSwitch(before, after) {
+        const without = (some, others) => some.filter((one) => !others.some((other) => other.name === one.name));
+        const [gone, fresh] = [without(before.switches, after.switches), without(after.switches, before.switches)];
+        const same = gone.length === 1 && fresh.length === 1 && gone[0].address === fresh[0].address && gone[0].kind === fresh[0].kind;
+        return same ? [gone[0].name, fresh[0].name] : null;
+    }
+
+    // What is picked, marked and open goes on under the new name
+    function followSwitch(old, name) {
+        const moved = (key) => {
+            const [one, port] = JSON.parse(key);
+            return one === old ? portKey({ switch: name, port }) : key;
+        };
+
+        if (state.picked.delete(old)) {
+            state.picked.add(name);
+        }
+
+        state.ports = new Set([...state.ports].map(moved));
+
+        for (const [stack, marks] of state.drafts) {
+            state.drafts.set(stack, new Map([...marks].map(([key, value]) => [moved(key), value])));
+        }
+
+        if (state.panel && state.panel.type === "about" && state.panel.name === old) {
+            state.panel = { type: "about", name };
+        }
+
+        if (state.view.type === "backups" && state.view.name === old) {
+            state.view = { ...state.view, name };
+            history.replaceState(null, "", `#/backups/${encodeURIComponent(name)}`);
+        }
+    }
+
     // A stack that got another name, here or elsewhere: what is shown and
-    // what is marked in its grid go on under the new one
-    function followStacks(before, after) {
+    // what is marked in its grid go on under the new one. RENAMED is what
+    // renamedSwitch found
+    function followStacks(before, after, renamed) {
         const now = new Map(after.switches.map((one) => [one.name, one.stack]));
         const there = new Set(now.values());
 
         for (const { name, members: were } of before.stacks) {
-            const names = new Set(were.map((one) => now.get(one)));
+            const names = new Set(were.map((one) => now.get(renamed && one === renamed[0] ? renamed[1] : one)));
             const [other] = names;
 
             if (there.has(name) || names.size !== 1 || !other) {
@@ -992,7 +1029,13 @@
 
     function take(data) {
         if (state.data) {
-            followStacks(state.data, data);
+            const renamed = renamedSwitch(state.data, data);
+
+            if (renamed) {
+                followSwitch(...renamed);
+            }
+
+            followStacks(state.data, data, renamed);
         }
 
         state.data = data;
@@ -1304,7 +1347,7 @@
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
                 button("Save", () => act("s", names), "", "Save on the switch what it runs now (s)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
-                ...(isStack(all[0].stack) ? [button("Rename", () => act("N", names), "", "Another name for the stack (N)")] : []),
+                button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a switch: under its name below" : "Another name for it (N)"),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
                 ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
@@ -2028,6 +2071,7 @@
         add(actions,
             button("Ask", () => act("r", [one.name])),
             button("Location", () => editLocation([one.name])),
+            button("Rename", () => renameSwitch(one.name), "", "Another name for this switch"),
             button("The way to it", () => editWays(one.name)),
             ...(one.moves ? [button("Move", () => moveSwitch(one.name), "", "Another address and another management VLAN, in one go (m)")] : []),
             button("Backups", () => goBackups(one.name)),
@@ -2091,7 +2135,16 @@
         } else if (key === "g") {
             editGroups(one.stack);
         } else if (key === "N") {
-            renameStack(one.stack);
+            const { stack } = one;
+            const all = state.data.stacks.find((entry) => entry.name === stack);
+
+            if (names.length === 1 && !(all.members.length === 1 && isStack(stack))) {
+                renameSwitch(one.name);
+            } else if (names.length === all.members.length && names.every((name) => find(name).stack === stack)) {
+                renameStack(stack);
+            } else {
+                toast("One switch or one stack at a time gets another name", true);
+            }
         } else if (key === "i") {
             openPanel({ type: "about", name: one.name });
         } else if (key === "I") {
@@ -2247,6 +2300,17 @@
         const name = textInput(stack);
         const self = box(`Rename the stack ${stack}`, [field("Its new name", name, "Kept here only, nothing changes on the switches")], [
             ["Rename", "primary", async () => await send("/api/stackname", { stack, name: name.value.trim() }, self.wrong) ? undefined : false],
+        ]);
+        name.select();
+    }
+
+    function renameSwitch(old) {
+        const name = textInput(old);
+        const self = box(`Rename the switch ${old}`, [field("Its new name", name, "Kept here only: its ports, backups and login go along, the switch itself keeps its own name")], [
+            ["Rename", "primary", async () => {
+                const now = name.value.trim();
+                return now === old || await start("/api/name", { name: old, new: now }, false, self.wrong) ? undefined : false;
+            }],
         ]);
         name.select();
     }

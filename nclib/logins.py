@@ -188,6 +188,27 @@ class Logins:
 
                 self.write()
 
+    def change(self, entries):
+        """Set entries by their name, None removes one; return the former."""
+        with self.lock, locked("logins"):
+            self.reread()
+            old = {name: self.entries.get(name) for name in entries}
+
+            if old == entries:
+                return old
+
+            before = dict(self.entries)
+            self.entries.update(entries)
+            self.entries = {name: entry for name, entry in self.entries.items() if entry is not None}
+
+            try:
+                self.write()
+            except ConfigError:
+                self.entries = before
+                raise
+
+            return old
+
     def clear(self):
         """Delete the file: every login, and with it the master password."""
         try:

@@ -482,6 +482,17 @@ def rename_secret(work, job, kind, old, new):
     job.say(f"{old} is {new} now")
 
 
+def rename_switch(work, job, old, new):
+    """Give a switch another name."""
+    work.rename(old, new, job.say)
+
+    with job.desk.lock:
+        # What was shown for the old name cannot be deployed any more
+        for one in job.desk.jobs:
+            if old in one.steps or (one.move and one.move[0] == old):
+                one.ready = False
+
+
 def wifi_password(work, job, key, text):
     """Set the password of a WiFi network."""
     work.put_secret(f"wifi:{key}", text)

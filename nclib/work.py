@@ -1,5 +1,6 @@
 """What is done at the switches: ask, import, apply."""
 
+import contextlib
 import dataclasses
 import fcntl
 import ipaddress
@@ -19,6 +20,7 @@ from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUn
 from .plan import make_plan
 from .router import LOCKED, tunnel_interface, vias, vlan_of
 from .routes import Tunnel
+from .ssh import copy_host_key
 
 # The title of every question for the master password
 MASTER = "Master password of netconfig"
@@ -462,6 +464,110 @@ class Work:
 
         if not self.logins.is_open:
             raise Cancelled()
+
+    def rename(self, old, new, say):
+        """Give a switch another name here, with all that is kept of it.
+
+        All of it or nothing. The switch itself is not asked, and keeps the
+        name that it has.
+        """
+        wrong = self.config.wrong_switch_name(old, new)
+
+        if wrong:
+            raise ConfigError(wrong)
+
+        if new == old:
+            return
+
+        # Those would get mixed up, and the oldest of both be deleted
+        if self.backups.files_of(new):
+            raise ConfigError(f"there are backups of an earlier {new}: delete them first, or take another name")
+
+        self.logins.sync()
+
+        if self.logins.exists:
+            try:
+                self.open_logins()
+            except Cancelled as error:
+                raise ConfigError(f"{old} is NOT renamed: its saved login has to go along, and that needs the master password") from error
+
+        held = self.hold(old)
+        undo = []
+
+        try:
+            self.move_kept(old, new, undo)
+
+            # The last one, everything else is of no use without it
+            self.config.rename_switch(old, new)
+        except BaseException as error:
+            for back in reversed(undo):
+                # One that fails does not keep the others from going back
+                with contextlib.suppress(ConfigError, OSError):
+                    back()
+
+            if isinstance(error, OSError):
+                raise ConfigError(f"{old} is NOT renamed: {error}") from error
+
+            raise
+        finally:
+            held.close()
+
+        self.rename_known(old, new)
+        switch = self.config.switches[new]
+
+        # Only then ssh knows it by its name, see reach
+        if switch.kind in ROUTERS and (switch.options.get("via") or len(switch.routes) > 1) and not copy_host_key(old, new):
+            say(f"ssh takes the host key of {new} as that of a new device the next time, it could not be copied")
+
+        say(f"{old} is {new} now")
+
+    def move_kept(self, old, new, undo):
+        """Move the files about a switch; UNDO gets what takes each step back."""
+        kept = [(self.cache_path(old), self.cache_path(new)), (self.record_path(old), self.record_path(new))]
+        kept += [(os.path.join(state_dir(), "pages", old + end), os.path.join(state_dir(), "pages", new + end)) for end in (".txt", "-times.txt")]
+        kept += [(os.path.join(self.backups.directory, file), os.path.join(self.backups.directory, new + file[len(old):])) for file in self.backups.files_of(old)]
+
+        for source, target in kept:
+            # What is there is of a switch that is not in the files any more
+            if os.path.exists(target):
+                os.unlink(target)
+
+            if os.path.exists(source):
+                os.rename(source, target)
+                undo.append(lambda source=source, target=target: os.rename(target, source))
+
+        self.move_route(old, new)
+        undo.append(lambda: self.move_route(new, old))
+
+        if self.logins.is_open:
+            # Also without one: that of an earlier switch must not be tried
+            former = self.logins.change({old: None, new: self.logins.entries.get(old)})
+            undo.append(lambda: self.logins.change(former))
+
+    def move_route(self, old, new):
+        """Take the route that worked last along to another name."""
+        with locked("routes"):
+            self.load_routes()
+            before = dict(self.taken)
+            route = self.taken.pop(old, None)
+            self.taken.pop(new, None)
+
+            if route:
+                self.taken[new] = route
+
+            if self.taken != before:
+                write_private(self.routes_path(), json.dumps(self.taken, indent=1))
+
+    def rename_known(self, old, new):
+        """Take along what is only in memory."""
+        for known in (self.states, self.asked, self.failed, self.seen):
+            known.pop(new, None)
+
+            if old in known:
+                known[new] = known.pop(old)
+
+        self.passwords = {(new if name == old else name, user): word for (name, user), word in self.passwords.items() if name != new}
+        self.refused = {new if name == old else name for name in self.refused if name != new}
 
     def forget(self, names):
         """Forget the passwords of switches; return those that had one saved."""

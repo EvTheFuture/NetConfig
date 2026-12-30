@@ -11,7 +11,7 @@ import ipaddress
 import os
 import re
 
-from .lines import FILES, FIREWALL, KINDS, NAMES, ROUTERS, check_line, head_of, heading, key_of, quote, read_line, split_list
+from .lines import FILES, FIREWALL, KINDS, NAMES, ROUTERS, Line, check_line, head_of, heading, key_of, quote, read_line, split_list
 from .model import ConfigError, port_key
 from .routes import ROUTES, WORDS, read_routes, split_address
 from .times import WEEK, week_of
@@ -208,8 +208,8 @@ def move_old_files():
     return moved
 
 
-def write_private(path, data):
-    """Write a file only its owner may read, all of it or nothing."""
+def stage_private(path, data):
+    """Write what a file will have next to it; return where that is."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
 
     if isinstance(data, str):
@@ -220,7 +220,12 @@ def write_private(path, data):
     with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
         handle.write(data)
 
-    os.replace(new, path)
+    return new
+
+
+def write_private(path, data):
+    """Write a file only its owner may read, all of it or nothing."""
+    os.replace(stage_private(path, data), path)
 
 
 def stamp_of(path):
@@ -717,26 +722,35 @@ class Config:
 
     def store(self, name, lines):
         """Write a file, and put the old one back when the new one is wrong."""
+        self.store_all({name: lines})
+
+    def store_all(self, files):
+        """Do that with several files, by their name: all of them or none."""
         with locked("files"):
             if self.stamps_now() != self.stamps:
                 self.sync()
                 raise ConfigError("the files were changed meanwhile, by another netconfig or an editor. They are read again now, NOTHING was written: look, and do it once more")
 
-            self.write_file(name, lines)
+            self.write_files(files)
 
-    def write_file(self, name, lines):
-        """Write a file that nobody else is writing."""
-        old = self.lines(name)
-        existed = os.path.exists(self.path(name))
-        write_private(self.path(name), "\n".join(lines) + "\n")
+    def write_files(self, files):
+        """Write files that nobody else is writing."""
+        old = {name: self.lines(name) if os.path.exists(self.path(name)) else None for name in files}
+
+        # A full disk is noticed before the first of them is another one
+        staged = {name: stage_private(self.path(name), "\n".join(lines) + "\n") for name, lines in files.items()}
 
         try:
+            for name, new in staged.items():
+                os.replace(new, self.path(name))
+
             self.load()
-        except ConfigError:
-            if existed:
-                write_private(self.path(name), "\n".join(old) + "\n")
-            else:
-                os.unlink(self.path(name))
+        except (ConfigError, OSError):
+            for name, lines in old.items():
+                if lines is not None:
+                    write_private(self.path(name), "\n".join(lines) + "\n")
+                elif os.path.exists(self.path(name)):
+                    os.unlink(self.path(name))
 
             self.load()
             raise
@@ -888,6 +902,106 @@ class Config:
             lines = {switch.name: self.switch_line(switch.name, switch.address, dict(switch.options, stack=f"{name}/{switch.member}")) for switch in members}
             self.put_lines("switches.conf", SWITCHES_HEAD, lines)
 
+    def wrong_switch_name(self, switch, name):
+        """Return why a switch cannot get a name, or an empty text."""
+        if not NAME_RE.fullmatch(name):
+            return "The name of a switch has letters, digits and _ . - only"
+
+        if name == switch:
+            return ""
+
+        if name in self.switches:
+            return f"There is a switch {name} already"
+
+        if name in self.stacks():
+            return f"{name} is the name of a stack"
+
+        # on=all in wifi.conf is for every device
+        if name == "all":
+            return "all stands for every device, no switch can be called that"
+
+        # @NAME is that of addresses.conf before it is a device
+        if name in self.lines_of["addresses.conf"] and self.places_of(switch):
+            return f"There is a @{name} in addresses.conf, and @{switch} is used for this switch"
+
+        return ""
+
+    def places_of(self, name):
+        """Return the lines that have a device as @NAME."""
+        # The name of an address comes before that of a device
+        if name in self.lines_of["addresses.conf"]:
+            return []
+
+        return [line for file in ("addresses.conf", "firewall.conf") for line in self.lines_of[file].values() if any(part.removeprefix("!") == f"@{name}" for field in ("is", *NAMES["address"]) for part in line.list(field))]
+
+    def with_device(self, line, old, new):
+        """Return a line with another name for a device in it."""
+        parts = line.key.split("/")
+        options = dict(line.options)
+
+        # In a tunnel it is the last part, but not that of a phone
+        if line.device == old and not line["key"]:
+            parts[-1 if line.kind == "tunnel" else 0] = new
+
+        fields = {"ssid": ("on",), "tunnel": ("via",)}.get(line.kind, ())
+
+        for field in fields:
+            if old in line.list(field):
+                options[field] = ",".join(new if part == old else part for part in line.list(field))
+
+        if line in self.places_of(old):
+            for field in ("is", *NAMES["address"]):
+                if line[field]:
+                    options[field] = ",".join(part[:-len(old)] + new if part.removeprefix("!") == f"@{old}" else part for part in line.list(field))
+
+        return Line(line.kind, "/".join(parts), options, line.text)
+
+    def rename_switch(self, old, new):
+        """Give a switch another name in all the files at once.
+
+        A via= in switches.conf stays: what is there is a name or an address
+        for ssh, not that of a switch.
+        """
+        if old not in self.switches:
+            raise ConfigError(f"there is no switch {old} any more")
+
+        wrong = self.wrong_switch_name(old, new)
+
+        if wrong:
+            raise ConfigError(wrong)
+
+        if new == old:
+            return
+
+        files = {}
+        switch = self.switches[old]
+        files["switches.conf"] = [self.switch_line(new, switch.address, switch.options) if line.split()[:1] == [old] else line for line in self.lines("switches.conf")]
+        ports = self.lines("ports.conf")
+
+        for index, line in enumerate(ports):
+            words = line.split(None, 2)
+
+            if words and words[0].rpartition("/")[0] == old:
+                port = words[0].rpartition("/")[2]
+                ports[index] = self.port_line(new, port, *words[1:])
+
+        files["ports.conf"] = ports
+
+        for file in FILES:
+            lines = self.lines(file)
+
+            for index, key in enumerate(self.keys(file, lines)):
+                line = self.lines_of[file].get(key)
+                changed = self.with_device(line, old, new) if line else None
+
+                if changed != line:
+                    lines[index] = changed.write()
+
+            files[file] = lines
+
+        # Those that do not have it stay as they are
+        self.store_all({name: lines for name, lines in files.items() if lines != self.lines(name)})
+
     def put_location(self, name, location):
         """Set where a switch is; an empty text removes it."""
         switch = self.switches[name]
@@ -897,9 +1011,14 @@ class Config:
         """Add a port, or change its line."""
         self.put_ports([(name, port, use, description)])
 
+    @staticmethod
+    def port_line(name, port, use, description=""):
+        """Return the line of a port."""
+        return f"{f'{name}/{port}':<13} {use:<12} {description}".rstrip()
+
     def put_ports(self, ports):
         """Do that with several ports, (name, port, use, description), at once."""
-        texts = {f"{name}/{port}": f"{f'{name}/{port}':<13} {use:<12} {description}".rstrip() for name, port, use, description in ports}
+        texts = {f"{name}/{port}": self.port_line(name, port, use, description) for name, port, use, description in ports}
         self.put_lines("ports.conf", PORTS_HEAD, texts)
 
     def free_group(self, switch):

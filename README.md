@@ -33,7 +33,7 @@ cd NetConfig
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
-| `N` | another name for a stack, on all its switches at once; kept here only |
+| `N` | [another name](#another-name) for the switch, or on the row of a stack for the stack; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
 | `r`, `R` | ask the switch how it is configured; every switch. The line below shows what it is asked for and for how long, `Esc` stops it. |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
@@ -52,6 +52,18 @@ Without the full screen: `netconfig --plan`, `--apply` (with
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
 each for the switches or stacks named, or for all. For one backup:
 `--compare`, `--restore`, `--export`.
+
+## Another name
+
+`N` on a switch gives it another name (on the page: **Rename**). It goes into
+every file that has the name: its ports, WiFi, tunnels, firewall, and `@NAME` in
+rules. Its saved login, backups and what was last read or saved go along, so the
+master password is asked for when logins are saved. If one of these cannot be
+changed, none is. `N` on the row of a stack gives the stack another name.
+
+- The name that the switch itself has stays as it is.
+- A `via=` stays too: it has a name or an address for ssh, not one of a switch.
+- A name that still has backups of an earlier switch is refused.
 
 ## The files
 

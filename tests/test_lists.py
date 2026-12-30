@@ -179,8 +179,8 @@ class ListsTest(unittest.TestCase):
         self.assertEqual([switch.name for switch in Config().stacks()["attic"]], ["sw1", "sw2"])
         self.assertIn("attic", self.screen.note)
 
-        # The key is for the row of the stack and those of its members
-        self.run_keys(self.screen.command, "N", ("switch", "sw2"), keys=["st1"])
+        # The key is for the row of the stack, that of a switch renames the switch
+        self.run_keys(self.screen.command, "N", ("stack", "attic"), keys=["st1"])
         self.assertIn("st1", self.config.stacks())
 
         # A switch on its own has no stack to rename

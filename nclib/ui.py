@@ -41,7 +41,8 @@ b  B    the backups of the switch: make one, compare, restore, export; on a
         VLAN group those of all. B makes a backup of every switch now
 t       the grid: which port of the stack is in which VLAN, and change it
 g       the VLAN groups of the switch or the stack
-N       another name for the stack, on all its switches at once
+N       another name for the switch, or on the row of a stack for the stack.
+        It is kept here only, all that is known of the switch goes along
 n       a new VLAN group
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
@@ -865,6 +866,31 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
         if name != stack:
             self.note = f"the stack {stack} is {name} now"
 
+    def rename_switch(self, old):
+        """Ask for another name of a switch, until it is right."""
+        name = old
+        wrong = ""
+
+        while True:
+            name = self.prompt(f"Rename the switch {old}", wrong or "Its new name, kept here only: the switch itself keeps its own", name)
+
+            if name is None:
+                return
+
+            name = name.strip()
+            wrong = self.work.config.wrong_switch_name(old, name)
+
+            if not wrong:
+                break
+
+        if name == old:
+            return
+
+        said = []
+        self.work.rename(old, name, said.append)
+        self.marks = {name if one == old else one for one in self.marks}
+        self.note = ". ".join(said)
+
     def ask_stack(self, name):
         """Ask for the stack of a new switch, like st1/2; None for Esc."""
         free = []
@@ -1360,6 +1386,8 @@ class Overview(BackupPages, GridPage, RouterPages, Screen):
             self.grid(stack)
         elif key == "g" and stack:
             self.groups(stack)
+        elif key == "N" and row and row[0] == "switch":
+            self.rename_switch(row[1])
         elif key == "N" and stack:
             self.rename_stack(stack)
         elif key == "n":

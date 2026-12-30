@@ -34,7 +34,7 @@ from ..pages import check_password, front_of, password_there
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
-from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, look_at, open_logins, rename_secret, restore, show_client, take, wifi_password
+from .desk import Desk, add_client, back_up, change_master, clear_master, compare, encrypt, export, forget, import_one, log_in, look_at, open_logins, rename_secret, rename_switch, restore, show_client, take, wifi_password
 
 STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
 PORT = 8481
@@ -1175,6 +1175,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         stack, name = self.stack(session, body.get("stack")), word_of(body, "name")
         session.desk.work.config.rename_stack(stack, name)
         self.audit(session, f"renamed the stack {stack} to {name}")
+
+    def post_name(self, session, body):
+        """Give a switch another name, with all that is kept of it."""
+        old, new = self.switch(session, body.get("name")), word_of(body, "new")
+        wrong = session.desk.work.config.wrong_switch_name(old, new)
+
+        if wrong:
+            raise ConfigError(wrong)
+
+        job = session.desk.start("rename", f"Rename {old} to {new}", rename_switch, old, new)
+        self.audit(session, job.title)
+        return self.started(job)
 
     def post_group(self, session, body):
         """Make a VLAN group."""
