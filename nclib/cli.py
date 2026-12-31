@@ -167,7 +167,7 @@ def command(work, options):
         for text in work.import_notes:
             print(text)
 
-        for one in [] if work.import_notes else odd:
+        for one in [] if work.import_notes and work.config.switches[names[0]].kind not in ROUTERS else odd:
             print(f"left alone, used in a way of its own: {one if isinstance(one, str) else f'port {one}'}")
 
         return 0

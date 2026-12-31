@@ -68,6 +68,12 @@ class Import:
         self.states = states
         self.lines = []
         self.odd = []
+
+        # What is good to know about what was taken
+        self.notes = []
+
+        # All of the device is taken, not only shown or one line of it
+        self.whole = False
         self.secrets = {}
 
         # Lines that are in a file already and get other words, by their name

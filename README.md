@@ -493,11 +493,56 @@ start:
   loads it when the host starts (OpenRC or systemd). Until then a restart
   leaves the host without these rules.
 - Only here: `from=router` for port forwards, marks by `user=` or `cgroup=` of
-  the program that sends, and `cut=` for rules with a time.
-- `I` takes back what netconfig made there, not the rules of others.
+  the program that sends, `cut=` for rules with a time, `cast=` for packets to
+  many hosts, and `state=` for those that belong to no connection.
+- `I` takes back what netconfig made there, or the rules of iptables.
 - A port forward without `dst=` is for the addresses of the host only. OpenWrt
   takes everything that comes from the zone to that port. And what a zone with
   `forward=drop` sends to another zone is dropped here, on OpenWrt refused.
+
+#### Taking over a firewall of iptables
+
+`I` (Import) on a host that has no lines of a firewall yet takes the rules that
+iptables has loaded, of IPv4 and IPv6. It asks `iptables-save`, so it does not
+matter which script made them. The host is not changed.
+
+- Each name of an interface in the rules becomes a zone, `eth+` as `eth*`, and
+  the zone `other` has the rest. Chains are followed, and rules that differ in
+  one thing only, like the interface, become one line.
+- The import tells what it could not say in the files, rule by rule, and what
+  is good to know, like IPv6 that nobody looked at. Read that before a deploy.
+- Not taken: matches like `set`, `recent` or `iprange`, `REDIRECT`, `CONNMARK`,
+  tables of nftables that iptables did not make, and the chains that Docker,
+  libvirt, fail2ban and such keep themselves. What the last ones let through
+  needs a rule in the files too, for netconfig looks at it as well.
+- Comments of a script are not known to iptables, only those with
+  `-m comment`.
+
+After that:
+
+1. `p` shows the lines, `u` loads them next to the rules of iptables. A packet
+   has to pass both, so nothing opens that was closed.
+2. When all works, `s` saves them.
+3. Take the rules out of the script that loads them, and out of iptables. If
+   the script also sets routes, `ip rule` or other things, those have to stay in
+   it: netconfig has no words for them.
+
+```sh
+#!/bin/sh
+# Let all through in iptables, and remove its rules. Those of netconfig stay
+
+for tool in iptables ip6tables; do
+    # The chains of Docker, libvirt and fail2ban go too: start those again after it
+    for chain in INPUT FORWARD OUTPUT; do
+        $tool -P $chain ACCEPT
+    done
+
+    for table in filter nat mangle; do
+        $tool -t $table -F
+        $tool -t $table -X
+    done
+done
+```
 
 ## A change on OpenWrt, and the way back
 
@@ -877,8 +922,10 @@ switch is asked. The address, QoS and the other settings are not.
 
 - The web page and its service have not been used with real devices.
 - LAGs: ports in one are left alone.
-- Firewall: taking over rules of nftables that others made, and routes that
-  use the marks.
+- Firewall: taking over rules that others made with nftables itself, and routes
+  that use the marks.
+- The import from iptables was tried with real packets over IPv4: the same ones
+  through the rules of iptables and through what was made of them. IPv6 was not.
 - The interfaces of Linux hosts have not been used on a real host. Changing,
   saving and taking back were tried with bridges and addresses on a real kernel,
   in the user land of Alpine 3.25, with systemd-networkd 262 and with
@@ -925,6 +972,7 @@ python3 tests/test_backups.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
 python3 tests/test_interfaces.py
+python3 tests/test_iptables.py
 python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py

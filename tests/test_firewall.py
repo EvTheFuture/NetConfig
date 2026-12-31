@@ -396,9 +396,17 @@ class OnOpenWrt(Common):
         self.config.put(Line("zone", "gw/zone/vpn", {"interfaces": "*", "input": "accept", "output": "accept", "forward": "reject"}))
         self.assertIn("for Linux hosts", self.plan().errors[0])
 
+    def test_only_for_linux(self):
+        self.put_line("gw/zone/lan networks=lan input=accept output=accept forward=accept")
+        self.put_line("gw/rule/x do=drop from=lan to=router cast=multicast")
+        self.assertRegex(self.plan("gw").errors[0], "for Linux hosts")
 
-class OnLinux(Common):
-    """The same lines as a table of nftables."""
+        with self.assertRaisesRegex(ConfigError, "one of new, invalid"):
+            self.put_line("gw/rule/x do=drop from=lan to=router state=old")
+
+
+class LinuxCase(Common):
+    """What the tests of a Linux host need."""
 
     def setUp(self):
         super().setUp()
@@ -409,11 +417,6 @@ class OnLinux(Common):
         times = (Linux.settle_s, Linux.undo_s)
         self.addCleanup(lambda: (setattr(Linux, "settle_s", times[0]), setattr(Linux, "undo_s", times[1])))
         Linux.settle_s, Linux.undo_s = 0, 30
-
-    def zones(self):
-        """Give the host two zones."""
-        self.put_line("vm/zone/lan interfaces=eth0,wg* input=accept output=accept forward=accept")
-        self.put_line("vm/zone/wan interfaces=* input=drop output=accept forward=drop masq=yes mss=yes")
 
     def text(self):
         """Return the file that the host would get, without its head."""
@@ -427,6 +430,15 @@ class OnLinux(Common):
         if shutil.which("nft") and shutil.which("unshare") and not subprocess.run(["unshare", "-rn", "nft", "list", "ruleset"], capture_output=True, check=False).returncode:
             done = subprocess.run(["unshare", "-rn", "nft", "-c", "-f", "-"], input=text, capture_output=True, text=True, check=False)
             self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+
+class OnLinux(LinuxCase):
+    """The same lines as a table of nftables."""
+
+    def zones(self):
+        """Give the host two zones."""
+        self.put_line("vm/zone/lan interfaces=eth0,wg* input=accept output=accept forward=accept")
+        self.put_line("vm/zone/wan interfaces=* input=drop output=accept forward=drop masq=yes mss=yes")
 
     def test_nothing(self):
         state = self.work.refresh("vm")

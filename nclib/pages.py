@@ -94,12 +94,15 @@ def client_lines(work, line):
     return [*qr.picture("\n".join(text)), "", *text]
 
 
-def import_lines(work, odd):
+def import_lines(work, odd, notes=()):
     """Return in words what an import took, and what it did not."""
     lines = [f"In the files now: {kinds_text(work.imported)}" if work.imported else "Nothing new was found."]
 
     if odd:
         lines += ["", "Left alone, they are used in a way that the files cannot say:"] + [f"  {one}" for one in odd]
+
+    if notes:
+        lines += ["", "Good to know:"] + [f"  {one}" for one in notes]
 
     return lines + ["", "Nothing was changed on the device."]
 

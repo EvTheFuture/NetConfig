@@ -1245,7 +1245,9 @@ class Work:
 
         found = self.importer(name, state, {**self.states, name: state})
         found.secret = self.secret
+        found.whole = not only
         found.make()
+        self.import_notes += found.notes
 
         if only:
             found.lines = leaning(found.lines, only)

@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in: the rules are in a file of the host
+cat "$FAKE_ROOT/iptables-nft-save" 2>/dev/null
+exit 0

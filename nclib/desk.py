@@ -695,7 +695,7 @@ def import_one(work, job, name, group):
     odd = work.import_switch(name, group)
 
     if work.config.switches[name].kind in ROUTERS:
-        lines = import_lines(work, odd)
+        lines = import_lines(work, odd, work.import_notes)
     else:
         lines = [f"Its VLANs are in the group {group}, its ports in the files."]
         lines += work.import_notes

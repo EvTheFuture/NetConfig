@@ -19,6 +19,7 @@ import time
 
 from .. import detect
 from ..firewall import clock_facts
+from ..fw_iptables import texts_of
 from ..fw_linux import LinuxImport, LinuxPlan
 from ..ifupdown import without_secrets
 from ..model import State, SwitchError
@@ -204,6 +205,12 @@ part connections; runs NetworkManager && have nmcli && nmcli -t -f DEVICE,UUID c
 part here; echo "${SSH_CONNECTION:-}"
 part netsum; netsum
 part legacy; cat /proc/net/ip_tables_names /proc/net/ip6_tables_names 2>/dev/null | sort -u
+# What iptables has. The older kind keeps it out of nftables, and is only asked
+# when it has something: asking is not to load its modules
+part "iptables nft 4"; if have iptables-nft-save; then iptables-nft-save 2>/dev/null; elif ! have iptables-legacy-save && have iptables-save; then iptables-save 2>/dev/null; fi
+part "iptables nft 6"; if have ip6tables-nft-save; then ip6tables-nft-save 2>/dev/null; elif ! have ip6tables-legacy-save && have ip6tables-save; then ip6tables-save 2>/dev/null; fi
+part "iptables legacy 4"; [ -n "$(cat /proc/net/ip_tables_names 2>/dev/null)" ] && have iptables-legacy-save && iptables-legacy-save 2>/dev/null
+part "iptables legacy 6"; [ -n "$(cat /proc/net/ip6_tables_names 2>/dev/null)" ] && have ip6tables-legacy-save && ip6tables-legacy-save 2>/dev/null
 part others; have nft && nft -s list ruleset 2>/dev/null
 part end
 """
@@ -669,6 +676,7 @@ class Linux(SshDevice):
             "legacy": parts["legacy"].split(),
             "clock": self.clock(parts),
             "others": without(parts["others"], "inet netconfig"),
+            "iptables": texts_of(lambda name: parts.get(name, "")),
             "net": read_facts(parts),
             "keys": dict(row.split() for row in parts["wgkeys"].splitlines() if len(row.split()) == 2),
         }
@@ -684,9 +692,11 @@ class Linux(SshDevice):
             state.saved = False
             state.unsaved.append("interfaces")
 
+        rules = sum(row.startswith("-A ") for texts in state.facts["iptables"].values() for text in texts.values() for row in text.splitlines())
         info = {
             "Kernel": parts["kernel"].strip(),
             "nftables": parts["nft"].strip().removeprefix("nftables ") or "not installed",
+            "iptables": f"{rules} rules, an import takes them into the files" if rules and not state.facts["text"] else "",
             "Network set by": LABELS[state.facts["net"]["manager"]],
             "Addresses": "; ".join(f"{name} {', '.join(values)}" for name, values in interfaces.items() if values and name != "lo"),
             "Running for": running(int(parts["uptime"])) if parts["uptime"].strip().isdigit() else "",
