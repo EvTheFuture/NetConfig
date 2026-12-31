@@ -446,6 +446,13 @@ address and one with DHCP. `remove=yes` takes such a stanza out of the file.
 deploy sets it, and a save leaves the file as it is for that one. Take the line
 away when it is over.
 
+`ignore=yes` is for one that netconfig shall leave alone, like the interfaces of
+a lab: no deploy, save or import has to do with it, however it is set up. `i` on
+its row under Interfaces does that and takes it back, and `i` where `p` shows
+the changes has a list to mark several in. On the page it is Ignore. A tunnel of
+WireGuard can be ignored too, with all of its peers. The firewall is not about
+that: a zone that has the interface in it still holds.
+
 `I` takes the interfaces of a host into the files, `p` should then show
 nothing to change. **Do that first.** An interface that runs in another way than
 `/etc/network/interfaces` says comes in with `save=no`. Take that away to have

@@ -709,6 +709,8 @@
             one.log.scrollTop = one.log.scrollHeight;
         }
 
+        const some = job.ignorable ? [["Ignore some of it", "", () => { ignoreSome(job); }]] : [];
+
         if (job.kind === "changes" && job.ready) {
             const deploy = (save) => async () => {
                 const next = await send("/api/deploy", { job: job.id, save }, one.wrong);
@@ -720,7 +722,7 @@
                 return false;
             };
             const verb = job.move ? "Move" : "Deploy";
-            one.buttons([[verb, "primary", deploy(false)], [`${verb} and save`, "", deploy(true)]], "Cancel");
+            one.buttons([[verb, "primary", deploy(false)], [`${verb} and save`, "", deploy(true)], ...some], "Cancel");
             one.foot.title = "Without saving, a restart of the switch goes back to how it was";
         } else if (job.file) {
             one.buttons([["Download", "primary", async () => {
@@ -734,7 +736,7 @@
                 await send("/api/stop", { job: job.id }, one.wrong);
                 return false;
             };
-            one.buttons(job.stops ? [["Stop", "", stop]] : [], job.state === "running" ? "Leave it running" : "Close");
+            one.buttons(job.stops ? [["Stop", "", stop]] : some, job.state === "running" ? "Leave it running" : "Close");
         }
     }
 
@@ -751,6 +753,29 @@
         }
 
         return answer;
+    }
+
+    // Mark what netconfig leaves alone, then look again what would change
+    async function ignoreSome(job) {
+        const answer = await get("/api/ignorable" + query({ id: job.id }));
+
+        if (!answer) {
+            return;
+        }
+
+        const several = new Set(answer.rows.map((one) => one.name)).size > 1;
+        const marks = answer.rows.map((one) => check(`${several ? one.name + " " : ""}${one.label}  (${one.mark}: ${one.words})`, one.ignored));
+        box("What to ignore", [el("p", "", "What is marked is left alone: no deploy, save or import has to do with it."), ...marks], [["Done", "primary", async () => {
+            const rows = answer.rows.map((one, index) => ({ name: one.name, kind: one.kind, key: one.key, ignored: marks[index].input.checked })).filter((one, index) => one.ignored !== answer.rows[index].ignored);
+
+            if (rows.length && !await send("/api/ignore", { rows })) {
+                return false;
+            }
+
+            if (rows.length) {
+                start("/api/changes", { names: job.names }, true);
+            }
+        }]], { wide: true });
     }
 
     function watchJobs() {
@@ -2204,7 +2229,7 @@
             list.append(sizedHead(list, `lines-${view.tab}`, [[""], ["Name"], ["State"], ["What"], ["Description"], [""]]));
 
             for (const one of device.rows) {
-                const node = row("line:" + one.key, `host sev-${severity[one.colour]}` + (one.ours ? "" : " asked-never"), () => one.ours ? editLine(name, view.tab, one) : takeLine(name, one));
+                const node = row("line:" + one.key, `host sev-${severity[one.colour]}` + (one.ours && !one.ignored ? "" : " asked-never"), () => one.ours ? editLine(name, view.tab, one) : takeLine(name, one));
                 const what = el("div", "c wrap", one.words);
                 const cells = el("div", "cells");
                 const tools = el("div", "row-tools");
@@ -2222,7 +2247,12 @@
                     tools.append(button("Show the file", () => start("/api/client", { key: one.key }, true), "", "What the phone needs, with a QR code"));
                 }
 
-                add(cells, cell("", one.mark, ["", "t-1", "t-2"][severity[one.colour]] || (one.ours ? "t-good" : "dim")), what, cell("", one.text));
+                if (one.ignorable) {
+                    const press = () => send("/api/ignore", { rows: [{ name, kind: view.tab, key: one.key, ignored: !one.ignored }] });
+                    tools.append(button(one.ignored ? "Do not ignore" : "Ignore", press, "", "What is ignored is left alone: no deploy, save or import has to do with it"));
+                }
+
+                add(cells, cell("", one.mark, ["", "t-1", "t-2"][severity[one.colour]] || (one.ours && !one.ignored ? "t-good" : "dim")), what, cell("", one.text));
                 add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "node"), el("span", "name", one.label)), cells, tools);
                 list.append(node);
             }

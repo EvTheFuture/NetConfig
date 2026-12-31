@@ -15,8 +15,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
+import test_lists  # noqa: E402
 import test_openwrt  # noqa: E402
 from fake_linux import FakeLinux  # noqa: E402
+from nclib import view  # noqa: E402
 from nclib.drivers.linux import Linux  # noqa: E402
 from nclib.ifupdown import MAIN, Interfaces, Setup  # noqa: E402
 from nclib.known import free_cards, suggest  # noqa: E402
@@ -599,11 +601,93 @@ iface dum0 inet static
         self.assertFalse(self.work.refresh("vm").saved)
         self.change("eth0", save="no")
         self.change("eth0.30", save="no")
-        self.assertEqual(self.texts("vm"), [f"{name}: is set up for now only: a save does not write it into /etc/network/interfaces any more" for name in ("eth0", "eth0.30")])
+        self.assertEqual(self.texts("vm"), [f"{name}: a save does not write it into /etc/network/interfaces any more" for name in ("eth0", "eth0.30")])
         before = self.net()
         self.apply("vm", save=True)
         there, was = Interfaces({MAIN: self.file_now()}), Interfaces({MAIN: MANY})
         self.assertEqual((there.names, there.setup("eth0"), self.net(), self.texts("vm")), (was.names, was.setup("eth0"), before, []))
+
+    def test_ignored(self):
+        self.for_now()
+        self.work.import_switch("vm", "")
+        self.change("eth0", save=None)
+        self.change("eth0.30", save=None)
+        self.apply("vm")
+        self.assertFalse(self.work.refresh("vm").saved)
+        found = {line.key: line for line, *_ in view.ignorable(self.work, "vm")}
+        self.assertIn("wg0/vm", found)
+        self.work.ignore("vm", found["vm/eth0"], True)
+        self.work.ignore("vm", found["vm/eth0.30"], True)
+        self.assertEqual(self.texts("vm"), [f"{name}: a save does not write it into /etc/network/interfaces any more" for name in ("eth0", "eth0.30")])
+        before = self.net()
+        self.apply("vm", save=True)
+        there, was = Interfaces({MAIN: self.file_now()}), Interfaces({MAIN: MANY})
+        self.assertEqual((there.names, there.setup("eth0"), self.net(), self.texts("vm")), (was.names, was.setup("eth0"), before, []))
+        self.assertEqual([row[1] for row in view.line_rows(self.work, "vm", "interface")[1] if " ignored " in row[2]], ["vm/eth0", "vm/eth0.30"])
+
+        # Whatever it is now, nothing has to do with it, the import neither
+        environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
+        subprocess.run(["ip", "addr", "add", "10.0.31.7/24", "dev", "eth0.30"], env=environment, check=True)
+        lines = self.config.lines("interfaces.conf")
+        self.work.import_switch("vm", "")
+        plan = self.plan("vm")
+        self.assertEqual((self.config.lines("interfaces.conf"), plan.steps, plan.errors, plan.warnings), (lines, [], [], []))
+
+        # And it is taken care of again
+        line = next(line for line in self.config.of_kind("interface", "vm") if line.name == "eth0.30")
+        self.work.ignore("vm", line, False)
+        self.assertEqual(self.texts("vm"), ["eth0.30: address 10.0.30.7/24, 10.0.31.7/24 to 10.0.30.7/24"])
+
+    def test_ignored_before_it_is_in_the_files(self):
+        self.work.refresh("vm")
+
+        for line, ours, _, _ in view.ignorable(self.work, "vm"):
+            self.assertFalse(ours)
+            self.work.ignore("vm", line, True)
+
+        self.work.import_switch("vm", "")
+        self.assertEqual({line.ignored for kind in ("interface", "tunnel") for line in self.config.of_kind(kind, "vm") if not line["key"]}, {True})
+        plan = self.plan("vm")
+        self.assertEqual((plan.steps, plan.errors, plan.warnings), ([], [], []))
+
+    def test_ignored_in_the_full_screen(self):
+        self.for_now()
+        self.work.import_switch("vm", "")
+        self.change("eth0", save=None)
+        self.change("eth0.30", save=None)
+        screen = test_lists.Script(self.work)
+
+        # From the changes, those that they are about are on top
+        screen.keys = ["i", " ", " ", "enter", "esc"]
+        screen.changes(["vm"], True)
+        self.assertEqual(screen.keys, [])
+        marks = [lines for title, lines in screen.boxes if title.startswith("What netconfig ignores")][-1]
+        self.assertTrue(all(line.startswith(f"[x] {name} ") for name, line in zip(("eth0", "eth0.30"), marks)), marks)
+        self.assertIn("  [ ok ] nothing to change", screen.boxes[-1][1])
+        self.assertEqual({line.name for line in self.config.of_kind("interface", "vm") if line.ignored}, {"eth0", "eth0.30"})
+
+        # On its row, and a tunnel too
+        screen.ignore_row("vm", "interface", "vm/eth0")
+        screen.ignore_row("vm", "tunnel", "wg0/vm")
+        self.assertEqual({line.key for kind in ("interface", "tunnel") for line in self.config.of_kind(kind, "vm") if line.ignored}, {"vm/eth0.30", "wg0/vm"})
+
+    def test_ignored_after_it_was_made(self):
+        self.work.import_switch("vm", "")
+        self.config.put(read_line("interfaces.conf", "vm/dum2 type=dummy address=10.0.102.1/24", "test"))
+        self.config.put(read_line("wireguard.conf", "vpn/vm address=10.0.103.1/24 interface=wg7", "test"))
+        self.apply("vm", save=True)
+        file, before = self.file_now(), self.net()
+
+        for line in [line for line, *_ in view.ignorable(self.work, "vm") if line.key in ("vm/dum2", "vpn/vm")]:
+            self.work.ignore("vm", line, True)
+
+        self.assertEqual(self.texts("vm"), [])
+        self.change("dum1", address="10.0.101.9/24")
+        self.apply("vm", save=True)
+        self.assertTrue(set(before[0]) - set(self.net()[0]) <= {("dum1", "10.0.101.1/24")})
+        self.assertEqual(self.file_now(), file.replace("address 10.0.101.1\n", "address 10.0.101.9\n"))
+        self.assertIn("wg7/", self.host.read("etc/netconfig.d/made"))
+        self.assertEqual(self.texts("vm"), [])
 
     def test_new_for_now(self):
         self.work.import_switch("vm", "")

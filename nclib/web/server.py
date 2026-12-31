@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from collections import Counter
 
-from .. import policy, qr
+from .. import policy, qr, view
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
@@ -1019,6 +1019,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(409, f"{name} was never asked")
 
         return self.started(session.desk.start("take", f"Take {key} into the files", [name], take, name, key))
+
+    def get_ignorable(self, session, words):
+        """What of the devices of a task can be left alone."""
+        job = session.desk.job(self.number(words.get("id")))
+        return {"rows": data.ignorable(session.desk.work, [name for name in job.ignorable if name in session.desk.work.config.switches])}
+
+    def post_ignore(self, session, body):
+        """Leave interfaces and tunnels alone, or no more."""
+        work = session.desk.work
+
+        if session.desk.running:
+            raise ConfigError(f"wait for this to end first: {session.desk.running.title}")
+
+        for one in list_of(body, "rows"):
+            if not isinstance(one, dict):
+                raise Refused(400, "no such row")
+
+            name = self.device(session, one.get("name"))
+            line = next((line for line, *_ in view.ignorable(work, name) if line.kind == one.get("kind") and line.key == one.get("key")), None)
+
+            if not line:
+                raise Refused(404, "no such line")
+
+            work.ignore(name, line, one.get("ignored") is True)
 
     def post_password(self, session, body):
         """Set the password of a WiFi network."""

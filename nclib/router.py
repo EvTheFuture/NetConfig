@@ -608,6 +608,11 @@ class Router(Firewall):
             if line.device != self.switch.name or line["key"]:
                 continue
 
+            if line.ignored:
+                name = tunnel_interface(line)
+                self.kept |= {f"network.{one.name}" for one in self.sections("network") if one.name == name or one.kind == f"wireguard_{name}"}
+                continue
+
             members = [other for other in lines if other.parts[0] == line.parts[0]]
             self.tunnel(line, members)
 

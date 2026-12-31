@@ -4,7 +4,7 @@ import time
 import unicodedata
 
 from .config import number_list
-from .lines import NAMES
+from .lines import IGNORED, NAMES, ROUTERS, can_ignore
 from .model import ConfigError
 from .plan import port_after, port_error, port_now
 
@@ -310,7 +310,7 @@ def port_rows(work, stack):
 
 def line_words(line):
     """Return what a line says, without its name."""
-    words = [f"{key} {'' if value == 'yes' else value}".rstrip() for key, value in line.options.items() if value]
+    words = [f"{key} {'' if value == 'yes' else value}".rstrip() for key, value in line.options.items() if value and key != "ignore"]
     return ", ".join(words)
 
 
@@ -344,7 +344,9 @@ def line_facts(work, name, kind):
         wrong = plan.wrong.get(line.key, "") if plan else ""
         colour, mark, why = GOOD, "ok", line.text
 
-        if not plan:
+        if line.ignored:
+            colour, mark, why = PLAIN, "ignored", "netconfig leaves it alone, i lets it take care of it again"
+        elif not plan:
             colour, mark, why = WARN, "?", f"{name} was never asked (r in the overview)"
         elif wrong:
             colour, mark, why = BAD, "wrong", wrong
@@ -359,6 +361,19 @@ def line_facts(work, name, kind):
         found.append((line, False, labels[id(line)], "not here", PLAIN, f"on {name}, but not in the files: netconfig leaves it alone. Enter takes it into them"))
 
     return found
+
+
+def ignorable(work, name):
+    """Return what of a device can be left alone, as (line, is it in the files, mark, why).
+
+    Those that a change is about come first.
+    """
+    if name not in work.states or work.config.switches[name].kind not in ROUTERS:
+        return []
+
+    facts = [fact for kind in IGNORED for fact in line_facts(work, name, kind)]
+    facts = [(line, ours, mark, why, colour) for line, ours, _, mark, colour, why in facts if can_ignore(name, line)]
+    return [fact[:4] for fact in sorted(facts, key=lambda fact: fact[4] not in (WARN, BAD))]
 
 
 def line_rows(work, name, kind):

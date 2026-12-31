@@ -506,6 +506,13 @@ class Devices(Case):
         with open(os.path.join(os.environ["NETCONFIG_STATE"], "cache/gw.json"), encoding="utf-8") as handle:
             self.assertNotIn(self.section("network", "vpn")["private_key"], handle.read())
 
+    def test_tunnel_ignored(self):
+        self.put("wireguard.conf", "vpn/gw address=10.0.99.1/24 port=51820 endpoint=vpn.example.org")
+        self.put("wireguard.conf", f"vpn/phone address=10.0.99.10/32 key={KEY} via=gw")
+        self.apply()
+        self.put("wireguard.conf", "vpn/gw address=10.0.98.1/24 port=51821 ignore=yes")
+        self.assertEqual(self.texts(), [])
+
     @unittest.skipUnless(AESGCM, "py3-cryptography is not installed")
     def test_phone(self):
         self.put("wireguard.conf", "vpn/gw address=10.0.99.1/24 port=51820 endpoint=vpn.example.org routes=10.0.20.0/24")

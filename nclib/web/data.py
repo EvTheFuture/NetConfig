@@ -7,7 +7,7 @@ from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import labels, user_of
 from ..grid import Grid, first_untagged
 from ..known import closed, free_cards, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
-from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
+from ..lines import FILES, FIREWALL, KINDS, YES, Line, can_ignore, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
 from ..move import can_move, place_now
 from ..pages import FRESH, front_of, fw_entries, menu_of
@@ -58,7 +58,7 @@ def job_summary(job):
 
 def job_all(job):
     """Return a job with its lines."""
-    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "picture": job.picture, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
+    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "picture": job.picture, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "names": list(job.steps), "ignorable": bool(job.ignorable), "move": bool(job.move)}
 
 
 def switch_data(work, switch):
@@ -214,11 +214,19 @@ def lines(work, name, kind):
             {
                 "key": line.key, "front": line.front, "ours": ours, "label": label, "mark": mark, "colour": colour, "why": without_keys(why.replace("waits for u: ", "after a deploy: ").replace(". Enter takes it into them", "")),
                 "words": view.line_words(line), "text": line.text if ours else "", "removed": line.removed, "phone": bool(line["key"]), "password": line["security"].startswith("wpa"),
-                "devices": work.on_devices(line) if ours else {},
+                "devices": work.on_devices(line) if ours else {}, "ignored": line.ignored, "ignorable": can_ignore(name, line),
             }
             for line, ours, label, mark, colour, why in rows
         ],
     }
+
+
+def ignorable(work, names):
+    """Return what of devices can be left alone."""
+    return [
+        {"name": name, "kind": line.kind, "key": line.key, "label": line.key.removeprefix(f"{name}/"), "mark": mark, "words": view.line_words(line), "ignored": line.ignored}
+        for name in names for line, _, mark, _ in view.ignorable(work, name)
+    ]
 
 
 def rule_table(work, name, table):

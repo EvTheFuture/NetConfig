@@ -210,7 +210,11 @@ class Tunnels:
         self.facts = net.net.get("wireguard") if net.net else None
         lines = config.of_kind("tunnel", self.device)
         self.members = lines
-        self.mine = {tunnel_interface(line): line for line in lines if line.device == self.device and not line["key"]}
+        mine = [line for line in lines if line.device == self.device and not line["key"]]
+        self.mine = {tunnel_interface(line): line for line in mine if not line.ignored}
+
+        # Those that are left alone
+        self.left = {tunnel_interface(line) for line in mine if line.ignored}
 
         # What a change needs, see NetChange
         self.do = []
@@ -267,7 +271,9 @@ class Tunnels:
         for word in sorted(own):
             name, _, key = word.partition("/")
 
-            if not key and name not in self.mine:
+            if name in self.left:
+                self.own.append(word)
+            elif not key and name not in self.mine:
                 self.remove(name, there.get(name))
             elif name not in self.mine and f"{name}/" not in own and key in Conf(there.get(name) or "").peers:
                 self.own.append(word)

@@ -258,13 +258,19 @@ class TaskPages:
         """Show what would change, and do it on a yes."""
         lines = self.whole(job.lines)
 
+        more = "i ignore some of it" if job.ignorable else ""
+
         if not job.ready or not job.offer:
-            self.show("What would change", lines)
-            return
+            answer = self.show("What would change", lines, answers=more, leave="back")
+        else:
+            answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "s deploy and save on the switch", *([more] if more else [])]))
 
-        answer = self.show("Deploy these changes?", lines, answers="d deploy, s deploy and save on the switch")
-
-        if answer:
+        if answer == "i":
+            if self.ignore_some(job.ignorable):
+                self.changes(list(job.steps), job.offer)
+            else:
+                self.show_changes(job)
+        elif answer:
             self.open_task(self.desk.deploy(job.number, answer == "s"))
 
     def whole(self, lines):

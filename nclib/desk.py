@@ -99,6 +99,9 @@ class Job:
         # Of the file for a phone: its QR code, as rows of 0 and 1
         self.picture = []
 
+        # The devices with something that can be ignored, among the changes
+        self.ignorable = []
+
         # Of a look at a new device: what it is
         self.found = None
 
@@ -585,6 +588,7 @@ def show_changes(work, job, names):
         job.lines += [line for name, plan in plans.items() for line in view.plan_lines(name, plan)]
         job.steps = {name: [step.text for step in plan.steps] for name, plan in plans.items()}
         job.ready = all_good and any(job.steps.values())
+        job.ignorable = [name for name in good if view.ignorable(work, name)]
 
     return all_good
 

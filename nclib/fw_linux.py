@@ -313,6 +313,10 @@ class LinuxImport(Import):
         text = Interfaces({path: one for path, one in {**net["files"], **net["waiting"]}.items() if one}) if net["manager"] == "ifupdown" else None
         found, left = to_take(state, text)
 
+        # One that is left alone may be in the files as an interface
+        alone = {line.name for line in self.config.of_kind("interface", name) if line.ignored}
+        found = {its: one for its, one in found.items() if its not in alone}
+
         # The same as those of an OpenWrt device from here on
         self.state = dataclasses.replace(state, uci={"network": sections(state, found)})
         self.tunnels()

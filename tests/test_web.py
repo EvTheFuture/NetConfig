@@ -630,6 +630,20 @@ class Routers(Web, unittest.TestCase):
         shown = self.job("/api/changes", {"names": ["vm"]})
         self.job("/api/deploy", {"job": shown["id"], "save": False, "password": WORD})
 
+    def test_ignored_from_the_changes(self):
+        self.linux_tunnel()
+        self.job("/api/import", {"name": "vm", "group": ""})
+        shown = self.job("/api/changes", {"names": ["vm"]})
+        self.assertEqual((shown["names"], shown["ignorable"]), (["vm"], True))
+        rows = self.good(f"/api/ignorable?id={shown['id']}")["rows"]
+        self.assertEqual({(one["key"], one["ignored"]) for one in rows}, {("vm/eth0", False), ("vm/eth1", False), ("vpn/vm", False)})
+        self.good("/api/ignore", {"rows": [{**one, "ignored": True} for one in rows if one["key"] != "vpn/vm"]})
+        self.bad(404, "no such line", "/api/ignore", {"rows": [{"name": "vm", "kind": "tunnel", "key": "vpn/phone", "ignored": True}]})
+        rows = self.good("/api/lines?name=vm&kind=interface")["rows"]
+        self.assertEqual([(one["key"], one["mark"], one["ignored"], one["ignorable"]) for one in rows], [("vm/eth0", "ignored", True, True), ("vm/eth1", "ignored", True, True)])
+        self.good("/api/ignore", {"rows": [{"name": "vm", "kind": "interface", "key": "vm/eth1", "ignored": False}]})
+        self.assertEqual([one["mark"] for one in self.good("/api/lines?name=vm&kind=interface")["rows"]], ["ignored", "ok"])
+
     def test_picture_for_a_phone(self):
         self.linux_tunnel()
         job = self.job("/api/client", {"key": "vpn/phone", "password": WORD})

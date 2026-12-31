@@ -14,7 +14,7 @@ from .backups import KEEP, Backups, Locked, compare, file_name
 from .config import GroupVlan, Port, locked, number_list, parse_use, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
-from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line
+from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line, can_ignore
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
 from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, Stopped, SwitchError
 from .plan import make_plan
@@ -825,6 +825,24 @@ class Work:
     def places(self, line):
         """Return the devices that a line of the files is about."""
         return [name for name, switch in self.config.switches.items() if switch.kind in ROUTERS and any(one.key == line.key for one in self.config.of_kind(line.kind, name))]
+
+    def ignore(self, name, line, wanted):
+        """Leave an interface or a tunnel of a device alone, or no more.
+
+        LINE may be one that only the device has.
+        """
+        if not can_ignore(name, line):
+            raise ConfigError(f"{line.key}: only interfaces and tunnels of a device can be ignored")
+
+        file = self.config.lines_of[KINDS[line.kind].file]
+
+        if wanted and line.key not in file and line.kind == "tunnel":
+            # Its peers come along, they are lines of their own
+            self.import_router(name, self.states[name], line.key)
+
+        line = self.config.lines_of[KINDS[line.kind].file].get(line.key, line)
+        options = {key: value for key, value in line.options.items() if key not in ("ignore", "remove")}
+        self.config.put(Line(line.kind, line.key, {**options, "ignore": "yes"} if wanted else options, line.text))
 
     def on_devices(self, line):
         """Return where it is, by device: "own", "there" or "card"."""

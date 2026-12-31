@@ -390,7 +390,11 @@ class NetPlan:
         self.switch = switch
         self.plan = plan
         self.net = state.facts.get("net")
-        self.lines = {line.name: line for line in config.of_kind("interface", switch.name)}
+        mine = config.of_kind("interface", switch.name)
+        self.lines = {line.name: line for line in mine if not line.ignored}
+
+        # Those that are left alone
+        self.left = {line.name for line in mine if line.ignored}
         self.change = None
         self.now = live(self.net) if self.net else {}
         self.manager = self.net["manager"] if self.net else "none"
@@ -429,7 +433,7 @@ class NetPlan:
         self.tunnels.make()
         later, self.plan.steps[steps:] = self.plan.steps[steps:], []
 
-        if self.plan.errors or not (self.want or self.filed or self.net["made"] or self.net["saved"] or self.tunnels.active):
+        if self.plan.errors or not (self.want or self.filed or self.net["made"] or self.net["saved"] or self.tunnels.active or (self.left and self.net["waiting"])):
             return
 
         self.want = self.in_order()
@@ -443,7 +447,7 @@ class NetPlan:
 
         # One that is there for now only must not take a stanza along when it goes
         new = [name for name in touched if name not in self.now and not (name in self.brief and text.setup(name))] + [name for name in self.filed if not text.setup(name)]
-        made = [name for name in dict.fromkeys(self.net["made"] + new) if (self.want.get(name) or self.filed.get(name)) and (self.want.get(name) or self.filed[name]).kind != "card"]
+        made = [name for name in dict.fromkeys(self.net["made"] + new) if (name in self.left and name in self.now) or (self.want.get(name) or self.filed.get(name)) and (self.want.get(name) or self.filed[name]).kind != "card"]
         target = self.target(touched, made)
 
         for name, words in differs.items():
@@ -521,7 +525,7 @@ class NetPlan:
 
         # What a line made goes with it
         for name in self.net["made"]:
-            if name not in self.lines and name in self.now and self.now[name].kind in MADE:
+            if name not in self.lines and name not in self.left and name in self.now and self.now[name].kind in MADE:
                 self.want[name] = None
 
         self.together()
@@ -585,7 +589,7 @@ class NetPlan:
         # The way out can be on an interface that has no line
         for name, one in self.now.items():
             for gateway in one.gateways:
-                if name not in self.lines and name not in self.want and ways.get(":" in gateway) and not is_other(name):
+                if name not in self.lines and name not in self.left and name not in self.want and ways.get(":" in gateway) and not is_other(name):
                     self.wrong(self.lines[ways[":" in gateway]], f"{ways[':' in gateway]}: {name} has the gateway {gateway} already, and is not in the files. Take it into them first")
 
     def ports_without_a_line(self):
@@ -713,15 +717,16 @@ class NetPlan:
         if self.manager == "ifupdown":
             there = Interfaces(old)
 
+            for name in sorted(self.brief | self.left):
+                if there.setup(name) != Interfaces(target).setup(name):
+                    self.step(name, [f"a save does not write it into {MAIN} any more"])
+
             for name, one in self.want.items():
-                if name in self.brief:
-                    if there.setup(name) != Interfaces(target).setup(name):
-                        self.step(name, [f"is set up for now only: a save does not write it into {MAIN} any more"])
-                elif one and name in self.about and not there.same(name, self.of_file(name, one, there.setup(name))):
+                if one and name not in self.brief and name in self.about and not there.same(name, self.of_file(name, one, there.setup(name))):
                     self.step(name, [f"it runs like that, but {MAIN} says something else: a save writes it there (save=no leaves the file as it is)" if there.setup(name) else f"it runs like that, but is not in {MAIN}: a save writes it there (save=no leaves the file as it is)"])
 
             for name in there.names:
-                if name not in Interfaces(target).names and name not in self.tunnels.after and name not in self.brief:
+                if name not in Interfaces(target).names and name not in self.tunnels.after and name not in self.brief | self.left:
                     self.step(name, [f"is still in {MAIN}: a save removes it there"])
 
             if not self.plan.steps:
@@ -735,7 +740,7 @@ class NetPlan:
     def target(self, touched, made):
         """Return the files as they are after a save, by path."""
         texts = self.texts_now()
-        gone = [name for name in dict.fromkeys([*self.net["made"], *self.net["saved"], *self.want]) if name not in made and name not in self.filed and self.want.get(name) is None and (name in self.want or name not in self.now)]
+        gone = [name for name in dict.fromkeys([*self.net["made"], *self.net["saved"], *self.want]) if name not in made and name not in self.filed and name not in self.left and self.want.get(name) is None and (name in self.want or name not in self.now)]
 
         if self.manager == "ifupdown":
             text = Interfaces(texts)
@@ -745,8 +750,8 @@ class NetPlan:
                 if name not in self.brief:
                     text.remove(name)
 
-            for name in self.brief:
-                # What waits for a save from before it was for now only
+            for name in self.brief | self.left:
+                # What waits for a save from before that was said
                 its = saved.setup(name)
 
                 if text.setup(name) != its:

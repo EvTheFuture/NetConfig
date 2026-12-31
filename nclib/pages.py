@@ -4,7 +4,7 @@
 from . import qr, view
 from .imports import kinds_text
 from .known import closed, free_cards, radios, suggest, takes_many
-from .lines import FIREWALL, KINDS, NAMES, YES, Line, check_line
+from .lines import FIREWALL, IGNORED, KINDS, NAMES, YES, Line, check_line
 from .model import ConfigError
 from .policy import TABLES
 from .policy_page import PolicyPage, is_table
@@ -47,8 +47,9 @@ LINUX = ("interface", "tunnel", *FIREWALL, *NAMES, "fwgroups")
 KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 
 FEET = {
+    "interface": ", i ignore",
     "ssid": ", P password",
-    "tunnel": ", c the file for a phone",
+    "tunnel": ", i ignore, c the file for a phone",
 }
 
 
@@ -225,6 +226,8 @@ class RouterPages(PolicyPage):
                 self.guard(self.save, [name])
             elif key == "a":
                 self.guard(self.add_line, name, kind)
+            elif row and key == "i" and kind in IGNORED:
+                self.guard(self.ignore_row, name, kind, row[1])
             elif row and key == "enter" and row[0] == "there":
                 self.guard(self.take, name, row[1])
             elif row and row[0] == "line":
@@ -243,6 +246,31 @@ class RouterPages(PolicyPage):
             self.guard(self.wifi_password, line)
         elif key == "c" and line.kind == "tunnel":
             self.guard(self.client, line)
+
+    def ignore_row(self, name, kind, one):
+        """Leave the thing of a row alone, or no more; ONE is a line or its key."""
+        line = one if isinstance(one, Line) else next(line for line in self.work.config.of_kind(kind, name) if line.key == one)
+        self.work.ignore(name, line, not line.ignored)
+        self.note = f"{line.key} " + ("is taken care of again, p shows what would change" if line.ignored else "is ignored now: netconfig leaves it alone. i takes that back")
+
+    def ignore_some(self, names):
+        """Mark in a list what is left alone; tell whether that is another now."""
+        names = [name for name in names if view.ignorable(self.work, name)]
+        chosen = self.choose("Of which device?", names) if len(names) > 1 else 0
+        found = {line.key.removeprefix(f"{names[chosen]}/"): (line, f"{mark:<9} {view.line_words(line)}") for line, _, mark, _ in view.ignorable(self.work, names[chosen])} if names and chosen is not None else {}
+
+        if not found:
+            return False
+
+        width = max(len(key) for key in found)
+        before = [key for key, (line, _) in found.items() if line.ignored]
+        marked = self.mark_many(f"What netconfig ignores on {names[chosen]}: no deploy, save or import has to do with it", [f"{key:<{width}}  {text}" for key, (_, text) in found.items()], before)
+
+        for key in found if marked is not None else ():
+            if (key in marked) != (key in before):
+                self.work.ignore(names[chosen], found[key][0], key in marked)
+
+        return marked is not None and set(marked) != set(before)
 
     def take(self, name, line):
         """Take one thing of a device into the files."""
@@ -270,7 +298,10 @@ class RouterPages(PolicyPage):
         """Remove a line, from the devices too when that is wanted."""
         found = self.work.on_devices(line)
 
-        if line.removed:
+        if line.ignored:
+            if self.show(f"Remove {line.key}?", ["Only the line here goes, the device keeps it.", "The next import takes it in again, while with this line it is ignored."], confirm=True):
+                self.work.config.drop(line)
+        elif line.removed:
             self.note = f"{line.key} is to be removed already, u does it"
         elif not found:
             if self.show(f"Remove {line.key}?", ["It is on no device, as far as is known."], confirm=True):

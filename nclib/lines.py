@@ -349,7 +349,11 @@ class Kind:
         return next((field for field in self.fields if field.key == key), None)
 
 
+IGNORE = Field("ignore", "Ignore it", "netconfig leaves it alone: no deploy, save or import has to do with it", choices=YES)
 REMOVE = Field("remove", "Remove it", "it goes from the device", choices=YES)
+
+# What can be left alone
+IGNORED = ("interface", "tunnel")
 
 KINDS = {
     "interface": Kind("Interfaces", "interface", "interfaces.conf", "DEVICE/NAME", [
@@ -364,6 +368,7 @@ KINDS = {
         Field("stp", "Spanning tree", "of a bridge: STP, so that a loop does no harm", choices=YES),
         Field("start", "Starts", "no: only by hand, with ifup. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
         Field("save", "Saved", "no: it is set up for now only, a save does not write it into the interfaces file. Empty: it does", choices=("no",)),
+        IGNORE,
     ]),
     "network": Kind("Networks", "network", "networks.conf", "DEVICE/NAME", [
         Field("vlan", "VLAN", "the VLAN of the bridge it is in", is_vid),
@@ -407,6 +412,7 @@ KINDS = {
         Field("full", "Everything", "a phone sends all of its traffic through the tunnel", choices=YES),
         Field("noroute", "No routes", "no routes are made to it", choices=YES),
         Field("start", "Starts", "on a Linux host. no: only by hand. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
+        IGNORE,
     ]),
     "zone": Kind("Zones", "zone", "firewall.conf", "DEVICE/zone/NAME", [
         Field("networks", "Networks", "of OpenWrt that are in it, with commas", is_words),
@@ -588,6 +594,11 @@ class Line:
         """Tell whether it should go from the device."""
         return self["remove"] == "yes"
 
+    @property
+    def ignored(self):
+        """Tell whether netconfig leaves alone what it is about."""
+        return self["ignore"] == "yes"
+
     def write(self):
         """Return the line as it is written."""
         words = [f"{self.key.removeprefix(f'[{self.group}]/'):<20}"]
@@ -719,6 +730,9 @@ def check_line(line, where):
     if line.kind in NAMES and (line.removed or "!" in line["is"]):
         raise ConfigError(f"{where}: " + ("remove= is for what is on a device" if line.removed else "a ! stands before the @name, where it is used"))
 
+    if line.ignored and (line.removed or line["key"]):
+        raise ConfigError(f"{where}: " + ("ignore= or remove=, not both" if line.removed else "ignore= is for the tunnel of a device, with all of its peers"))
+
     if line.removed:
         return
 
@@ -761,7 +775,7 @@ def check_interface(line, where):
         if line[key] and line["type"] != its:
             raise ConfigError(f"{where}: {key}= goes with type={its}")
 
-    if line["address"] == "other" and set(line.options) - {"address", "remove"}:
+    if line["address"] == "other" and set(line.options) - {"address", "remove", "ignore"}:
         raise ConfigError(f"{where}: address=other leaves all of it to another program, so nothing else goes with it")
 
     if line["save"] and (line["start"] or line["dns"]):
@@ -828,3 +842,8 @@ def check_firewall(line, where):
 
         if line["from"] != ROUTER and (line["user"] or line["cgroup"]):
             raise ConfigError(f"{where}: only of what the device sends itself the user and the cgroup are known: from=router")
+
+
+def can_ignore(name, line):
+    """Tell whether a line is about something of a device that can be left alone."""
+    return line.kind in IGNORED and line.device == name and not line["key"]
