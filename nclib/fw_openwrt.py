@@ -227,6 +227,10 @@ class Firewall:
             self.wrong(line, str(error))
             return []
 
+        if line["state"] or line["cast"]:
+            self.wrong(line, f"{line.kind} {line.label}: state= and cast= are for Linux hosts, the settings of OpenWrt have no words for them")
+            return []
+
         if line["cut"] and not line["off"]:
             self.plan.warnings.append(f"rule {line.label}: cut= is for Linux hosts. Here a connection that is open goes on when the time is over")
 

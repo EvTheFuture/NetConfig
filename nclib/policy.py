@@ -17,7 +17,7 @@ from .model import ConfigError
 TABLES = {"rule": ("rule",), "nat": ("redirect", "nat"), "mark": ("mark",)}
 
 # What the fields are called that share a cell of their own
-RULE_MORE = ("log", "limit", "mark", "family", "sport", "cut", "name")
+RULE_MORE = ("log", "limit", "mark", "family", "state", "cast", "sport", "cut", "name")
 MARK_MORE = ("mark", "user", "cgroup", "family", "sport", "name")
 
 # How many values of an object are told
@@ -89,7 +89,7 @@ ZONES = ("from", "to")
 
 # What an option is called in its cell
 SHORT = {
-    "log": "log", "limit": "at most {}", "mark": "has mark {}", "family": "{}", "sport": "from port {}", "cut": "cuts open ones",
+    "log": "log", "limit": "at most {}", "mark": "has mark {}", "family": "{}", "state": "{}", "cast": "{}", "sport": "from port {}", "cut": "cuts open ones",
     "name": "there: {}", "user": "user {}", "cgroup": "cgroup {}",
 }
 

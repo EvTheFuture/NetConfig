@@ -427,6 +427,8 @@ KINDS = {
         Field("icmp", "ICMP types", "like echo-request", is_icmp),
         Field("mark", "With the mark", "only packets that have it, like 0x10 or 0x10/0xff; ! before it for all others", is_mark_match),
         Field("family", "IP version", "empty for both", choices=("ipv4", "ipv6")),
+        Field("state", "State", "only on a Linux host: invalid is for packets that belong to no connection and open none, new for all but those", choices=("new", "invalid")),
+        Field("cast", "Sent to all", "only on a Linux host: what is sent to a group of hosts (multicast), or to all of a network (broadcast)", choices=("multicast", "broadcast")),
         Field("time", "Time", "only then: a name like @worktime, or mon-fri/08:00-17:00; ! before it for all other times. Empty for always", is_time_use),
         Field("cut", "Cut off", "only on a Linux host: connections that are open end too when the time is over. Else it is only for new ones", choices=YES),
         Field("limit", "Limit", "like 1000/sec", is_limit),

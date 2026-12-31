@@ -7,6 +7,7 @@ different can be said line by line, and an import can take them back.
 import ipaddress
 
 from .firewall import clock_warnings, places
+from .fw_iptables import Rules, others_of
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
@@ -227,7 +228,7 @@ class LinuxPlan:
             warnings.append(f"the table {table} of somebody else drops packets too, what it drops no rule here lets through")
 
         if facts.get("legacy"):
-            warnings.append(f"the old iptables (legacy) has rules there too, in {', '.join(facts['legacy'])}: netconfig does not see them")
+            warnings.append(f"the old iptables (legacy) has rules there too, in {', '.join(facts['legacy'])}: they hold beside those of netconfig")
 
         routing = self.wanted["forward"] or self.wanted["redirect"] or [line for line in self.wanted["rule"] if "router" not in (line["from"], line["to"])]
         needed = {places(self.config, line, "host")[0] for line in self.wanted["redirect"] if line["from"] != "router"}
@@ -240,7 +241,7 @@ class LinuxPlan:
 
 
 class LinuxImport(Import):
-    """The lines for one host, from the file that netconfig made there."""
+    """The lines for one host, from the file of netconfig there, or from iptables."""
 
     def make(self):
         """Collect all lines."""
@@ -273,6 +274,9 @@ class LinuxImport(Import):
             self.lines.insert(0, line)
             left += [(kind, part[1:]) for part in line.list("is") if part.startswith("@")]
 
+        if self.whole and not text and not any(self.config.of_kind(kind, self.switch.name) for kind in FIREWALL):
+            self.iptables()
+
         lines, odd = import_lines(self.switch.name, self.state, {line.name for line in self.config.of_kind("interface", self.switch.name)})
         self.odd += odd
 
@@ -284,6 +288,31 @@ class LinuxImport(Import):
                 self.odd.append(str(error))
 
         return self
+
+    def iptables(self):
+        """Take the rules of iptables, for a host that has none of netconfig.
+
+        They are taken all at once or not at all: a part of them would stop
+        what the others let through.
+        """
+        facts = self.state.facts
+        kinds = {kind: Rules(texts) for kind, texts in facts.get("iptables", {}).items()}
+        found = [rules for rules in kinds.values() if rules]
+        self.odd += [f"the table {name} of nftables: only rules of iptables can be taken" for name in others_of(facts.get("others", ""))]
+
+        if len(found) > 1:
+            self.odd.append("the rules of iptables: both kinds of it, nf_tables and legacy, have some there. Move them to one of them first")
+            return
+
+        for rules in found:
+            rules.make()
+            self.odd += rules.odd
+            self.notes += rules.notes
+
+            for kind, name, options, words in rules.lines:
+                self.add(kind, f"{self.switch.name}/{kind}/{name}", options, words)
+
+            self.notes.append("the rules of iptables stay on the host as they are. With a deploy both hold, and a packet has to pass both. When all works, take them out of the script or service that loads them")
 
     def labels(self, kind):
         """Return the names of the rules of a kind in their order there."""

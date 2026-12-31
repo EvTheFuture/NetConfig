@@ -295,6 +295,13 @@ class Table:
 
                 words += [" ".join(filter(None, [*where, proto, mark_match(line["mark"])])) for proto in protocol_words(part, version)]
 
+        if line["state"] or line["cast"]:
+            # Open connections are let through before, so new are all that are
+            # not invalid. Those that a cut= sends here again count as new
+            state = {"new": "ct state != invalid", "invalid": "ct state invalid"}.get(line["state"], "")
+            more = " ".join(filter(None, [state, f"meta pkttype {line['cast']}" if line["cast"] else ""]))
+            words = [" ".join(filter(None, [more, word])) for word in words]
+
         times = time_words(self.config.times(line) if spans is None else spans, self.shift)
         return found, [" ".join(filter(None, [word, when])) for word in words for when in times]
 
