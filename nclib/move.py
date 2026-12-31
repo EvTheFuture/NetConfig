@@ -28,7 +28,7 @@ LOOK_S = 2
 class Target:
     """Where a switch shall be reached."""
 
-    # With the length of the network, like 10.0.20.5/24
+    # With the length of the network
     address: ipaddress.IPv4Interface
     gateway: str
     vid: int
@@ -65,12 +65,12 @@ def read_target(address, gateway, vid):
     try:
         there = ipaddress.IPv4Interface(address.strip())
     except ValueError as error:
-        raise ConfigError(f"{address!r} is no address like 10.0.20.5/24") from error
+        raise ConfigError(f"{address!r} is no address with the length of its network (ADDRESS/LENGTH)") from error
 
     network = there.network
 
     if "/" not in address or not 8 <= network.prefixlen <= 30:
-        raise ConfigError("the address needs the length of its network, like 10.0.20.5/24")
+        raise ConfigError("the address needs the length of its network (ADDRESS/LENGTH)")
 
     if there.ip in (network.network_address, network.broadcast_address) or there.ip.is_multicast or there.ip.is_unspecified or there.ip.is_reserved:
         raise ConfigError(f"{there.ip} cannot be the address of a switch")
@@ -179,7 +179,8 @@ def wrong_way(work, old_host, target):
     then = way_to(target.host)
     network = target.address.network
 
-    # Then nothing is known about it, or another computer is in between
+    # If the setup has a gateway or another computer in between, or the way is
+    # not known, no address of this computer helps
     if not now or now[1] or (then and then[0] == now[0] and not then[1]):
         return []
 
@@ -189,8 +190,9 @@ def wrong_way(work, old_host, target):
     if not then or then[1] or then[2] == 0:
         return lines + [f"  doas ip addr add {spare}/{network.prefixlen} dev {now[0]}", "The address it has now stays. A restart of the computer removes it"]
 
-    # The new network is on another interface: that one is right afterwards,
-    # but not while the switch is still in the old VLAN
+    # If the setup has the new network on another interface, we need a route for
+    # this address alone: that interface is right afterwards, but not while the
+    # switch is still in the old VLAN
     return lines + [f"  doas ip addr add {spare}/32 dev {now[0]}", f"  doas ip route add {target.host}/32 dev {now[0]} src {spare}", f"({network} is on {then[0]}, there the switch is only after the move)"]
 
 
@@ -229,7 +231,8 @@ class Move:
         self.target = target
         self.switch = work.config.switches[name]
 
-        # Both changes at once, because nothing could be done in between
+        # If the setup reaches the switch through a gateway, we need to make both
+        # changes at once: nothing could be done in between
         self.together = False
 
         # What is done one after the other, which one now, how long each took,
@@ -560,7 +563,8 @@ class Move:
         """Log in at the new place; return the driver, None for no answer."""
         route = self.route()
 
-        # Without a jump host this is much faster than a login that fails
+        # If the setup uses no jump host, we can look for an answer first: that is
+        # much faster than a login that fails
         if not route.via and not self.answers(*split_address(route.address, port_of(self.switch))):
             return None
 

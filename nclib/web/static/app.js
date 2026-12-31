@@ -84,6 +84,18 @@
             [["t", "u", "Del"], "one of them at once"],
             [["a"], "U, and the other U of the port stays"],
         ]],
+        ["In the rules of a firewall", [
+            [["←", "↑", "→", "↓"], "another cell"],
+            [["Enter"], "change the cell"],
+            [["Del"], "empty it, then it is Any"],
+            [["!"], "all but what is in the cell, and back"],
+            [["a", "A"], "a new rule below, above"],
+            [["c"], "copy the rule"],
+            [["x"], "switch it off or on"],
+            [["+", "-"], "move it down, up"],
+            [["f"], "all fields of the rule"],
+            [["D"], "remove it"],
+        ]],
         ["In the overview", [
             [["a"], "add a switch"],
             [["n"], "a new VLAN group"],
@@ -1739,6 +1751,11 @@
             view.tab = "interface";
         }
 
+        // Port forwards and NAT rules are in one table
+        if (view.tab === "redirect") {
+            view.tab = "nat";
+        }
+
         const newest = latest("device");
 
         if (view.tab === "ports" || view.tab === "table") {
@@ -1771,6 +1788,8 @@
             renderPorts();
         } else if (view.tab === "table") {
             renderTable();
+        } else if (state.device.table) {
+            renderRules();
         } else {
             renderLines();
         }
@@ -2179,7 +2198,6 @@
             list.id = "lines";
             list.setAttribute("role", "table");
             list.append(sizedHead(list, `lines-${view.tab}`, [[""], ["Name"], ["State"], ["What"], ["Description"], [""]]));
-            const ours = device.rows.filter((one) => one.ours);
 
             for (const one of device.rows) {
                 const node = row("line:" + one.key, `host sev-${severity[one.colour]}` + (one.ours ? "" : " asked-never"), () => one.ours ? editLine(name, view.tab, one) : takeLine(name, one));
@@ -2194,15 +2212,6 @@
 
                 if (!one.ours) {
                     tools.append(button("Take into the files", () => takeLine(name, one), "", "Then it can be changed here"));
-                } else if (["rule", "nat", "mark"].includes(view.tab)) {
-                    // Those of a group have an order of their own
-                    const near = ours.filter((other) => other.front === one.front);
-                    const place = near.indexOf(one);
-                    const up = button("↑", () => send("/api/move", { kind: view.tab, key: one.key }), "quiet", "Before the rule above");
-                    const down = button("↓", () => send("/api/move", { kind: view.tab, key: one.key, down: true }), "quiet", "After the rule below");
-                    up.disabled = place === 0;
-                    down.disabled = place === near.length - 1;
-                    add(tools, up, down);
                 } else if (one.password) {
                     tools.append(button("Password", () => editPassword(one.key)));
                 } else if (one.phone) {
@@ -2216,14 +2225,379 @@
 
             const top = el("div", "section-head");
             const about = (device.kinds.find((one) => one.kind === view.tab) || {}).text || "";
-            add(top, el("span", "dim", about), button(`Add a ${device.one}`, () => view.tab === "tunnel" ? addMember(name) : editLine(name, view.tab, null)));
+            add(top, el("span", "dim", about), button(`Add ${/^[aeiou]/i.test(device.one) ? "an" : "a"} ${device.one}`, () => view.tab === "tunnel" ? addMember(name) : editLine(name, view.tab, null)));
 
-            if (["zone", "forward", "rule", "redirect", "nat", "mark"].includes(view.tab)) {
+            if (["zone", "forward"].includes(view.tab)) {
                 top.lastChild.before(button(`Groups: ${device.fw.chosen.join(", ") || "none"}`, () => editFwGroups(name, device.fw), "", "Lines that more than one device gets"));
             }
 
             top.firstChild.classList.add("place-sub");
             $("device").replaceChildren(top, device.rows.length ? list : el("p", "empty", "None yet."));
+        });
+    }
+
+    // --- the rules of a firewall as a table ---------------------------------------------------
+
+    const RULE_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+
+    // What is dragged now: {value, sort, name} for an object, {rule} for a rule
+    let dragged = null;
+
+    // An address of a device goes where addresses go
+    const fitsCell = (sort, wanted) => Boolean(wanted) && (sort === wanted || (sort === "device" && wanted === "address"));
+
+    const valuesIn = (one, column) => (one.cells[column.key] || []).map((item) => item.value).filter(Boolean);
+
+    function canDrag(node, what) {
+        node.draggable = true;
+        node.addEventListener("dragstart", (event) => {
+            event.stopPropagation();
+            dragged = what;
+            event.dataTransfer.effectAllowed = "copyMove";
+            event.dataTransfer.setData("text/plain", what.name);
+        });
+        node.addEventListener("dragend", () => {
+            dragged = null;
+
+            for (const one of document.querySelectorAll(".drop-here, .drop-above, .drop-below")) {
+                one.classList.remove("drop-here", "drop-above", "drop-below");
+            }
+        });
+    }
+
+    async function putCell(one, column, values) {
+        return send("/api/cell", { kind: one.kind, key: one.key, was: one.was, column: column.key, values });
+    }
+
+    function ruleCell(name, one, column, index) {
+        const node = el("div", "c wrap rule-cell");
+        const takes = one.sort === "rule" && column.takes[one.kind];
+        const items = one.cells[column.key] || [];
+        node.setAttribute("role", "cell");
+        node.dataset.label = column.title + " ";
+        node.dataset.cell = `${one.key || one.why}:${column.key}`;
+        node.dataset.column = index;
+        node.tabIndex = 0;
+
+        for (const item of items) {
+            const chip = el("span", `obj ${item.sort}` + (item.sort === "action" ? ` do-${item.value || "none"}` : "") + (item.value.startsWith("!") ? " not" : ""), item.text);
+            chip.title = item.title || item.text;
+
+            if (takes && item.value && item.sort !== "any") {
+                canDrag(chip, { value: item.value.replace(/^!/, ""), sort: takes, name: item.text });
+                const off = el("button", "take-out", "×");
+                off.type = "button";
+                off.tabIndex = -1;
+                off.title = `Take ${item.text} out`;
+                off.setAttribute("aria-label", off.title);
+                off.addEventListener("click", (event) => {
+                    event.stopPropagation();
+                    putCell(one, column, valuesIn(one, column).filter((value) => value !== item.value));
+                });
+                chip.append(off);
+            }
+
+            node.append(chip);
+        }
+
+        if (!items.length) {
+            node.classList.add("empty-cell");
+        }
+
+        node.addEventListener("click", () => openCell(name, one, column));
+        node.addEventListener("keydown", (event) => ruleKey(event, name, one, column));
+
+        if (takes) {
+            node.addEventListener("dragover", (event) => {
+                if (dragged && !dragged.rule && fitsCell(dragged.sort, takes)) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "copy";
+                    node.classList.add("drop-here");
+                }
+            });
+            node.addEventListener("dragleave", () => node.classList.remove("drop-here"));
+            node.addEventListener("drop", (event) => {
+                if (dragged && !dragged.rule && fitsCell(dragged.sort, takes)) {
+                    event.preventDefault();
+                    const before = valuesIn(one, column);
+
+                    // A cell that is about all but these stays like that
+                    const not = before.length > 0 && before.every((value) => value.startsWith("!"));
+                    putCell(one, column, [...before, (not ? "!" : "") + dragged.value]);
+                }
+            });
+        }
+
+        return node;
+    }
+
+    function openCell(name, one, column) {
+        if (one.sort === "there") {
+            takeLine(name, one);
+        } else if (one.sort === "fixed") {
+            if (one.ours) {
+                editLine(name, one.kind, one);
+            } else {
+                go(state.view.stack, one.kind || "zone");
+            }
+        } else if (column.key === "name" || column.key === "text") {
+            editLine(name, one.kind, one, null, { only: [], title: column.key });
+        } else if (column.takes[one.kind]) {
+            editObjects(name, one, column);
+        } else if ((column.fields[one.kind] || []).length) {
+            editLine(name, one.kind, one, null, { only: column.fields[one.kind] });
+        } else {
+            toast(`${one.cells[column.key][0].title}: ${column.title}`, true);
+        }
+    }
+
+    async function editObjects(name, one, column) {
+        const form = await get("/api/form" + query({ name, kind: one.kind, key: one.key }));
+
+        if (!form) {
+            return;
+        }
+
+        const found = form.fields.find((entry) => entry.key === column.key);
+        const before = valuesIn(one, column);
+        const turned = before.length > 0 && before.every((value) => value.startsWith("!"));
+        const input = combo(column.title, (turned ? before.map((value) => value.slice(1)) : before).join(","), found.known.filter((entry) => entry.value !== "any"), { many: true });
+        const not = check("Not: all but these", turned);
+        const sort = { address: "address", service: "service", time: "time" }[column.takes[one.kind]];
+        const self = box(`${column.title} of ${one.label}`, [
+            group(column.help, input, "Several with commas. Empty is Any"),
+            column.not ? not : null,
+        ].filter(Boolean), [
+            ["Set", "primary", async () => {
+                const values = input.values().map((value) => column.not && not.input.checked && !value.startsWith("!") ? `!${value}` : value);
+                return await send("/api/cell", { kind: one.kind, key: one.key, was: one.was, column: column.key, values }, self.wrong) ? undefined : false;
+            }],
+        ], { wide: true });
+
+        if (sort) {
+            self.foot.prepend(button("New object", () => {
+                self.close();
+                editLine(name, sort, null);
+            }, "quiet", "A name for it, to use in every rule"));
+        }
+
+        input.input.focus();
+    }
+
+    // What can be done with a whole rule
+    function ruleActions(name, table, one) {
+        const beside = { kind: one.kind, beside: one.key, name };
+        const near = table.rows.filter((other) => other.sort === "rule" && other.kind === one.kind && other.front === one.front);
+        const place = near.indexOf(one);
+        const fresh = (below) => one.kind === "rule" ? newRule({ ...beside, below }) : editLine(name, one.kind, null, null, { beside: one.key, below });
+        return [
+            ["a", "New one below", () => fresh(true)],
+            ["A", "New one above", () => fresh(false)],
+            ["c", "Copy", () => newRule({ ...beside, copy: true })],
+            ["x", one.off ? "Switch on" : "Switch off", () => send("/api/off", { kind: one.kind, key: one.key, was: one.was, off: !one.off })],
+            ["-", "Move up", place > 0 && (() => send("/api/move", { kind: one.kind, key: one.key }))],
+            ["+", "Move down", place < near.length - 1 && (() => send("/api/move", { kind: one.kind, key: one.key, down: true }))],
+            ["f", "All fields", () => editLine(name, one.kind, one)],
+            ["D", "Remove", () => removeLine(one.kind, one, () => {})],
+        ];
+    }
+
+    async function newRule(body) {
+        const answer = await send("/api/newrule", body);
+
+        if (answer) {
+            toast(body.copy ? "It is the same as the one above, so it does nothing until one of them is changed" : "It is switched off: fill in its cells, then switch it on");
+        }
+    }
+
+    function ruleMenu(name, table, one) {
+        const list = el("div", "choices");
+        const self = box(one.label, [list], []);
+
+        for (const [key, text, what] of ruleActions(name, table, one)) {
+            const node = el("button", "choice", text);
+            node.type = "button";
+            node.disabled = !what;
+            node.append(el("span", "dim", key));
+            node.addEventListener("click", () => {
+                self.close();
+                what();
+            });
+            list.append(node);
+        }
+    }
+
+    function ruleKey(event, name, one, column) {
+        if (event.ctrlKey || event.altKey || event.metaKey) {
+            return;
+        }
+
+        const { key } = event;
+        const { table } = state.device;
+        const action = one.sort === "rule" && ruleActions(name, table, one).find((entry) => entry[0] === key);
+
+        if (key === "Enter" || key === " ") {
+            openCell(name, one, column);
+        } else if (action) {
+            if (action[2]) {
+                action[2]();
+            }
+        } else if (key === "Delete" && one.sort === "rule" && column.takes[one.kind]) {
+            putCell(one, column, []);
+        } else if (key === "!" && one.sort === "rule" && column.not && column.takes[one.kind]) {
+            const values = valuesIn(one, column);
+            const turned = values.every((value) => value.startsWith("!"));
+            putCell(one, column, values.map((value) => value.replace(/^!/, "")).map((value) => turned ? value : `!${value}`));
+        } else if (RULE_KEYS.includes(key)) {
+            const cells = [...event.target.closest(".row").querySelectorAll(".rule-cell")];
+            const lines = [...document.querySelectorAll("#lines .row.rule")];
+            const at = cells.indexOf(event.target);
+            const line = lines.indexOf(event.target.closest(".row"));
+            const next = key === "ArrowLeft" ? cells[at - 1] : key === "ArrowRight" ? cells[at + 1] : (lines[line + (key === "ArrowUp" ? -1 : 1)] || el("div")).querySelectorAll(".rule-cell")[at];
+
+            if (next) {
+                next.focus();
+            }
+        } else {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    function ruleRow(name, table, one) {
+        const severity = { good: "good", warn: "waits", bad: "wrong", "": "plain" }[one.colour];
+        const node = el("div", `row rule is-${one.sort} ${severity}` + (one.off || one.removed ? " is-off" : ""));
+        const number = el("div", "rule-number", one.sort === "rule" ? String(one.number) : "");
+        node.setAttribute("role", "row");
+        node.dataset.key = `rule:${one.key || one.why}`;
+        node.title = one.sort === "rule" ? [one.off ? "switched off" : "", one.why].filter(Boolean).join(", ") : one.why;
+        node.append(number, ...table.columns.map((column, index) => ruleCell(name, one, column, index)));
+
+        if (one.sort !== "rule") {
+            return add(node, el("div", "rule-tools"));
+        }
+
+        number.title = "Drag it to another place";
+        canDrag(number, { rule: one, name: one.label });
+        node.append(add(el("div", "rule-tools"), button("⋯", () => ruleMenu(name, table, one), "quiet", "New, copy, switch off, move, remove")));
+        node.addEventListener("contextmenu", (event) => {
+            event.preventDefault();
+            ruleMenu(name, table, one);
+        });
+
+        // Those of a group have an order of their own
+        const fits = () => dragged && dragged.rule && dragged.rule.key !== one.key && dragged.rule.kind === one.kind && dragged.rule.front === one.front;
+        const lower = (event) => {
+            const place = node.getBoundingClientRect();
+            return event.clientY > place.top + place.height / 2;
+        };
+        node.addEventListener("dragover", (event) => {
+            if (fits()) {
+                event.preventDefault();
+                node.classList.toggle("drop-below", lower(event));
+                node.classList.toggle("drop-above", !lower(event));
+            }
+        });
+        node.addEventListener("dragleave", () => node.classList.remove("drop-below", "drop-above"));
+        node.addEventListener("drop", (event) => {
+            if (fits()) {
+                event.preventDefault();
+                send("/api/move", { kind: one.kind, key: dragged.rule.key, beside: one.key, below: lower(event) });
+            }
+        });
+        return node;
+    }
+
+    // The objects at the side, to drag into the cells
+    function objectTree(name, table) {
+        const node = el("details", "objects");
+        const find = textInput(state.objectQuery || "");
+        const groups = el("div");
+        node.open = state.objectsOpen === undefined ? window.innerWidth > 992 : state.objectsOpen;
+        node.addEventListener("toggle", () => {
+            state.objectsOpen = node.open;
+        });
+        find.placeholder = "Find an object";
+        find.className = "search";
+        find.setAttribute("aria-label", "Find an object");
+        add(node, el("summary", "", "Objects"), el("p", "dim", "Drag one into a cell, or press the cell to choose."), find, groups);
+
+        const fill = () => {
+            const words = find.value.trim().toLowerCase();
+            state.objectQuery = find.value;
+            groups.replaceChildren();
+
+            for (const part of table.objects) {
+                const shown = part.entries.filter((one) => `${one.name} ${one.text}`.toLowerCase().includes(words));
+                const made = ["address", "service", "time"].includes(part.kind);
+
+                if (!shown.length && (words || !made)) {
+                    continue;
+                }
+
+                groups.append(add(el("div", "object-head"), el("b", "", part.title), made ? button("New", () => editLine(name, part.kind, null), "quiet", `A new object: ${part.title.toLowerCase()}`) : null));
+
+                for (const one of shown) {
+                    const line = el(one.key ? "button" : "div", "object");
+                    add(line, el("span", `obj ${part.kind === "zone" ? "zone" : "name"}`, one.name), el("span", "dim", one.text));
+                    line.title = [one.text, one.key ? (one.users.length ? `used by ${one.users.join(", ")}` : "not used") : ""].filter(Boolean).join("\n");
+                    canDrag(line, { value: one.value, sort: part.kind, name: one.name });
+
+                    if (one.key) {
+                        line.type = "button";
+                        line.addEventListener("click", () => editLine(name, part.kind, { key: one.key, devices: {} }));
+                    }
+
+                    groups.append(line);
+                }
+            }
+        };
+
+        find.addEventListener("input", fill);
+        fill();
+        return node;
+    }
+
+    function renderRules() {
+        const { device, view } = state;
+        const { name } = members()[0];
+        const { table } = device;
+        draw("device", [table, device.fw, view.tab], () => {
+            const old = $("device").querySelector(".rules-box");
+            const scrolled = old ? [old.scrollLeft, old.scrollTop] : [0, 0];
+            const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.cell : "";
+            const list = el("div", `fleet rules of-${view.tab}`);
+            list.id = "lines";
+            list.setAttribute("role", "table");
+            list.append(sizedHead(list, `rules-${view.tab}`, [["#"], ...table.columns.map((column) => [column.title]), [""]]));
+
+            for (const one of table.rows) {
+                list.append(one.sort === "head" ? el("div", "rules-head", one.label) : ruleRow(name, table, one));
+            }
+
+            const top = el("div", "section-head");
+            const about = (device.kinds.find((one) => one.kind === view.tab) || {}).text || "";
+            add(top, el("span", "dim place-sub", `The first rule that fits decides, from the top to the bottom: ${about}`),
+                button(`Groups: ${device.fw.chosen.join(", ") || "none"}`, () => editFwGroups(name, device.fw), "", "Lines that more than one device gets"),
+                ...table.kinds.map((one) => button(`New ${one.one}`, () => {
+                    const last = table.rows.filter((other) => other.sort === "rule" && other.kind === one.kind && other.front.startsWith(`${name}/`)).pop();
+
+                    if (one.kind === "rule") {
+                        newRule(last ? { name, kind: "rule", beside: last.key, below: true } : { name });
+                    } else {
+                        editLine(name, one.kind, null);
+                    }
+                }, "primary")));
+            const holder = add(el("div", "rules-box"), list);
+            $("device").replaceChildren(top, add(el("div", "policy"), objectTree(name, table), holder));
+            [holder.scrollLeft, holder.scrollTop] = scrolled;
+            const again = focused && holder.querySelector(`[data-cell="${CSS.escape(focused)}"]`);
+
+            if (again && !document.querySelector("dialog[open]")) {
+                again.focus({ preventScroll: true });
+            }
         });
     }
 
@@ -2678,7 +3052,7 @@
         const gateway = combo("New gateway", found.gateway, found.gateways);
         const vlan = combo("New management VLAN", found.vlan, found.vlans, { only: true });
         const self = box(`Move ${name}`, [
-            field("The new address, with the length of its network", address, `Like 10.0.20.5/24. Now it is ${found.address}`),
+            field("The new address, with the length of its network", address, `As ADDRESS/LENGTH. Now it is ${found.address}`),
             group("The new gateway", gateway, `Empty: no gateway, only the new network reaches it. Now it is ${found.gateway || "none"}`),
             group("The new management VLAN", vlan, `Now it is ${found.vlan}. The computer that netconfig runs on has to get into it. What to do is shown before anything is changed`),
         ], [
@@ -2904,7 +3278,9 @@
         start("/api/take", { name, key: one.key });
     }
 
-    async function editLine(name, kind, one, tunnel) {
+    // HOW has the fields to show when that is not all of them, with the name or
+    // the text as title; or what a new rule goes next to
+    async function editLine(name, kind, one, tunnel, how = {}) {
         const form = await get("/api/form" + query({ name, kind, key: one ? one.key : "" }));
 
         if (!form) {
@@ -2923,7 +3299,7 @@
             Object.assign(form.options, tunnel.options);
         }
 
-        for (const entry of form.fields) {
+        for (const entry of form.fields.filter((other) => !how.only || how.only.includes(other.key))) {
             const value = form.options[entry.key] || "";
             const label = entry.label + (entry.needed ? " (needed)" : "");
 
@@ -2940,7 +3316,7 @@
         }
 
         // Who gets the new line: this device, or all of a group
-        const place = form.groups.length ? el("select") : null;
+        const place = form.groups.length && !how.beside ? el("select") : null;
 
         for (const value of place ? ["", ...form.groups] : []) {
             const option = el("option", "", value ? `All of the group ${value}` : `Only ${name}`);
@@ -2950,8 +3326,8 @@
 
         const buttons = [
             [one ? "Set" : "Add", "primary", async () => {
-                const options = Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, value()]));
-                const body = { kind, name, short: shortValue(), options, text: text.value, key: form.key, was: form.was, group: place ? place.value : "" };
+                const options = { ...(how.only ? form.options : {}), ...Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, value()])) };
+                const body = { kind, name, short: shortValue(), options, text: text.value, key: form.key, was: form.was, group: place ? place.value : "", beside: how.beside, below: how.below };
 
                 if (tunnel) {
                     body.tunnel = tunnel.name;
@@ -2967,12 +3343,16 @@
             }],
         ];
 
-        if (one) {
+        if (one && !how.only) {
             buttons.push(["Remove", "danger", () => removeLine(kind, one, () => self.close())]);
         }
 
         const list = el("div", "panel-body");
-        add(list, kind === "radio" ? group("Which radio (needed)", short) : field("Name (needed)", short), ...(place ? [field("Who gets it", place)] : []), ...fields, field("Description", text, "Kept here only"));
+        add(list,
+            how.only && how.title !== "name" ? null : kind === "radio" ? group("Which radio (needed)", short) : field("Name (needed)", short),
+            ...(place ? [field("Who gets it", place)] : []),
+            ...fields,
+            how.only && how.title !== "text" ? null : field("Description", text, "Kept here only"));
         const self = box(one ? one.key : `New ${form.one}${tunnel ? ` in ${tunnel.name}` : ""}`, [list], buttons, { wide: true });
 
         if (!one) {
@@ -3068,7 +3448,7 @@
             const box1 = box("A phone or a computer", [
                 group("The tunnel", tunnel),
                 field("A name for it", member, "Like phone"),
-                field("Its address inside the tunnel", address, "Like 10.0.99.10/32"),
+                field("Its address inside the tunnel", address, "As ADDRESS/LENGTH"),
                 full,
             ], [
                 ["Add", "primary", async () => await start("/api/phone", { name, tunnel: tunnel.value(), member: member.value.trim(), address: address.value.trim(), full: full.input.checked }, false, box1.wrong) ? undefined : false],

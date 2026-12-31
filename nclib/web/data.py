@@ -2,7 +2,7 @@
 
 import re
 
-from .. import view
+from .. import policy, view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import labels, user_of
 from ..grid import Grid, first_untagged
@@ -199,7 +199,7 @@ def lines(work, name, kind):
         if one == "ports":
             continue
 
-        facts = view.line_facts(work, name, one)
+        facts = [fact for part in policy.TABLES.get(one, (one,)) for fact in view.line_facts(work, name, part)]
         counts[one] = {"all": len(facts), "waiting": sum(fact[4] in (view.WARN, view.BAD) for fact in facts)}
 
         if one == kind:
@@ -209,6 +209,7 @@ def lines(work, name, kind):
         "kinds": [{"kind": one, "title": title, "text": text, **counts.get(one, {})} for one, title, text in menu],
         "fw": {"known": entries(fw_entries(work.config)), "chosen": switch.fw},
         "one": KINDS[kind].one if kind in KINDS else "",
+        "table": rule_table(work, name, kind) if kind in policy.TABLES else None,
         "rows": [
             {
                 "key": line.key, "front": line.front, "ours": ours, "label": label, "mark": mark, "colour": colour, "why": without_keys(why.replace("waits for u: ", "after a deploy: ").replace(". Enter takes it into them", "")),
@@ -216,6 +217,44 @@ def lines(work, name, kind):
                 "devices": work.on_devices(line) if ours else {},
             }
             for line, ours, label, mark, colour, why in rows
+        ],
+    }
+
+
+def rule_table(work, name, table):
+    """Return the rules of a device as a table, with the objects for its cells."""
+    kinds = policy.TABLES[table]
+    columns = policy.COLUMNS[table]
+    rows = []
+
+    for row in policy.table_rows(work, name, table):
+        line = row.line
+        mine = line is not None and row.sort in ("rule", "fixed") and line.key in work.config.lines_of["firewall.conf"]
+        rows.append({
+            "sort": row.sort, "number": row.number, "label": row.label, "mark": row.mark, "colour": row.colour,
+            "why": without_keys(row.why.replace("waits for u: ", "after a deploy: ").replace(". Enter takes it into them", "")),
+            "kind": line.kind if line else "", "key": line.key if line else "", "front": line.front if line else "", "ours": mine,
+            "was": line.write() if mine else "", "off": bool(line and line["off"]), "removed": bool(line and line.removed), "text": line.text if mine else "",
+            "devices": work.on_devices(line) if mine and row.sort == "rule" else {},
+            "cells": {key: [{"text": item.text, "value": item.value, "sort": item.sort, "title": item.title} for item in items] for key, items in row.cells.items()},
+        })
+
+    return {
+        "kinds": [{"kind": kind, "one": KINDS[kind].one} for kind in kinds],
+        "columns": [
+            {
+                "key": column.key, "title": column.title, "help": column.help, "fields": column.fields, "not": column.key in policy.NEGATED,
+                "takes": {kind: policy.OBJECTS.get(column.key, "zone") for kind in kinds if policy.takes_objects(kind, column.key)},
+            }
+            for column in columns
+        ],
+        "rows": rows,
+        "objects": [
+            {
+                "kind": sort, "title": title,
+                "entries": [{"value": value, "name": text, "text": about, "key": line.key if line else "", "users": [one.key for one in policy.users_of(work.config, line)] if line else []} for value, text, about, line in entries_of],
+            }
+            for sort, title, entries_of in policy.object_groups(work, name)
         ],
     }
 

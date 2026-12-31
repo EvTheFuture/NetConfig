@@ -24,6 +24,7 @@ import time
 import urllib.parse
 from collections import Counter
 
+from .. import policy
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
@@ -1358,7 +1359,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if old and old.key != key and kind in ("ssid", "tunnel") and session.desk.running:
             raise ConfigError(f"wait for this to end first: {session.desk.running.title}")
 
-        work.config.put(line, old.key if old else None)
+        beside = self.line(session, kind, body["beside"]) if body.get("beside") and not old else None
+
+        if beside:
+            line.key = beside.front + short
+
+            if line.key in work.config.lines_of[KINDS[kind].file]:
+                raise ConfigError(f"{line.key} is there already")
+
+            work.config.put_beside(line, beside, body.get("below") is not False)
+        else:
+            work.config.put(line, old.key if old else None)
+
+        key = line.key
         answer = {"key": key, "password": kind == "ssid" and not password_there(work, line)}
 
         if old and old.key != key and kind in ("ssid", "tunnel"):
@@ -1384,7 +1397,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             work.config.drop(line)
 
     def post_move(self, session, body):
-        """Let a rule of the firewall change places with its neighbour."""
+        """Let a rule of the firewall change places with its neighbour, or go
+        next to another one."""
         config = session.desk.work.config
         kind = body.get("kind", "rule")
 
@@ -1392,11 +1406,80 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Refused(400, "these have no order")
 
         line = self.line(session, kind, body.get("key"))
+
+        if body.get("beside"):
+            other = self.line(session, kind, body["beside"])
+
+            if other.key != line.key:
+                config.put_beside(line, other, body.get("below") is True)
+
+            return
+
         lines = [one for one in config.of_kind(kind) if one.front == line.front]
         place = [one.key for one in lines].index(line.key) + (1 if body.get("down") is True else -1)
 
         if 0 <= place < len(lines):
             config.swap(line, lines[place])
+
+    def rule(self, session, body):
+        """Return a rule that is about to change, as it was shown."""
+        kind = body.get("kind")
+
+        if kind not in ORDERED:
+            raise Refused(400, "that is no rule")
+
+        line = self.line(session, kind, body.get("key"))
+
+        if line.write() != body.get("was"):
+            raise Refused(409, f"{line.key} was changed by somebody else meanwhile: look, and do it once more")
+
+        return line
+
+    def post_cell(self, session, body):
+        """Put other objects into a cell of the table of rules."""
+        line = self.rule(session, body)
+        values = list_of(body, "values")
+
+        if not all(isinstance(value, str) and value and not re.search(r"[\s,\"]", value) for value in values):
+            raise Refused(400, "a cell has names or values, without spaces")
+
+        session.desk.work.config.put(policy.with_cell(line, word_of(body, "column"), values))
+
+    def post_off(self, session, body):
+        """Switch a rule off or on."""
+        line = self.rule(session, body)
+        session.desk.work.config.put(policy.switched(line, body.get("off") is True))
+
+    def post_newrule(self, session, body):
+        """Make a new rule that is switched off, or a copy of another one."""
+        config = session.desk.work.config
+        near = self.line(session, body.get("kind", "rule"), body["beside"]) if body.get("beside") else None
+
+        if near and near.kind not in ORDERED:
+            raise Refused(400, "that is no rule")
+
+        if body.get("copy") is True and near:
+            line = policy.copy_of(config, near)
+        else:
+            name = self.device(session, body.get("name"))
+            group = word_of(body, "group", False)
+
+            if group and group not in config.switches[name].fw:
+                raise Refused(400, f"{name} is not in the group {group}")
+
+            near = near if near and near.kind == "rule" else None
+            line = policy.blank_rule(config, name, near)
+
+            if group and not near:
+                front = f"[{group}]/rule/"
+                line.key = front + policy.free_name(config, front, "rule")
+
+        if near:
+            config.put_beside(line, near, body.get("below") is not False)
+        else:
+            config.put(line)
+
+        return {"key": line.key}
 
     def post_fwgroups(self, session, body):
         """Set the groups of firewall rules of a device, new ones are made."""

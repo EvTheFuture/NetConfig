@@ -149,7 +149,7 @@ class Certificates(Files):
             return done.returncode, (done.stdout + done.stderr).decode()
 
         self.assertIn("no certificate", run("--cert")[1])
-        accounts.Users(server.users_file()).add("masa", WORD)
+        accounts.Users(server.users_file()).add("admin", WORD)
         code, text = run("--listen", "0.0.0.0", "--port", "0")
         self.assertEqual(code, 1)
         self.assertIn("needs a certificate", text)
@@ -172,7 +172,7 @@ class Page(Files):
         super().setUp()
         tls.make([NAME, "10.0.0.5"])
         users = accounts.Users(server.users_file())
-        users.add("masa", WORD)
+        users.add("admin", WORD)
         self.key = Key()
         self.app = server.App(users, tls.Tls())
         self.httpd = server.Server(("127.0.0.1", 0), type("Bound", (server.Handler,), {"app": self.app}), self.app)
@@ -202,7 +202,7 @@ class Page(Files):
         connection.close()
         return answer, raw, serial
 
-    def login(self, password=WORD, user="masa", **more):
+    def login(self, password=WORD, user="admin", **more):
         """Log in; return the answer."""
         return self.send("/api/login", {"user": user, "password": password, "key": self.key.text}, **more)[0]
 
@@ -315,7 +315,7 @@ class Page(Files):
         self.assertEqual(self.login().status, 200)
 
         for _ in range(accounts.TRIES):
-            self.app.limiter.fail("user:masa")
+            self.app.limiter.fail("user:admin")
 
         self.assertEqual(self.login().status, 200)
         self.app.known.clear()

@@ -13,7 +13,7 @@ plugins:
 | `type=omada-es` | TP-Link Omada ES switches, written for the ES210X-M2 with firmware 1.0.1 and 1.0.4: VLANs and ports |
 | `type=netgear-gs` | [Netgear GS108Tv2 and GS110TP](#netgear-gs108tv2), firmware 5.4: VLANs and ports |
 | `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, [the firewall](#the-firewall) |
-| `type=linux` | [a Linux host with nftables](#linux-hosts), its firewall only |
+| `type=linux` | [any Linux host](#linux-hosts): its interfaces, VLANs and bridges, and [the firewall](#the-firewall) |
 
 ## Quick start
 
@@ -189,8 +189,7 @@ sw1          10.0.0.1           stack=st1/1 location="Attic, rack 2"
 
 ## The way to a device
 
-As in the hosts file of AutoUpdate, for every kind of device. `w` in the
-overview sets it, jump hosts are chosen from a list there; or in
+For every kind of device. `w` in the overview sets it, jump hosts are chosen from a list there; or in
 `switches.conf`:
 
 ```
@@ -315,6 +314,37 @@ rule/web             do=accept from=any to=router proto=tcp port=80,443
 rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
 ```
 
+### The rules as a table
+
+`Firewall: rules`, `Firewall: NAT` and `Firewall: marks` of a device show its
+rules line by line, in the text UI and on the web page:
+
+```
+#   Name    From  Source      To      Destination  Service   Action  Time
+1   ssh     lan   admins      router  Any          tcp/22    accept  Any
+2   kids    kids  Any         wan     Any          web       reject  schoolnights
+3x  test    lan   not admins  wan     Any          Any       drop    Any
+After the rules ------------------------------------------------------------
+    out     lan   Any         wan     Any          Any       accept
+    zones   wan   Any         router  Any          Any       drop
+```
+
+- **A cell is changed alone**: Enter, or a click. It has objects in it: zones,
+  names for addresses, services and times, or plain values. On the web page the
+  objects are at the side, to be dragged into a cell; a rule is dragged by its
+  number.
+- **A new rule** (`a` below the row, `A` above) is switched off until `x`, so
+  that nothing half done gets to a device. `c` copies a rule, `+` and `-` move
+  it, `!` is all but what is in the cell, `f` has all fields. `?` shows the keys.
+- **Objects** are changed in one place for all devices. One with a new name gets
+  it in every rule that uses it.
+- **After the rules** is what decides when no rule fits: the forwards, the port
+  forwards and what the zones say.
+- It is another way to look at `firewall.conf`, nothing else: the lines are as
+  described here, and OpenWrt gets the same settings, seen in LuCI, as before.
+
+### What the lines say
+
 - **Groups**: the lines under `[servers]` go to every device with `fw=servers`
   in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
   first, and one with the same name takes the place of that of the group.
@@ -376,7 +406,63 @@ the other time.
 ### Linux hosts
 
 `type=linux`, over ssh as root, or as `user=` with sudo or doas that ask for no
-password. The host needs nftables, nothing else is installed.
+password. Nothing is installed there. The interfaces need `ip`, of iproute2 or
+busybox, and the firewall needs nftables. Use one of them, or both: what has no
+lines here is left alone.
+
+#### Interfaces and bridges
+
+```
+# interfaces.conf: cards, VLANs on them, and bridges
+vm1/eth0      address=none                                              The cable
+vm1/br0       type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1
+vm1/eth0.30   type=vlan parent=eth0 vlan=30 address=none
+vm1/br30      type=bridge ports=eth0.30 address=none stp=yes            Guests
+vm1/eth1      address=dhcp mtu=1500
+```
+
+`address=` is always there: one or more with the length of the network, `dhcp`
+or `none`. A port of a bridge has none, the bridge has it. There are also `dns=`
+and, on a bridge or a VLAN, `remove=yes`.
+
+`I` takes the interfaces of a host into the files, `p` should then show
+nothing to change. **Do that first.**
+
+What sets the network when a host starts is found out by netconfig, and `i`
+shows it. A deploy changes what the host runs, `s` writes it down for the next
+start:
+
+| The host has | `s` writes |
+|---|---|
+| `/etc/network/interfaces`, as Alpine, Debian and Proxmox have it | that file and those it names with `source`. Only the stanzas that have to be different; the rest stays letter by letter |
+| systemd-networkd | `/etc/systemd/network/05-netconfig-*` |
+| NetworkManager | `/etc/NetworkManager/system-connections/netconfig-*` |
+| something else | nothing, `s` refuses: a change is gone after a restart |
+
+- **The host takes a change back by itself** when netconfig does not get there
+  again, just like a change of the firewall below. Both are made together and
+  taken back together.
+- A change that leaves the host without the address netconfig reaches it by is
+  refused.
+- The first save keeps a file as it was in `/etc/netconfig/before`. A file that
+  someone else changed after the deploy is not written.
+- A bridge or VLAN made here is removed with its line. Others only with
+  `remove=yes`, cards never.
+- Commands in the file (`up`, `pre-up`, `post-down`) stay, and so do comments.
+  If the setup uses those to load a firewall of its own, that one still runs
+  next to the rules made here.
+- Left alone: WireGuard and other tunnels, bonds, wireless cards, routes other
+  than the gateway, and the interfaces of containers and virtual machines. A
+  bridge keeps the ports those have in it.
+- If the setup uses a bridge that sorts VLANs itself (`bridge-vlan-aware`), the
+  rows for that stay in `/etc/network/interfaces`, but nothing here sets them.
+- With systemd-networkd and NetworkManager, an interface that is changed here
+  gets a file of netconfig instead of the one it had. A warning says so. Of the
+  old one only what the line here says still holds.
+- With `/etc/network/interfaces`, `dns=` is only written into the file. It holds
+  from the next start, and when the host has resolvconf or ifupdown-ng.
+
+#### Its firewall
 
 - All rules are in a table of their own, `inet netconfig`. Tables of others,
   like those of Docker or of iptables, stay as they are. They can still drop
@@ -776,6 +862,13 @@ switch is asked. The address, QoS and the other settings are not.
 - LAGs: ports in one are left alone.
 - Firewall: taking over rules of nftables that others made, and routes that
   use the marks.
+- The interfaces of Linux hosts have not been used on a real host. Changing,
+  saving and taking back were tried with bridges and addresses on a real kernel,
+  in the user land of Alpine 3.25, with systemd-networkd 262 and with
+  NetworkManager 1.58. Not tried: VLANs on a real card, an address from a real
+  DHCP server, IPv6, the ifupdown of Debian and that of Proxmox, and a restart.
+- On Linux hosts: bonds, wireless cards, tunnels like WireGuard, and routes
+  other than the gateway.
 - The firewall of Linux hosts has not been used on a real host. Its rules were
   tried with real packets against those that OpenWrt 25.12 makes of the same
   lines, over IPv4. Times were tried with real packets here, on OpenWrt only
@@ -813,10 +906,12 @@ python3 tests/test_all.py
 python3 tests/test_backups.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
+python3 tests/test_interfaces.py
 python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_move.py
+python3 tests/test_policy.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
 python3 tests/test_strong.py

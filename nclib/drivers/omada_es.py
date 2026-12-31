@@ -199,8 +199,8 @@ class OmadaEs(WebSwitch):
         try:
             answer = self.call("/login/status", body)
         except HttpError as error:
-            # Seen with a computer that may not manage the switch, so it says
-            # nothing about the password
+            # If the setup limits which computers may manage the switch, it
+            # answers others like this, so it says nothing about the password
             raise LoginUnclear(f"no login (HTTP {error.code}): may this computer manage the switch? Is the address right?") from error
 
         self.token = answer.get("token", "")

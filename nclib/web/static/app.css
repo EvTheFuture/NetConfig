@@ -1,5 +1,4 @@
-/* netconfig-web: the page, with the colours and parts of autoupgrade-web.
-   Nothing is loaded from elsewhere. */
+/* netconfig-web: the look of the page. Nothing is loaded from elsewhere. */
 
 :root {
     /* Night water: the page, panels on it, what is raised, the seams between */
@@ -1644,4 +1643,303 @@ a {
 
 .panel-notes:empty {
     display: none;
+}
+
+/* --- the rules of a firewall as a table, with the objects at its side ------------------- */
+
+.policy {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.75rem;
+    margin: 0 1rem 6rem;
+}
+
+.objects {
+    width: 15rem;
+    max-height: 80vh;
+    overflow-y: auto;
+    padding: 0.6rem 0.7rem;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+    font-size: 0.85rem;
+}
+
+.objects:not([open]) {
+    width: auto;
+}
+
+.objects summary {
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.objects p {
+    margin: 0.4rem 0;
+}
+
+.objects input {
+    width: 100%;
+    padding: 0.4rem 0.6rem;
+}
+
+.object-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 2rem;
+    margin-top: 0.5rem;
+    color: var(--fog);
+}
+
+.object-head .btn {
+    padding: 0.3rem 0.5rem;
+    font-size: 0.8rem;
+}
+
+.object {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.2rem 0.3rem;
+    font: 0.85rem/1.3 var(--ui);
+    color: var(--foam);
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 0.35rem;
+    cursor: grab;
+}
+
+.object:hover {
+    background: var(--deck);
+}
+
+.object .dim {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.obj {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    font: 0.85rem/1.25 var(--mono);
+    overflow-wrap: anywhere;
+}
+
+.obj.name,
+.obj.zone {
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.35rem;
+    background: rgba(121, 200, 242, 0.12);
+    color: var(--ice);
+}
+
+.obj.zone {
+    background: rgba(195, 166, 247, 0.13);
+    color: var(--dusk);
+}
+
+.obj.any,
+.obj.none {
+    color: var(--fog);
+}
+
+.obj.not {
+    box-shadow: inset 0 0 0 1px var(--flare);
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.35rem;
+}
+
+.obj.action {
+    font-weight: 700;
+    color: var(--kelp);
+}
+
+.obj.do-drop,
+.obj.do-reject,
+.obj.do-stop {
+    color: var(--flare);
+}
+
+.take-out {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    padding: 0 0.35rem;
+    font: inherit;
+    color: var(--foam);
+    background: var(--deck);
+    border: 0;
+    border-radius: 0.25rem;
+    cursor: pointer;
+    opacity: 0;
+}
+
+/* It lies over the end of the text, so it takes no room */
+.obj:hover .take-out {
+    opacity: 1;
+}
+
+.rules-box {
+    max-height: 80vh;
+    overflow: auto;
+    background: var(--hull);
+    border: 1px solid var(--seam);
+    border-radius: 0.75rem;
+}
+
+.fleet.rules {
+    min-width: 72rem;
+    margin: 0;
+    border: 0;
+}
+
+.fleet.rules .row {
+    grid-template-columns: var(--cols, 2.6rem minmax(6rem, 1.1fr) minmax(4.5rem, 0.8fr) minmax(6rem, 1.3fr) minmax(4.5rem, 0.8fr) minmax(6rem, 1.3fr) minmax(6rem, 1.3fr) 4.5rem minmax(5rem, 1fr) minmax(6rem, 1.1fr) minmax(6rem, 1.3fr) 2.8rem);
+}
+
+.fleet.rules.of-nat .row {
+    grid-template-columns: var(--cols, 2.6rem minmax(5rem, 1fr) 4.2rem minmax(5rem, 1.1fr) 4.2rem minmax(5rem, 1.1fr) minmax(5rem, 1.1fr) minmax(5rem, 1fr) minmax(5rem, 1fr) 5rem 4.5rem minmax(4.5rem, 0.8fr) minmax(5rem, 1.1fr) 2.8rem);
+}
+
+.fleet.rules .row.head {
+    top: 0;
+}
+
+.fleet.rules .row > * {
+    padding: 0.4rem 0.5rem;
+}
+
+.rule > * + * {
+    border-left: 1px solid rgba(36, 64, 79, 0.45);
+}
+
+.rule-cell {
+    align-content: center;
+    gap: 0.25rem;
+    cursor: pointer;
+}
+
+.rule-cell:hover {
+    background: rgba(23, 44, 59, 0.7);
+}
+
+.rule-cell:focus-visible {
+    outline-offset: -2px;
+}
+
+.rule-number {
+    justify-content: center;
+    font: 600 0.85rem/1 var(--mono);
+    color: var(--fog);
+}
+
+.is-rule .rule-number {
+    cursor: grab;
+}
+
+.is-rule.waits .rule-number {
+    color: var(--sodium);
+    box-shadow: inset 3px 0 0 var(--sodium);
+}
+
+.is-rule.wrong .rule-number {
+    color: var(--flare);
+    box-shadow: inset 3px 0 0 var(--flare);
+}
+
+.rule-tools {
+    justify-content: center;
+}
+
+.rule-tools .btn {
+    padding: 0.3rem 0.5rem;
+}
+
+.rule.is-off .obj {
+    opacity: 0.45;
+    text-decoration: line-through;
+}
+
+.rule.is-there,
+.rule.is-fixed {
+    background: rgba(11, 23, 32, 0.45);
+}
+
+.rule.is-there .obj,
+.rule.is-fixed .obj {
+    opacity: 0.75;
+}
+
+.rules-head {
+    padding: 0.35rem 0.8rem;
+    font: 600 0.8rem/1.3 var(--ui);
+    color: var(--fog);
+    background: var(--deck);
+    border-bottom: 1px solid var(--seam);
+}
+
+.rule-cell.drop-here {
+    background: rgba(121, 200, 242, 0.2);
+    box-shadow: inset 0 0 0 2px var(--ice);
+}
+
+.rule.drop-above {
+    box-shadow: inset 0 3px 0 var(--ice);
+}
+
+.rule.drop-below {
+    box-shadow: inset 0 -3px 0 var(--ice);
+}
+
+.choice .dim {
+    margin-left: auto;
+}
+
+.choice:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* Without a mouse there is nothing to hover with */
+@media (hover: none) {
+    .take-out {
+        position: static;
+        margin-left: 0.3rem;
+        opacity: 0.8;
+    }
+}
+
+/* On a phone the rules stay a table that scrolls, the objects are above it */
+@media (max-width: 62rem) {
+    .policy {
+        grid-template-columns: minmax(0, 1fr);
+        margin: 0 0.6rem 6rem;
+    }
+
+    .objects,
+    .objects:not([open]) {
+        width: auto;
+        max-height: 40vh;
+    }
+
+    .fleet.rules .row > * {
+        grid-column: auto;
+    }
+
+    .fleet.rules .row.head {
+        display: grid;
+    }
+
+    .fleet.rules .rule-cell::before {
+        content: none;
+    }
 }

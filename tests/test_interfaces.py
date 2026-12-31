@@ -162,6 +162,8 @@ class Case(test_openwrt.Case):
 
         if self.file:
             self.host.write("etc/network/interfaces", self.file)
+        else:
+            os.remove(self.host.path("etc/network/interfaces"))
 
         os.environ["NETCONFIG_SSH"] = os.path.join(HERE, "fake_linux.py")
         self.config.put_switch("vm", self.host.address, {"type": "linux"})
@@ -386,6 +388,8 @@ class OtherPrograms(Case):
         self.assertIn("/run/systemd/network/04-netconfig-br0.network", plan.net.do)
         self.assertNotIn("/etc/", plan.net.do + plan.net.back)
         self.assertIn("ip link del dev br0", plan.net.back)
+
+        self.assertTrue(any(text.startswith("eth0, eth1: from now on set by") for text in plan.warnings), plan.warnings)
 
         # The card under a VLAN names it in its file, so it needs a line
         self.assertIn("eth1 needs a line", self.plan_of("networkd", self.LINES[3]).errors[0])

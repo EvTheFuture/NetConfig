@@ -751,10 +751,10 @@ class NetPlan:
                 warnings.append(f"dns= is written into {MAIN} only: the host uses it from its next start, and when it has resolvconf or ifupdown-ng")
 
         if self.manager in WRITERS and self.change:
-            taken = [name for name, one in self.want.items() if one and one.kind == "card" and not self.runs(name) and any(path.endswith((f"-{name}.network", f"-{name}.nmconnection")) for path in self.change.waiting)]
+            taken = [name for name, one in self.want.items() if one and name in self.now and name not in self.net["made"] and not self.runs(name) and any(path.endswith((f"-{name}.network", f"-{name}.nmconnection")) for path in self.change.waiting)]
 
             if taken:
-                warnings.append(f"{', '.join(taken)}: from now on set by a file of netconfig in {LABELS[self.manager]}. Of the one it had, only the address, gateway, DNS and MTU that are here still hold")
+                warnings.append(f"{', '.join(taken)}: from now on set by a file of netconfig in {LABELS[self.manager]}. Of the one it had, only what its line here says still holds")
 
 
 def import_lines(name, state, known):

@@ -602,7 +602,8 @@ def deploy_all(work, job, steps, save):
         job.say(text)
 
     for name, texts in steps.items():
-        # The first that fails stops the rest: they may be reached through it
+        # If the setup has switches behind each other, we need to stop at the
+        # first that fails: the rest may be reached through it
         job.say(f"{name}: asking how it is now...")
 
         try:

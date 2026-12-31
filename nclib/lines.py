@@ -36,7 +36,7 @@ ROUTERS = ("openwrt", "linux")
 
 # The kinds of lines that make a firewall, and those that have an order
 FIREWALL = ("zone", "forward", "rule", "redirect", "nat", "mark")
-ORDERED = ("rule", "nat", "mark")
+ORDERED = ("rule", "redirect", "nat", "mark")
 
 # The kinds of names, and the fields of the firewall that have them as @NAME
 NAMES = {"address": ("src", "dst", "host"), "service": ("service",), "time": ("time",)}
@@ -83,7 +83,7 @@ def is_ip(text):
         for part in split_list(text) or [""]:
             ipaddress.ip_address(part)
     except ValueError:
-        return "an address like 10.0.30.1, or some with commas between them"
+        return "an IP address, or some with commas between them"
 
     return ""
 
@@ -94,7 +94,7 @@ def is_nets(text):
         for part in split_list(text) or [""]:
             ipaddress.ip_interface(part.removeprefix("!"))
     except ValueError:
-        return "networks like 10.0.30.0/24, with commas between them"
+        return "networks as ADDRESS/LENGTH, with commas between them"
 
     return ""
 
@@ -105,7 +105,7 @@ def is_places(text):
     named = [part for part in parts if part.removeprefix("!").startswith("@")]
 
     if any(not WORD_RE.match(part.removeprefix("!")[1:]) for part in named) or (len(named) < len(parts) or not parts) and is_nets(",".join(part for part in parts if part not in named)):
-        return "networks like 10.0.30.0/24, or names like @admins, with commas between them"
+        return "networks as ADDRESS/LENGTH, or names like @admins, with commas between them"
 
     return ""
 
@@ -160,7 +160,7 @@ def is_time_use(text):
 def is_place(text):
     """The same for one host."""
     good = "," not in text and "!" not in text and not (is_places(text) if text.startswith("@") else is_ip(text))
-    return "" if good else "an address like 10.0.30.5, or a name like @web1"
+    return "" if good else "an IP address, or a name like @web1"
 
 
 def is_interfaces(text):
@@ -207,7 +207,7 @@ def is_cgroup(text):
 def is_cidrs(text):
     """The same for addresses with the size of their network."""
     if is_nets(text) or not all("/" in part for part in split_list(text)) or "!" in text:
-        return "an address with the size of its network, like 10.0.30.1/24"
+        return "an address with the size of its network, as ADDRESS/LENGTH"
 
     return ""
 
@@ -356,7 +356,7 @@ KINDS = {
     "network": Kind("Networks", "network", "networks.conf", "DEVICE/NAME", [
         Field("vlan", "VLAN", "the VLAN of the bridge it is in", is_vid),
         Field("device", "Interface", "instead of a VLAN: the interface it is on, like eth1", is_word),
-        Field("address", "Address", "of the router there, like 10.0.30.1/24; dhcp gets one, none has none", is_address, needed=True),
+        Field("address", "Address", "of the router there, as ADDRESS/LENGTH; dhcp gets one, none has none", is_address, needed=True),
         Field("gateway", "Gateway", "the way out, when it is on this network", is_ip),
         Field("dns", "DNS servers", "that the device itself asks", is_ip),
         Field("dhcp", "Gives addresses", "the last numbers it gives to clients, like 100-249; off for none", is_pool),
@@ -383,10 +383,10 @@ KINDS = {
         Field("off", "Switched off", "the whole radio", choices=YES),
     ]),
     "tunnel": Kind("WireGuard", "member of a tunnel", "wireguard.conf", "TUNNEL/MEMBER", [
-        Field("address", "Address", "inside the tunnel, like 10.0.99.1/24", is_cidrs),
+        Field("address", "Address", "inside the tunnel, as ADDRESS/LENGTH", is_cidrs),
         Field("endpoint", "Reached at", "its address or name for the others, empty when it has none", is_host),
         Field("port", "Port", "the UDP port it listens on, mostly 51820", is_number(1, 65535)),
-        Field("routes", "Networks behind", "that the others reach through it, like 10.0.30.0/24", is_nets),
+        Field("routes", "Networks behind", "that the others reach through it, as ADDRESS/LENGTH", is_nets),
         Field("keepalive", "Keepalive", "seconds; 25 for one behind NAT", is_number(1, 65535)),
         Field("mtu", "MTU", "empty for the usual one", is_number(1280, 9000)),
         Field("interface", "Interface", "its name on the device, when it is not that of the tunnel", is_section),

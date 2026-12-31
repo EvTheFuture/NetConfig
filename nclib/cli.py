@@ -232,8 +232,8 @@ def command(work, options):
         return 1
 
     for name, plan in plans.items():
-        # The first switch that fails stops the rest: they may be reached
-        # through it
+        # If the setup has switches behind each other, we need to stop at the
+        # first that fails: the rest may be reached through it
         if plan.steps:
             work.apply(name, [step.text for step in plan.steps], print, options.save)
 
@@ -251,7 +251,7 @@ def main():
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
-    what.add_argument("--move", metavar="ADDRESS/LENGTH", help="give an Omada switch this address, like 10.0.20.5/24, and with --vlan another management VLAN in one go; it asks before")
+    what.add_argument("--move", metavar="ADDRESS/LENGTH", help="give an Omada switch this address, with the length of its network, and with --vlan another management VLAN in one go; it asks before")
     what.add_argument("--backup", action="store_true", help="make a backup of the switches now")
     what.add_argument("--backups", action="store_true", help="list the backups, asks no switch")
     what.add_argument("--compare", nargs="+", metavar="BACKUP", help="what is different between two backups, or between one and the switch as it is now. BACKUP is a name from --backups, or that of a switch for its newest one")

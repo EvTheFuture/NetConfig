@@ -31,6 +31,7 @@ class FakeLinux:
         self.write("sbin/openrc-run", "")
         os.chmod(self.path("sbin/openrc-run"), 0o755)
         self.write("etc/init.d/README", "")
+        self.write("etc/network/interfaces", "auto eth0\niface eth0 inet static\n\taddress 10.0.20.7/24\n\tgateway 10.0.20.1\n\nauto eth1\niface eth1 inet static\n\taddress 198.51.100.7/24\n")
 
         for index, port in enumerate(("lo", "eth0", "eth1", "docker0")):
             self.card(port, index, {"lo": "", "docker0": "bridge"}.get(port, "card"))

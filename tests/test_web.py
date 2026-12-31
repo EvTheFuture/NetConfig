@@ -61,7 +61,7 @@ class Browser:
 
     def login(self, password=WORD, **more):
         """Log in."""
-        code, values = self.send("/api/login", {"user": "masa", "password": password, "key": self.key.text, **more})
+        code, values = self.send("/api/login", {"user": "admin", "password": password, "key": self.key.text, **more})
         self.token = values.get("token", "")
         return code
 
@@ -74,7 +74,7 @@ class Web:
     def serve(self):
         """Start it."""
         users = accounts.Users(server.users_file())
-        users.add("masa", WORD)
+        users.add("admin", WORD)
         self.httpd = server.Server(("127.0.0.1", 0), None)
         port = self.httpd.server_port
         self.app = server.App(users)
@@ -508,6 +508,61 @@ class Routers(Web, unittest.TestCase):
         self.good("/api/move", {"key": "gw/rule/two", "down": True})
         self.assertEqual([line.name for line in Config().of_kind("rule", "gw")], ["one", "two"])
         self.bad(400, "no order", "/api/move", {"kind": "zone", "key": "gw/zone/lan"})
+
+    def test_table_of_rules(self):
+        self.job("/api/refresh", {"names": ["gw"]})
+        self.good("/api/line", {"kind": "address", "name": "gw", "short": "admins", "options": {"is": "10.0.20.5"}})
+        self.good("/api/line", {"kind": "rule", "name": "gw", "short": "ssh", "options": {"do": "accept", "from": "lan", "to": "router", "proto": "tcp", "port": "22"}})
+
+        def rows(kind="rule"):
+            """Return the rules of the table by their name."""
+            table = self.good(f"/api/lines?name=gw&kind={kind}")["table"]
+            return {one["key"]: one for one in table["rows"] if one["sort"] == "rule"}
+
+        def change(path, key, **more):
+            """Change a rule as it is shown now."""
+            return self.good(path, {"kind": "rule", "key": key, "was": rows()[key]["was"], **more})
+
+        change("/api/cell", "gw/rule/ssh", column="src", values=["@admins"])
+        self.assertEqual(rows()["gw/rule/ssh"]["cells"]["src"], [{"text": "admins", "value": "@admins", "sort": "name", "title": "10.0.20.5"}])
+        body = {"kind": "rule", "key": "gw/rule/ssh", "was": rows()["gw/rule/ssh"]["was"], "column": "service", "values": ["tcp/22", "tcp/2222"]}
+        self.good("/api/cell", body)
+        self.assertEqual(Config().of_kind("rule", "gw")[0]["port"], "22,2222")
+
+        # As it was before, and what does not go into a cell
+        self.bad(409, "somebody else", "/api/cell", body)
+        body["was"] = rows()["gw/rule/ssh"]["was"]
+        self.bad(400, "without spaces", "/api/cell", {**body, "values": ["tcp/22 do=drop"]})
+        self.bad(400, "without spaces", "/api/cell", {**body, "values": [22]})
+        self.bad(409, "services like", "/api/cell", {**body, "values": ["22"]})
+        self.bad(409, "no @nobody", "/api/cell", {**body, "column": "dst", "values": ["@nobody"]})
+        self.bad(409, "takes no objects", "/api/cell", {**body, "column": "do", "values": ["accept"]})
+        self.bad(400, "no rule", "/api/cell", {**body, "kind": "zone"})
+
+        # New ones, a copy, on and off, and to another place
+        key = self.good("/api/newrule", {"name": "gw", "kind": "rule", "beside": "gw/rule/ssh", "below": False})["key"]
+        copy = self.good("/api/newrule", {"kind": "rule", "beside": "gw/rule/ssh", "copy": True})["key"]
+        self.assertEqual([(one, row["off"]) for one, row in rows().items()], [(key, True), ("gw/rule/ssh", False), (copy, False)])
+        change("/api/off", key, off=False)
+        self.assertFalse(rows()[key]["off"])
+        self.good("/api/move", {"kind": "rule", "key": key, "beside": copy, "below": True})
+        self.assertEqual(list(rows()), ["gw/rule/ssh", copy, key])
+        self.bad(400, "not in the group", "/api/newrule", {"name": "gw", "group": "others"})
+
+        # A port forward goes next to another one, NAT rules are in the same table
+        body = {"kind": "redirect", "name": "gw", "short": "web", "options": {"from": "wan", "proto": "tcp", "port": "80", "host": "@admins"}}
+        self.good("/api/line", body)
+        self.assertEqual(self.good("/api/line", {**body, "short": "first", "beside": "gw/redirect/web", "below": False})["key"], "gw/redirect/first")
+        self.bad(409, "there already", "/api/line", {**body, "beside": "gw/redirect/first"})
+        self.good("/api/line", {"kind": "nat", "name": "gw", "short": "keep", "options": {"do": "keep", "to": "wan"}})
+        self.assertEqual(list(rows("nat")), ["gw/redirect/first", "gw/redirect/web", "gw/nat/keep"])
+
+        # Another name for an object is written where it is used
+        form = self.good("/api/form?name=gw&kind=address&key=admins")
+        self.good("/api/line", {"kind": "address", "name": "gw", "key": "admins", "was": form["was"], "short": "staff", "options": form["options"]})
+        self.assertEqual(rows()["gw/rule/ssh"]["cells"]["src"][0]["value"], "@staff")
+        table = self.good("/api/lines?name=gw&kind=rule")["table"]
+        self.assertIn("gw/rule/ssh", next(one for one in table["objects"] if one["kind"] == "address")["entries"][0]["users"])
 
     def test_linux(self):
         host = FakeLinux("vm")
