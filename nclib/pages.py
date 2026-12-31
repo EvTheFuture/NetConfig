@@ -10,6 +10,8 @@ from .policy import TABLES
 from .policy_page import PolicyPage, is_table
 from .work import client_text
 
+NO_KEY = "netconfig does not have its private key, so there is no QR code to scan. Such a key is kept with the saved logins"
+
 # What a new line starts with
 FRESH = {
     "interface": {"type": "bridge", "address": "none"},
@@ -89,9 +91,10 @@ def client_lines(work, line):
     text = client_file(work, line)
 
     if not work.has_client_key(line):
-        return [*text, "", "netconfig does not have its private key, so there is no QR code to scan"]
+        return [*text, "", NO_KEY]
 
-    return [*qr.picture("\n".join(text)), "", *text]
+    picture = qr.picture("\n".join(text))
+    return [*picture, f"Too large for the window? It needs {len(picture) + 5} lines: use smaller letters", "", *text]
 
 
 def import_lines(work, odd, notes=()):

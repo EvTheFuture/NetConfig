@@ -278,7 +278,8 @@ class OnAHost(test_interfaces.Case):
 
         # Nobody says that a Linux host answers questions for names
         self.assertFalse(any(row.startswith("DNS") for row in lines))
-        self.assertEqual(qr.picture("\n".join(lines[start:])), lines[:start - 1])
+        self.assertEqual(qr.picture("\n".join(lines[start:])), lines[:start - 2])
+        self.assertIn("smaller letters", lines[start - 2])
 
         # Without its private key there is nothing to scan
         self.tunnel(f"vpn/other key={TWO} address=10.0.99.5/24 via=vm")

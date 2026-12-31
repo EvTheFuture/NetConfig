@@ -18,6 +18,7 @@ import test_openwrt  # noqa: E402
 from fake_linux import FakeLinux  # noqa: E402
 from web_key import Key  # noqa: E402
 
+from nclib import qr  # noqa: E402
 from nclib.config import Config  # noqa: E402
 from nclib.drivers.omada_es import OmadaEs  # noqa: E402
 from nclib.logins import AESGCM  # noqa: E402
@@ -572,7 +573,7 @@ class Routers(Web, unittest.TestCase):
         self.job("/api/refresh", {"names": ["vm"]})
         self.good("/api/fwgroups", {"name": "vm", "groups": ["servers"]})
         lines = self.good("/api/lines?name=vm&kind=rule")
-        self.assertEqual(([one["kind"] for one in lines["kinds"]][:2], lines["fw"]["chosen"]), (["interface", "zone"], ["servers"]))
+        self.assertEqual(([one["kind"] for one in lines["kinds"]][:2], lines["fw"]["chosen"]), (["interface", "tunnel"], ["servers"]))
         self.good("/api/line", {"kind": "address", "name": "vm", "short": "admins", "options": {"is": "10.0.20.5"}})
         form = self.good("/api/form?name=vm&kind=rule")
         self.assertEqual(form["groups"], ["servers"])
@@ -616,6 +617,25 @@ class Routers(Web, unittest.TestCase):
         self.bad(403, "again", "/api/client", {"key": "vpn/phone"})
         job = self.job("/api/client", {"key": "vpn/phone", "password": WORD}, "failed")
         self.assertIn("deploy gw first", self.text(job))
+
+    def linux_tunnel(self):
+        """Give a Linux host a tunnel, and a phone in it."""
+        host = FakeLinux("vm")
+        self.addCleanup(host.close)
+        os.environ["NETCONFIG_SSH"] = os.path.join(HERE, "fake_linux.py")
+        self.good("/api/add", {"name": "vm", "address": host.address, "kind": "linux"})
+        self.job("/api/refresh", {"names": ["vm"]})
+        self.good("/api/line", {"kind": "tunnel", "name": "vm", "tunnel": "vpn", "short": "vm", "options": {"address": "10.0.99.1/24", "port": "51820", "endpoint": "vpn.example.org", "interface": "wg0"}})
+        self.job("/api/phone", {"name": "vm", "tunnel": "vpn", "member": "phone", "address": "10.0.99.10/24", "full": True})
+        shown = self.job("/api/changes", {"names": ["vm"]})
+        self.job("/api/deploy", {"job": shown["id"], "save": False, "password": WORD})
+
+    def test_picture_for_a_phone(self):
+        self.linux_tunnel()
+        job = self.job("/api/client", {"key": "vpn/phone", "password": WORD})
+        self.assertIn("Endpoint = vpn.example.org:51820", self.text(job))
+        self.assertEqual(job["picture"], qr.rows_of(self.text(job)))
+        self.assertGreater(len(job["picture"]), 50)
 
 
 if __name__ == "__main__":

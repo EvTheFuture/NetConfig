@@ -23,7 +23,7 @@ from .drivers import driver_of, label_of
 from .lines import ROUTERS
 from .model import Cancelled, ConfigError, Stopped, SwitchError
 from .move import Move, step_lines, stopped
-from .pages import client_file, import_lines
+from .pages import NO_KEY, client_file, import_lines
 from .work import Work
 
 # So long a job waits for a password
@@ -831,3 +831,6 @@ def show_client(work, job, key):
 
     if work.has_client_key(line):
         job.picture = qr.rows_of("\n".join(text))
+    else:
+        job.say("")
+        job.say(NO_KEY)

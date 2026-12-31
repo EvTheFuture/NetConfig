@@ -256,7 +256,8 @@ trap '[ -n "$over" ] || { mkdir /run/netconfig/try/decided 2>/dev/null && back; 
 # One step of a change of the interfaces. After one that fails all goes back
 r() {
     limited "$@" 2>/run/netconfig/try/step && return 0
-    [ -e /run/netconfig/try/netwhy ] || echo "$*: $(head -n 2 /run/netconfig/try/step | tr '\n' ' ')" >/run/netconfig/try/netwhy
+    # wg-quick writes each of its commands there too, what went wrong is last
+    [ -e /run/netconfig/try/netwhy ] || echo "$*: $(grep -v '^\[#\]' /run/netconfig/try/step | tail -n 2 | tr '\n' ' ')" >/run/netconfig/try/netwhy
     return 1
 }
 # A program that waits for an answer must not keep the way back waiting

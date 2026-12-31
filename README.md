@@ -13,7 +13,7 @@ plugins:
 | `type=omada-es` | TP-Link Omada ES switches, written for the ES210X-M2 with firmware 1.0.1 and 1.0.4: VLANs and ports |
 | `type=netgear-gs` | [Netgear GS108Tv2 and GS110TP](#netgear-gs108tv2), firmware 5.4: VLANs and ports |
 | `type=openwrt` | [OpenWrt](#openwrt), written for 25.12: VLANs of the bridge, networks and DHCP, WiFi, WireGuard, [the firewall](#the-firewall) |
-| `type=linux` | [any Linux host](#linux-hosts): its interfaces, VLANs and bridges, and [the firewall](#the-firewall) |
+| `type=linux` | [any Linux host](#linux-hosts): its interfaces, VLANs, bridges and [WireGuard](#wireguard), and [the firewall](#the-firewall) |
 
 ## Quick start
 
@@ -268,9 +268,13 @@ gw/redirect/web      from=wan proto=tcp port=443 to=lan host=10.0.20.5
   files.
 - **WireGuard**: the key of a device is made there and never leaves it. The
   others can only know the new key afterwards, so a new tunnel between two
-  devices takes a second `u`. For a phone the key is made here, `c` shows its
-  file, and a QR code with `apk add libqrencode-tools`. The port has to be
-  opened in the firewall, a note says so when it is not.
+  devices takes a second `u`. The port has to be opened in the firewall, a note
+  says so when it is not.
+- **A phone in the tunnel**: its key is made here. `c` on its line (Show the file
+  on the page) shows a QR code to scan with the WireGuard app, and the same as a
+  file for a computer. The code has the private key of the phone in it, so mind
+  who else sees the screen. In a terminal it needs about 40 lines and a dark
+  background.
 - **What goes**: what netconfig made goes when its line goes. What was there
   before stays, unless its line says `remove=yes` (`D` asks). Sections that
   netconfig made are listed on the device in `/etc/config/netconfig`.
@@ -421,7 +425,6 @@ vm1/br30      type=bridge ports=eth0.30 address=none stp=yes            Guests
 vm1/eth1      address=dhcp mtu=1500
 vm1/dummy0    type=dummy address=10.0.40.1/24                           No cable, only an address
 vm1/usb0      address=dhcp start=no                                     Only at times, with ifup
-vm1/wg0       address=10.0.99.1/24 start=no                             WireGuard
 vm1/wlan0     address=other                                             Wireless, set by iwd
 ```
 
@@ -429,8 +432,8 @@ vm1/wlan0     address=other                                             Wireless
 or `none`. A port of a bridge has none, the bridge has it. There are also `dns=`
 and, on what `type=` makes, `remove=yes`.
 
-`address=other` leaves an interface to the program that sets it, like iwd,
-wg-quick or hostapd. The line is there to see it and to describe it.
+`address=other` leaves an interface to the program that sets it, like iwd or
+hostapd. The line is there to see it and to describe it.
 
 `start=` is for hosts with `/etc/network/interfaces`: `no` is an interface that
 comes up by hand only, `yes` one that comes up with the host. While one with
@@ -466,9 +469,9 @@ start:
   next to the rules made here.
   When such a command still has an address that a change takes away, a warning
   says so: it has to be changed there.
-- Of WireGuard, bonds and wireless cards only the address is set here, when
-  they are in `/etc/network/interfaces`. Keys and peers stay in
-  `/etc/wireguard`, networks and passwords with iwd, wpa_supplicant or hostapd.
+- Of bonds and wireless cards only the address is set here, when they are in
+  `/etc/network/interfaces`. Networks and passwords stay with iwd,
+  wpa_supplicant or hostapd.
 - Left alone: routes other than the gateway, and the interfaces of containers
   and virtual machines. A bridge keeps the ports those have in it.
 - If the setup uses a bridge that sorts VLANs itself (`bridge-vlan-aware`), the
@@ -478,6 +481,37 @@ start:
   old one only what the line here says still holds.
 - With `/etc/network/interfaces`, `dns=` is only written into the file. It holds
   from the next start, and when the host has resolvconf or ifupdown-ng.
+
+#### WireGuard
+
+The same lines as [for OpenWrt](#openwrt), and one tunnel can have both kinds in
+it. The host needs `wg` and `wg-quick` (`apk add wireguard-tools`, or
+`apt install wireguard-tools`).
+
+```
+# wireguard.conf
+vpn/vm1       address=10.0.99.1/24 port=51820 endpoint=vpn.example.org interface=wg0
+vpn/office    address=10.0.99.2/24 key=PUBLICKEY routes=10.0.50.0/24 keepalive=25 via=vm1
+vpn/phone     address=10.0.99.10/24 key=PUBLICKEY via=vm1
+```
+
+- `s` writes `/etc/wireguard/NAME.conf`, as wg-quick has it, NAME being that of
+  `interface=`. Only the rows that have to be different are written: `PostUp`,
+  `Table`, `DNS`, preshared keys and comments stay.
+- **Private and preshared keys never leave the host.** netconfig only sees where
+  in the file they are.
+- A tunnel that is up stays up during a change, and so do its other peers. When
+  the change does not work, the host takes all of it back.
+- `start=yes` brings it up with the host, `no` leaves that to you, and without it
+  that stays as it is. A new one comes up with the host. That is a stanza in
+  `/etc/network/interfaces`, or `wg-quick@NAME` of systemd.
+- `I` takes the tunnels that are up, and those that something starts. Others in
+  `/etc/wireguard` are only counted.
+- `noroute=yes` is `Table = off` here, which is for all peers of a tunnel or for
+  none.
+- With `full=yes` a phone sends everything through the tunnel. The host then has
+  to forward it (`net.ipv4.ip_forward`) and needs a NAT rule in its firewall.
+  Its file has no DNS server, unlike on OpenWrt.
 
 #### Its firewall
 
@@ -729,9 +763,9 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
 Account (`A`) on the page sets up what your own login needs. Everything there
 that opens a way in wants the password again.
 
-- **Codes from an app** (TOTP): asked for after the password. The QR code to
-  scan needs `apk add libqrencode-tools`, without it the key is typed. Each code
-  is good once. The clocks of the phone and of this computer have to be right.
+- **Codes from an app** (TOTP): asked for after the password. The QR code is
+  shown there, and the key to type. Each code is good once. The clocks of the
+  phone and of this computer have to be right.
 - **Passkeys**: a fingerprint, a face or a PIN in place of the password and the
   code. A passkey belongs to the name in the address, so one made at `localhost`
   is not good at `switches.example.org`, and an address that is a number has
@@ -931,8 +965,14 @@ switch is asked. The address, QoS and the other settings are not.
   in the user land of Alpine 3.25, with systemd-networkd 262 and with
   NetworkManager 1.58. Not tried: VLANs on a real card, an address from a real
   DHCP server, IPv6, the ifupdown of Debian and that of Proxmox, and a restart.
-- On Linux hosts: the keys and peers of WireGuard, the networks of wireless
-  cards, the ports of bonds, and routes other than the gateway.
+- On Linux hosts: the networks of wireless cards, the ports of bonds, and routes
+  other than the gateway and those of WireGuard.
+- WireGuard of Linux hosts has not been used on a real host. It was tried with
+  the real `wg` and `wg-quick` and real packets, in a host with
+  `/etc/network/interfaces`, but with WireGuard as a program instead of the one
+  in the kernel. Not tried: `wg-quick@` of a real systemd, a tunnel between
+  OpenWrt and a Linux host, and scanning with a real phone. The QR codes were
+  read by zbar.
 - Dummy interfaces and `start=` have run against a stand-in only.
 - The firewall of Linux hosts has not been used on a real host. Its rules were
   tried with real packets against those that OpenWrt 25.12 makes of the same
@@ -972,6 +1012,7 @@ python3 tests/test_backups.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
 python3 tests/test_interfaces.py
+python3 tests/test_wireguard.py
 python3 tests/test_iptables.py
 python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
