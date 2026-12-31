@@ -314,6 +314,37 @@ rule/web             do=accept from=any to=router proto=tcp port=80,443
 rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
 ```
 
+### The rules as a table
+
+`Firewall: rules`, `Firewall: NAT` and `Firewall: marks` of a device show its
+rules line by line, in the text UI and on the web page:
+
+```
+#   Name    From  Source      To      Destination  Service   Action  Time
+1   ssh     lan   admins      router  Any          tcp/22    accept  Any
+2   kids    kids  Any         wan     Any          web       reject  schoolnights
+3x  test    lan   not admins  wan     Any          Any       drop    Any
+After the rules ------------------------------------------------------------
+    out     lan   Any         wan     Any          Any       accept
+    zones   wan   Any         router  Any          Any       drop
+```
+
+- **A cell is changed alone**: Enter, or a click. It has objects in it: zones,
+  names for addresses, services and times, or plain values. On the web page the
+  objects are at the side, to be dragged into a cell; a rule is dragged by its
+  number.
+- **A new rule** (`a` below the row, `A` above) is switched off until `x`, so
+  that nothing half done gets to a device. `c` copies a rule, `+` and `-` move
+  it, `!` is all but what is in the cell, `f` has all fields. `?` shows the keys.
+- **Objects** are changed in one place for all devices. One with a new name gets
+  it in every rule that uses it.
+- **After the rules** is what decides when no rule fits: the forwards, the port
+  forwards and what the zones say.
+- It is another way to look at `firewall.conf`, nothing else: the lines are as
+  described here, and OpenWrt gets the same settings, seen in LuCI, as before.
+
+### What the lines say
+
 - **Groups**: the lines under `[servers]` go to every device with `fw=servers`
   in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
   first, and one with the same name takes the place of that of the group.
@@ -816,6 +847,7 @@ python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
 python3 tests/test_move.py
+python3 tests/test_policy.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
 python3 tests/test_strong.py

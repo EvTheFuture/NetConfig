@@ -789,6 +789,10 @@ class Config:
 
     def put(self, line, old=None):
         """Add a line about a router or change it; OLD is its former name."""
+        if old and old != line.key and line.kind in NAMES:
+            self.rename_object(line, old)
+            return
+
         file = KINDS[line.kind].file
         check_line(line, line.key)
         lines = self.lines(file) or head_of(file).splitlines()
@@ -840,6 +844,63 @@ class Config:
         places = [keys.index(line.key) for line in (one, other)]
         lines[places[0]], lines[places[1]] = lines[places[1]], lines[places[0]]
         self.store(file, lines)
+
+    def put_beside(self, line, other, below=True):
+        """Put a line next to another one; one that is there already moves.
+
+        What it is next to decides who gets it: a device, or a group.
+        """
+        if line.front != other.front:
+            raise ConfigError("the rules of a device come before those of its groups")
+
+        check_line(line, line.key)
+        file = KINDS[line.kind].file
+        lines = self.lines(file)
+        keys = self.keys(file, lines)
+
+        if line.key == other.key or other.key not in keys:
+            raise ConfigError(f"{other.key} is no place for it")
+
+        if line.key in keys:
+            place = keys.index(line.key)
+            del lines[place], keys[place]
+
+        lines.insert(keys.index(other.key) + bool(below), line.write())
+        self.store(file, lines)
+
+    def rename_object(self, line, old):
+        """Write a name for addresses, services or times that was OLD before.
+
+        All lines that use it get the new name, in the same step.
+        """
+        check_line(line, line.key)
+
+        if line.name != old and line.name in self.lines_of[KINDS[line.kind].file]:
+            raise ConfigError(f"{line.name} is there already")
+
+        files = {}
+
+        for file in (KINDS[line.kind].file, "firewall.conf"):
+            lines = self.lines(file)
+
+            for index, key in enumerate(self.keys(file, lines)):
+                one = line if file != "firewall.conf" and key == old else self.lines_of[file].get(key)
+
+                if not one:
+                    continue
+
+                options = dict(one.options)
+
+                for field in ("is",) if file != "firewall.conf" else NAMES[line.kind]:
+                    if one[field]:
+                        options[field] = ",".join(part[:-len(old)] + line.name if part.removeprefix("!") == f"@{old}" else part for part in one.list(field))
+
+                if one is line or options != one.options:
+                    lines[index] = Line(one.kind, one.key, options, one.text).write()
+
+            files[file] = lines
+
+        self.store_all({file: lines for file, lines in files.items() if lines != self.lines(file)})
 
     def put_fw(self, name, groups):
         """Set the groups of firewall rules of a device; new ones are made."""

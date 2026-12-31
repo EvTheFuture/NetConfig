@@ -36,7 +36,7 @@ ROUTERS = ("openwrt", "linux")
 
 # The kinds of lines that make a firewall, and those that have an order
 FIREWALL = ("zone", "forward", "rule", "redirect", "nat", "mark")
-ORDERED = ("rule", "nat", "mark")
+ORDERED = ("rule", "redirect", "nat", "mark")
 
 # The kinds of names, and the fields of the firewall that have them as @NAME
 NAMES = {"address": ("src", "dst", "host"), "service": ("service",), "time": ("time",)}

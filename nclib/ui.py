@@ -93,9 +93,13 @@ In the grid:    arrows move, a makes a cell U and leaves the other U of the
 In the VLANs:   a add, d the description, Enter the name and the description
 Of OpenWrt and Linux hosts:
                 a add, Enter change, d the description, D remove, P the
-                password of a WiFi network, c the file for a phone, + and -
-                move a rule, a NAT rule or a mark. "not here" is on the device
-                only: Enter takes it into the files
+                password of a WiFi network, c the file for a phone.
+                "not here" is on the device only: Enter takes it into the
+                files
+In the rules of a firewall, NAT and marks:
+                arrows move, Enter changes the cell, a adds a rule after the
+                row, x switches it off or on, c copies it, + and - move it,
+                ! is all but what is in the cell. ? shows all of the keys
 
 Of the backups: b makes one, Enter shows what can be done with the row: c
                 compare, r restore, x export, D delete. E encrypts all that

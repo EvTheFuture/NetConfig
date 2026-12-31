@@ -6,8 +6,10 @@ import subprocess
 from . import view
 from .imports import kinds_text
 from .known import closed, radios, suggest, takes_many
-from .lines import FIREWALL, KINDS, NAMES, ORDERED, YES, Line, check_line
+from .lines import FIREWALL, KINDS, NAMES, YES, Line, check_line
 from .model import ConfigError
+from .policy import TABLES
+from .policy_page import PolicyPage, is_table
 from .work import client_text
 
 # What a new line starts with
@@ -29,13 +31,12 @@ MENU = (
     ("tunnel", "WireGuard", "tunnels to other devices and phones"),
     ("zone", "Firewall: zones", "which networks or interfaces belong together"),
     ("forward", "Firewall: forwards", "which zone may reach which"),
-    ("rule", "Firewall: rules", "single things that are let in or not"),
-    ("redirect", "Firewall: port forwards", "from the internet to a host inside"),
-    ("nat", "Firewall: NAT rules", "which address the others see, where masquerading is not enough"),
+    ("rule", "Firewall: rules", "what is let through and what is not, rule by rule"),
+    ("nat", "Firewall: NAT", "port forwards to a host inside, and which address the others see"),
     ("mark", "Firewall: marks", "packets get a number, for a route or another rule"),
-    ("address", "Names for addresses", "@NAME in the firewalls, the same for all devices"),
-    ("service", "Names for services", "protocols and ports, @NAME in the firewalls of all devices"),
-    ("time", "Names for times", "days and hours, @NAME in the firewalls of all devices"),
+    ("address", "Objects: addresses", "names for hosts and networks, the same for all devices"),
+    ("service", "Objects: services", "names for protocols and ports"),
+    ("time", "Objects: times", "names for days and hours"),
     ("fwgroups", "Firewall: groups", "lines that more than one device gets"),
 )
 
@@ -46,9 +47,6 @@ KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 FEET = {
     "ssid": ", P password",
     "tunnel": ", c the file for a phone",
-    "rule": ", + - move it",
-    "nat": ", + - move it",
-    "mark": ", + - move it",
 }
 
 
@@ -117,7 +115,7 @@ def check_password(text):
         raise ConfigError("a WiFi password has 8 to 63 letters, digits and signs, no others like å")
 
 
-class RouterPages:
+class RouterPages(PolicyPage):
     """These pages. The screen itself is in ui.py."""
 
     def device(self, name):
@@ -137,6 +135,8 @@ class RouterPages:
                 self.ports(self.work.config.switches[name].stack)
             elif menu[chosen][0] == "fwgroups":
                 self.guard(self.fw_groups, name)
+            elif is_table(menu[chosen][0]):
+                self.guard(self.policy, name, menu[chosen][0])
             else:
                 self.guard(self.lines, name, menu[chosen][0])
 
@@ -179,7 +179,7 @@ class RouterPages:
         if kind == "ports":
             return str(len(self.work.states[name].ports))
 
-        rows = view.line_rows(self.work, name, kind)[1]
+        rows = [row for one in TABLES.get(kind, (kind,)) for row in view.line_rows(self.work, name, one)[1]]
         waits = sum(row[3] in (view.WARN, view.BAD) for row in rows)
         return f"{len(rows)}" + (f", {waits} waiting" if waits else "")
 
@@ -220,10 +220,10 @@ class RouterPages:
                 self.guard(self.take, name, row[1])
             elif row and row[0] == "line":
                 line = next(line for line in self.work.config.of_kind(kind) if line.key == row[1])
-                chosen += self.line_key(key, name, line) or 0
+                self.line_key(key, name, line)
 
     def line_key(self, key, name, line):
-        """Do what a key says for one line; returns how far the row moves."""
+        """Do what a key says for one line."""
         if key == "enter":
             self.guard(self.change_line, name, line)
         elif key == "d":
@@ -234,10 +234,6 @@ class RouterPages:
             self.guard(self.wifi_password, line)
         elif key == "c" and line.kind == "tunnel":
             self.guard(self.client, line)
-        elif key in ("+", "-") and line.kind in ORDERED:
-            return self.move_rule(name, line, 1 if key == "+" else -1)
-
-        return 0
 
     def take(self, name, line):
         """Take one thing of a device into the files."""
@@ -258,11 +254,8 @@ class RouterPages:
         lines = self.work.config.of_kind(line.kind, name)
         place = next(index for index, one in enumerate(lines) if one.key == line.key) + way
 
-        if not 0 <= place < len(lines):
-            return 0
-
-        self.guard(self.work.config.swap, line, lines[place])
-        return way
+        if 0 <= place < len(lines):
+            self.guard(self.work.config.swap, line, lines[place])
 
     def remove(self, line):
         """Remove a line, from the devices too when that is wanted."""
@@ -287,26 +280,26 @@ class RouterPages:
 
     # Adding and changing
 
-    def add_line(self, name, kind):
-        """Ask for a new line."""
+    def add_line(self, name, kind, beside=None):
+        """Ask for a new line; returns its name.
+
+        BESIDE is the line it goes next to, and whether below it.
+        """
         options = dict(FRESH.get(kind, {}))
 
         if kind == "ssid":
             options["on"] = name
 
         if kind == "tunnel":
-            self.add_member(name)
-            return
+            return self.add_member(name)
 
-        group = self.which_group(name, kind)
-
-        if group is not None:
-            self.form(name, Line(kind, "", options), group=group)
+        group = beside[0].group if beside else self.which_group(name, kind)
+        return None if group is None else self.form(name, Line(kind, "", options), group=group, beside=beside)
 
     def change_line(self, name, line):
-        """Change a line. One that was to be removed stays then."""
+        """Change a line; returns its name. One that was to be removed stays then."""
         options = {key: value for key, value in line.options.items() if key != "remove"}
-        self.form(name, Line(line.kind, line.key, options, line.text), line.key)
+        return self.form(name, Line(line.kind, line.key, options, line.text), line.key)
 
     def add_member(self, name):
         """Add a member to a tunnel, or start one."""
@@ -349,20 +342,26 @@ class RouterPages:
             line = self.work.add_client(tunnel, other.strip(), {"via": name, "address": address.strip(), "full": "yes" if full else ""})
             self.note = f"{line.key} is made: u deploys it, then c shows the file for it"
 
-    def form(self, name, line, old=None, group=""):
-        """Let the fields of a line be edited until all is right."""
+    def form(self, name, line, old=None, group="", only=None, beside=None):
+        """Let the fields of a line be edited until all is right; returns its name.
+
+        ONLY has the fields to show when that is not all of them, BESIDE is
+        for a new line that goes next to another one.
+        """
         kind = KINDS[line.kind]
+        named = only is None
+        fields = [field for field in kind.fields if named or field.key in only]
         chosen = 0
         wrong = ""
 
         while True:
             shown = "" if line.key else "(needed)"
-            rows = [("Name", line.key.split("/")[-1] if line.kind != "tunnel" else line.key, shown)]
-            rows += [(field.label, line[field.key], "(needed)" if field.needed and not line[field.key] else "") for field in kind.fields]
-            rows += [("Description", line.text, "")]
+            rows = [("Name", line.key.split("/")[-1] if line.kind != "tunnel" else line.key, shown)] if named else []
+            rows += [(field.label, line[field.key], "(needed)" if field.needed and not line[field.key] else "") for field in fields]
+            rows += [("Description", line.text, "")] if named else []
             lines = [(f"{label:<20} {value or note:<44}", view.PLAIN) for label, value, note in rows]
             lines.append((f"{'Done':<65}", view.GOOD))
-            field = kind.fields[chosen - 1] if 0 < chosen <= len(kind.fields) else None
+            field = fields[chosen - named] if 0 <= chosen - named < len(fields) else None
             help_text = wrong or (field.help if field else "")
             lines += [("", view.PLAIN), (help_text, view.BAD if wrong else view.PLAIN)]
             count = len(lines) - 2
@@ -375,17 +374,17 @@ class RouterPages:
             if place is not None:
                 chosen, wrong = place, ""
             elif key in ("esc", "left", "q"):
-                return
+                return None
             elif key == "delete" and field:
                 line.options.pop(field.key, None)
             elif key == "enter" and chosen == count - 1:
                 try:
-                    self.finish(name, line, old)
-                    return
+                    self.finish(name, line, old, beside)
+                    return line.key
                 except ConfigError as error:
                     wrong = str(error).removeprefix(f"{line.key}: ")
             elif key == "enter":
-                wrong = self.edit_field(name, line, field, chosen == 0, line.group or group)
+                wrong = self.edit_field(name, line, field, named and chosen == 0, line.group or group)
                 chosen += not wrong
 
     def edit_field(self, name, line, field, is_name, group=""):
@@ -433,7 +432,7 @@ class RouterPages:
         """Return what only the device has of a kind."""
         return [line for line in self.work.there(name).lines if line.kind == kind] if name in self.work.states else []
 
-    def finish(self, name, line, old):
+    def finish(self, name, line, old, beside=None):
         """Write a line that was edited."""
         if not line.key:
             raise ConfigError("it needs a name")
@@ -445,7 +444,10 @@ class RouterPages:
         if line.key != old and line.key in file:
             raise ConfigError(f"{line.key} is there already")
 
-        self.work.config.put(line, old)
+        if beside:
+            self.work.config.put_beside(line, *beside)
+        else:
+            self.work.config.put(line, old)
 
         if old and old != line.key:
             self.work.rename_secret(line.kind, old, line.key)
