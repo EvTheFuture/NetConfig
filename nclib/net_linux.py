@@ -25,6 +25,7 @@ from .lines import Line
 from .model import ConfigError
 from .plan import Step
 from .routes import split_address
+from .wg_linux import Tunnels, path_of, read_wireguard
 
 LABELS = {"ifupdown": MAIN, "networkd": "systemd-networkd", "nm": "NetworkManager", "none": "not known"}
 NETWORKD = "/etc/systemd/network/05-netconfig-"
@@ -101,8 +102,9 @@ def read_facts(parts):
         "dhcp": sorted(dhcp),
         "files": files,
         "waiting": waiting,
-        "made": parts["made"].split(),
-        "saved": parts["savedmade"].split(),
+        "made": [word for word in parts["made"].split() if "/" not in word],
+        "saved": [word for word in parts["savedmade"].split() if "/" not in word],
+        "wireguard": read_wireguard(parts, parts["made"].split()),
         "connections": dict(row.split(" ", 1) for row in parts["connections"].splitlines() if " " in row),
         "tunnels": tunnels_of(parts["tunnels"]),
         "here": here[2] if len(here) > 2 else "",
@@ -359,8 +361,16 @@ class NetChange:
     # What a save writes, by path; None is for a file that goes
     waiting: dict = dataclasses.field(default_factory=dict)
 
-    # The interfaces that netconfig made there
+    # The interfaces that netconfig made there, and NAME/ and NAME/KEY for the
+    # tunnels of WireGuard and their peers
     made: list = dataclasses.field(default_factory=list)
+
+    # The tunnels among the waiting ones, and which come up with the host
+    tunnels: list = dataclasses.field(default_factory=list)
+    starts: dict = dataclasses.field(default_factory=dict)
+
+    # Whether it is only about tunnels
+    only_tunnels: bool = False
 
 
 def put_file(path, text):
@@ -376,7 +386,7 @@ def put_file(path, text):
 class NetPlan:
     """The interfaces of one host. It adds to the plan of the host."""
 
-    def __init__(self, switch, config, state, plan):
+    def __init__(self, switch, config, state, plan, states=None):
         self.switch = switch
         self.plan = plan
         self.net = state.facts.get("net")
@@ -391,6 +401,7 @@ class NetPlan:
 
         # The lines of the files by interface, and ports that have none
         self.about = {}
+        self.tunnels = Tunnels(self, config, states or {})
 
     def wrong(self, line, text):
         """Add an error that is about a line of the files."""
@@ -400,7 +411,7 @@ class NetPlan:
     def make(self):
         """Add what is different to the plan."""
         if not self.net:
-            if self.lines:
+            if self.lines or self.tunnels.mine:
                 self.plan.errors.append("its interfaces were not read yet: ask it again")
 
             return
@@ -411,8 +422,11 @@ class NetPlan:
             return
 
         self.ports_without_a_line()
+        steps = len(self.plan.steps)
+        self.tunnels.make()
+        later, self.plan.steps[steps:] = self.plan.steps[steps:], []
 
-        if self.plan.errors or not (self.want or self.filed or self.net["made"] or self.net["saved"]):
+        if self.plan.errors or not (self.want or self.filed or self.net["made"] or self.net["saved"] or self.tunnels.active):
             return
 
         self.want = self.in_order()
@@ -430,6 +444,7 @@ class NetPlan:
             if words:
                 self.step(name, words)
 
+        self.plan.steps += later
         self.reachable()
 
         # A setting that only the files have, or that was not saved yet
@@ -445,7 +460,13 @@ class NetPlan:
             return
 
         waiting = {path: target.get(path) for path in {*target, *self.net["files"]} if (target.get(path) or None) != (self.net["files"].get(path) or None)}
-        self.change = NetChange(*self.commands(touched, target), waiting, made)
+        waiting.update({path_of(name): text for name, text in self.tunnels.waiting.items()})
+        do, back = self.commands(touched, target) if touched or extra else ("", "")
+
+        # A tunnel may be on what is changed before it
+        do = "\n".join(self.tunnels.files() + [do] * bool(do) + self.tunnels.do)
+        back = "\n".join(self.tunnels.back + [back] * bool(back))
+        self.change = NetChange(do, back, waiting, made + self.tunnels.own, [path_of(name) for name in self.tunnels.waiting], self.tunnels.starts, not touched)
         self.notes()
 
     # What is wanted
@@ -691,7 +712,7 @@ class NetPlan:
                     self.step(name, [f"it runs like that, but {MAIN} says something else: a save writes it there" if there.setup(name) else f"it runs like that, but is not in {MAIN}: a save writes it there"])
 
             for name in there.names:
-                if name not in Interfaces(target).names:
+                if name not in Interfaces(target).names and name not in self.tunnels.after:
                     self.step(name, [f"is still in {MAIN}: a save removes it there"])
 
             if not self.plan.steps:
@@ -720,6 +741,9 @@ class NetPlan:
 
                     if name in self.lines and self.lines[name]["start"]:
                         text.let_start(name, self.lines[name]["start"] == "yes")
+
+            for change in self.tunnels.stanzas:
+                change(text)
 
             return text.texts()
 
@@ -802,7 +826,8 @@ class NetPlan:
         """Return the addresses of the host after the change, by interface."""
         found = {name: one for name, one in self.now.items() if name not in self.want}
         found.update({name: one for name, one in self.want.items() if one})
-        return found
+        found.update({name: dataclasses.replace(self.now.get(name, Setup("wireguard")), addresses=tuple(its)) for name, its in self.tunnels.after.items() if its is not None})
+        return {name: one for name, one in found.items() if self.tunnels.after.get(name, ()) is not None}
 
     def reachable(self):
         """Look if netconfig still gets there."""

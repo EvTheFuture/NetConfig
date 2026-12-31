@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-PATHS = r"(?<![\w/.}])/(run/netconfig|run/systemd|etc/netconfig|etc/network|etc/wireguard|etc/NetworkManager|etc/init\.d|etc/runlevels|etc/systemd|etc/os-release|proc/(?:sys|net|uptime|device-tree|\[0-9\])|sys/class|sbin/openrc-run(?=[ \]]))"
+PATHS = r"(?<![\w/.}])/(run/netconfig|run/systemd|etc/netconfig.d|etc/network|etc/wireguard|etc/NetworkManager|etc/init\.d|etc/runlevels|etc/systemd|etc/os-release|proc/(?:sys|net|uptime|device-tree|\[0-9\])|sys/class|sbin/openrc-run(?=[ \]]))"
 
 
 class FakeLinux:

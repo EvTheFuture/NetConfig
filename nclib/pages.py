@@ -1,9 +1,7 @@
 """The pages of an OpenWrt device or a Linux host: interfaces, networks, WiFi, the firewall."""
 
-import shutil
-import subprocess
 
-from . import view
+from . import qr, view
 from .imports import kinds_text
 from .known import closed, free_cards, radios, suggest, takes_many
 from .lines import FIREWALL, KINDS, NAMES, YES, Line, check_line
@@ -43,7 +41,7 @@ MENU = (
 )
 
 # What a Linux host has of it, and what the kinds are called
-LINUX = ("interface", *FIREWALL, *NAMES, "fwgroups")
+LINUX = ("interface", "tunnel", *FIREWALL, *NAMES, "fwgroups")
 KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 
 FEET = {
@@ -77,20 +75,23 @@ def fw_entries(config):
     return found
 
 
-def client_lines(work, line):
-    """Return the file for a phone, and a picture of it to scan."""
+def client_file(work, line):
+    """Return the text of the file for a phone."""
     if not line["key"]:
         raise ConfigError(f"{line.device} is set up from here, only a phone needs a file")
 
     work.unlock()
-    text = client_text(work, line)
+    return client_text(work, line)
 
-    if not shutil.which("qrencode"):
-        return [*text, "", "As a QR code to scan: apk add libqrencode-tools"]
 
-    # The key goes in through its input, a command line can be seen
-    done = subprocess.run(["qrencode", "-t", "UTF8", "-m", "2"], input="\n".join(text), capture_output=True, text=True, check=False)
-    return [*text, "", *done.stdout.splitlines()]
+def client_lines(work, line):
+    """Return the file for a phone, under a picture of it to scan."""
+    text = client_file(work, line)
+
+    if not work.has_client_key(line):
+        return [*text, "", "netconfig does not have its private key, so there is no QR code to scan"]
+
+    return [*qr.picture("\n".join(text)), "", *text]
 
 
 def import_lines(work, odd):

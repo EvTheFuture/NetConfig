@@ -24,7 +24,7 @@ import time
 import urllib.parse
 from collections import Counter
 
-from .. import policy
+from .. import policy, qr
 from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
@@ -836,7 +836,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Make a key for an app. It counts after a code of it was typed."""
         session.new_totp = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
         link = strong.totp_link(session.new_totp, session.user, socket.gethostname())
-        return {"key": session.new_totp, "link": link, "rows": strong.qr_rows(link)}
+        return {"key": session.new_totp, "link": link, "rows": qr.rows_of(link)}
 
     def post_set_totp(self, session, body):
         """Ask for codes of that key from now on."""

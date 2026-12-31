@@ -1251,7 +1251,8 @@ class Work:
             found.lines = leaning(found.lines, only)
             found.changed = {key: line for key, line in found.changed.items() if key == only}
             found.secrets = {key: value for key, value in found.secrets.items() if key == f"wifi:{only}"}
-            found.dropped = []
+            taken = {tunnel_interface(line) for line in found.lines if line.kind == "tunnel" and line.device == name}
+            found.dropped = [line for line in found.dropped if line.kind == "interface" and line.name in taken]
 
         for line in found.dropped:
             self.config.drop(line)
@@ -1282,6 +1283,10 @@ class Work:
         self.config.put(line)
         self.put_secret(f"wg:{line.key}", private)
         return line
+
+    def has_client_key(self, line):
+        """Tell whether the private key of a phone is known here."""
+        return isinstance(self.secret(f"wg:{line.key}"), str)
 
     def copy_sources(self, name):
         """Return the switches whose ports another one can get."""
@@ -1566,7 +1571,10 @@ def client_text(work, line):
     if line["full"]:
         # Its questions for names go through the tunnel as well
         first = next(other for other in members if other.device == peers[0] and not other["key"])
-        text.append(f"DNS = {first.list('address')[0].partition('/')[0]}")
+
+        # OpenWrt answers those questions, a Linux host may not
+        if work.config.switches[peers[0]].kind == "openwrt":
+            text.append(f"DNS = {first.list('address')[0].partition('/')[0]}")
 
     for number, name in enumerate(peers):
         other = next(one for one in members if one.device == name and not one["key"])

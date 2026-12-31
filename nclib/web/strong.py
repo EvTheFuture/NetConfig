@@ -16,8 +16,6 @@ import ipaddress
 import json
 import re
 import secrets
-import shutil
-import subprocess
 import time
 import urllib.parse
 
@@ -97,18 +95,6 @@ def totp_link(key, user, host):
     """Return the address that an app takes the key from."""
     label = urllib.parse.quote(f"netconfig:{user}@{host}")
     return f"otpauth://totp/{label}?secret={key}&issuer=netconfig"
-
-
-def qr_rows(text):
-    """Return a QR code as rows of 0 and 1, none without the package for it."""
-    if not shutil.which("qrencode"):
-        return []
-
-    # The key goes in through its input, a command line can be seen
-    done = subprocess.run(["qrencode", "-t", "ASCII", "-m", "2"], input=text, capture_output=True, text=True, check=False)
-
-    # Every dot is two signs wide
-    return ["".join("1" if char == "#" else "0" for char in row[::2]) for row in done.stdout.splitlines()]
 
 
 def plain_code(code):

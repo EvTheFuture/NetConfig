@@ -242,7 +242,7 @@ class OnAHost(Case):
         self.assertEqual(there.names, ["lo", "eth0", "br_out", "wg0", "br0", "eth0.30", "br30", "eth1"])
         self.assertEqual(there.setup("br30"), Setup("bridge", ("eth0.30",), stp=True))
         self.assertIn(FILE[FILE.index("#auto br_out"):], text)
-        self.assertEqual(self.host.read("etc/netconfig/before" + self.host.path("etc/network/interfaces")), FILE)
+        self.assertEqual(self.host.read("etc/netconfig.d/before" + self.host.path("etc/network/interfaces")), FILE)
         self.assertEqual(self.texts("vm"), [])
 
         # What netconfig made goes with its line, and is made by nobody after that
@@ -306,7 +306,7 @@ class OnAHost(Case):
         self.assertEqual([step.kind for step in plan.steps], ["net", "nft"])
         self.assertFalse(any("no interface br0" in text for text in plan.warnings))
         self.apply("vm", save=True)
-        self.assertIn("br0", self.host.read("etc/netconfig/firewall.nft"))
+        self.assertIn("br0", self.host.read("etc/netconfig.d/firewall.nft"))
         self.assertIn("iface br0 inet static", self.host.read("etc/network/interfaces"))
 
     def test_what_does_not_go(self):
@@ -432,6 +432,7 @@ class ManyKinds(Case):
         # What tells a dummy is only there for one: the file does for the other
         self.host.write("sys/class/net/dum1/is_dummy", "")
         self.host.write("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = not to be seen\nAddress = 10.0.98.2/32, fd00::2/128\n")
+        self.host.write("wg.json", json.dumps({"wg0": {"port": "", "private": "not to be seen", "peers": {}}}))
         self.host.write("proc/90/cmdline", "udhcpc\0-i\0eth0\0")
         self.host.write("ip.json", json.dumps({"addresses": [
             ["eth0", "10.0.20.7/24"], ["wg0", "10.0.99.2/24"], ["wg0", "10.0.98.2/32"], ["wg0", "fd00::2/128"], ["wlan0", "10.0.60.7/24"], ["dum0", "10.0.100.1/24"], ["dum1", "10.0.101.1/24"],
@@ -454,12 +455,12 @@ class ManyKinds(Case):
             "dum0": ({"type": "dummy", "address": "10.0.100.1/24"}, ""),
             "dum1": ({"type": "dummy", "address": "10.0.101.1/24"}, ""),
             "eth0": ({"address": "dhcp", "start": "no"}, ""),
-            "wg0": ({"address": "10.0.99.2/24,10.0.98.2/32,fd00::2/128", "start": "no"}, "WireGuard"),
             "wlan0": ({"address": "other"}, "Wireless"),
             "lan0_fixed": ({"address": "10.0.50.2/24", "start": "no"}, ""),
             "usb0": ({"address": "dhcp", "start": "no"}, ""),
             "ap0": ({"address": "10.0.51.1/24", "start": "no"}, ""),
         })
+        self.assertEqual([(line.key, line.options) for line in self.config.of_kind("tunnel")], [("wg0/vm", {"address": "10.0.99.2/24,10.0.98.2/32,fd00::2/128", "start": "no"})])
         plan = self.plan("vm")
         self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
         self.assertNotIn("not to be seen", str(self.work.states["vm"].facts))
@@ -496,7 +497,7 @@ iface dum0 inet static
 """)
 
         # That of wg-quick does not get into this file
-        self.change("wg0", address="10.0.97.2/24,10.0.98.2/32,fd00::2/128")
+        self.config.put(read_line("wireguard.conf", "wg0/vm address=10.0.97.2/24,10.0.98.2/32,fd00::2/128", "test"))
         self.apply("vm", save=True)
         there = Interfaces({MAIN: self.file_now()})
         self.assertEqual(there.setup("wg0").addresses, ("10.0.97.2/24",))
@@ -556,6 +557,8 @@ iface dum0 inet static
         self.work.import_switch("vm", "")
         self.change("wlan0", address="none")
         self.assertEqual(self.plan("vm").errors, [])
+
+        self.config.drop(self.config.of_kind("tunnel")[0])
 
         for manager in ("nm", "networkd"):
             with self.subTest(manager=manager):

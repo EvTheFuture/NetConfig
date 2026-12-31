@@ -439,17 +439,17 @@ class OnLinux(Common):
         self.assertEqual(self.texts("vm")[2], "rule ssh: new, do accept, from any, to router, proto tcp, port 22")
         self.apply("vm")
         self.assertIn("table inet netconfig {", self.host.read("nft"))
-        self.assertEqual(self.host.read("etc/netconfig/firewall.nft"), "")
+        self.assertEqual(self.host.read("etc/netconfig.d/firewall.nft"), "")
         self.assertEqual(self.work.saved("vm"), (False, ["firewall"]))
         self.assertEqual(self.texts("vm"), [])
         self.work.save("vm")
-        self.assertEqual(self.host.read("etc/netconfig/firewall.nft"), self.host.read("run/netconfig/firewall.nft"))
+        self.assertEqual(self.host.read("etc/netconfig.d/firewall.nft"), self.host.read("run/netconfig/firewall.nft"))
         self.assertTrue(os.path.exists(self.host.path("etc/runlevels/boot/netconfig-fw")))
         self.assertTrue(os.access(self.host.path("etc/init.d/netconfig-fw"), os.X_OK))
         self.assertEqual(self.work.refresh("vm").saved, True)
 
         # The scripts of the service are at least good for a shell
-        for path in ("etc/init.d/netconfig-fw", "etc/netconfig/load"):
+        for path in ("etc/init.d/netconfig-fw", "etc/netconfig.d/load"):
             self.assertEqual(subprocess.run(["sh", "-n", self.host.path(path)], check=False).returncode, 0)
 
         # After a restart the service loads it, and netconfig knows it again
@@ -457,7 +457,7 @@ class OnLinux(Common):
         shutil.rmtree(self.host.path("run/netconfig"))
         self.assertEqual(len(self.texts("vm")), 3)
         environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
-        subprocess.run(["sh", self.host.path("etc/netconfig/load")], check=True, env=environment)
+        subprocess.run(["sh", self.host.path("etc/netconfig.d/load")], check=True, env=environment)
         self.assertEqual(self.texts("vm"), [])
 
         self.config.put(read_line("firewall.conf", "vm/rule/ssh do=accept from=lan to=router proto=tcp port=22,2222", "test"))
@@ -469,7 +469,7 @@ class OnLinux(Common):
         self.assertEqual(self.texts("vm"), ["zone lan: removed", "zone wan: removed", "rule ssh: removed"])
         self.apply("vm", save=True)
         self.assertEqual(self.host.read("nft"), "")
-        self.assertFalse(os.path.exists(self.host.path("etc/netconfig/firewall.nft")))
+        self.assertFalse(os.path.exists(self.host.path("etc/netconfig.d/firewall.nft")))
         self.assertFalse(os.path.exists(self.host.path("etc/runlevels/boot/netconfig-fw")))
 
     def test_goes_back(self):

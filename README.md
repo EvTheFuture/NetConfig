@@ -393,7 +393,7 @@ the other time.
   0 4 * * * service system reload; service firewall reload
 
   # Linux host: crontab of root, after s. It loads what was saved
-  0 4 * * * sh /etc/netconfig/load
+  0 4 * * * sh /etc/netconfig.d/load
   ```
 
 - A device without a battery for its clock, like most routers, starts with an
@@ -457,7 +457,7 @@ start:
   taken back together.
 - A change that leaves the host without the address netconfig reaches it by is
   refused.
-- The first save keeps a file as it was in `/etc/netconfig/before`. A file that
+- The first save keeps a file as it was in `/etc/netconfig.d/before`. A file that
   someone else changed after the deploy is not written.
 - A bridge, VLAN or dummy made here is removed with its line. Others only with
   `remove=yes`, cards never.
@@ -489,7 +489,7 @@ start:
 - The table is replaced as a whole or not at all. When netconfig does not get
   to the host again with a new connection, **the host takes the change back by
   itself** after two minutes. Connections that are open stay open.
-- `s` saves: `/etc/netconfig/firewall.nft`, and a service `netconfig-fw` that
+- `s` saves: `/etc/netconfig.d/firewall.nft`, and a service `netconfig-fw` that
   loads it when the host starts (OpenRC or systemd). Until then a restart
   leaves the host without these rules.
 - Only here: `from=router` for port forwards, marks by `user=` or `cgroup=` of

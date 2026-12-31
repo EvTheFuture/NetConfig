@@ -6,6 +6,7 @@ from . import uci
 from .config import number_list
 from .firewall import nets, parts
 from .fw_openwrt import Firewall
+from .lines import is_section
 from .model import TAGGED, UNTAGGED
 from .plan import Plan, Step, check_management, describe, port_error, wanted_mark
 
@@ -625,6 +626,10 @@ class Router(Firewall):
             if section:
                 self.drop("network", section, label, line.key)
 
+            return
+
+        if is_section(name) or line["start"]:
+            self.wrong(line, f"{label}: " + (f"the interface {name}: {is_section(name)}, or use interface=" if is_section(name) else "start= is only for Linux hosts"))
             return
 
         if section and section.get("proto") != "wireguard":

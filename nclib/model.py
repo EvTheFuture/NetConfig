@@ -108,6 +108,9 @@ class State:
         for files in [data["facts"]["net"][which] for which in ("files", "waiting")] if data["facts"].get("net") else []:
             files.update({path: ifupdown.without_secrets(text) for path, text in files.items()})
 
+        for files in [data["facts"]["net"]["wireguard"][which] for which in ("conf", "waiting")] if (data["facts"].get("net") or {}).get("wireguard") else []:
+            files.update({name: ifupdown.without_keys(text) for name, text in files.items()})
+
         return data
 
     @classmethod

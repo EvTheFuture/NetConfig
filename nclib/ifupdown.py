@@ -37,6 +37,11 @@ def without_secrets(text):
     return SECRET_KEY.sub("***", SECRET_ROW.sub(r"\1***", text)) if text else text
 
 
+def without_keys(text):
+    """Return a file of WireGuard without keys, but for those of the peers."""
+    return "\n".join(row if re.match(r"\s*PublicKey", row, re.IGNORECASE) else SECRET_KEY.sub("***", row) for row in text.split("\n")) if text else text
+
+
 @dataclasses.dataclass
 class Block:
     """A stanza, or the comments and empty lines between two of them."""

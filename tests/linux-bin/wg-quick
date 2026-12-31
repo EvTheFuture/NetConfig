@@ -1,0 +1,41 @@
+#!/bin/sh
+# A stand-in for wg-quick: up and down with the path of a file
+
+name=$(basename "$2" .conf)
+
+# Each value of an option of the interface
+of() { sed -nE "s/^$1 *= *//p" "$2" | tr ',' '\n' | tr -d ' '; }
+
+if [ "$1" = down ]; then
+    ip link del dev "$name" || exit 1
+    exec python3 - "$FAKE_ROOT/wg.json" "$name" <<'END'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+
+data.pop(sys.argv[2], None)
+
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(data, handle)
+END
+fi
+
+ip link add name "$name" type wireguard || exit 1
+wg syncconf "$name" "$2" || exit 1
+
+for address in $(of Address "$2"); do
+    ip addr add "$address" dev "$name"
+done
+
+for mtu in $(of MTU "$2"); do
+    ip link set dev "$name" mtu "$mtu"
+done
+
+ip link set dev "$name" up
+[ "$(of Table "$2")" = off ] && exit 0
+
+for net in $(of AllowedIPs "$2"); do
+    case "$net" in */32|*/128|*/0) ;; *) ip route add "$net" dev "$name" ;; esac
+done

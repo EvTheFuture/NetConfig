@@ -540,7 +540,7 @@ class Config:
             devices = [line.device] if line.device and not line["key"] else []
             devices += [name for name in line.list("on") if name != "all"] + line.list("via")
 
-            kinds = ROUTERS if line.kind in FIREWALL else ("linux",) if line.kind == "interface" else ("openwrt",)
+            kinds = ROUTERS if line.kind in (*FIREWALL, "tunnel") else ("linux",) if line.kind == "interface" else ("openwrt",)
 
             for name in devices:
                 if name not in self.switches or self.switches[name].kind not in kinds:

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""A stand-in for wg: the tunnels that are up are kept as JSON.
+
+A public key is made of the private one, but not as WireGuard does it.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
+
+STORE = os.path.join(os.environ["FAKE_ROOT"], "wg.json")
+
+
+def load():
+    """Return the tunnels."""
+    if not os.path.exists(STORE):
+        return {}
+
+    with open(STORE, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def store(data):
+    """Keep the tunnels."""
+    with open(STORE, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+
+def public(private):
+    """Return the public key."""
+    return base64.b64encode(hashlib.sha256(private.encode("ascii")).digest()).decode("ascii")
+
+
+def read_conf(text):
+    """Return a tunnel from its file."""
+    found = {"port": "", "private": "", "peers": {}}
+    peer = {}
+
+    for row in text.splitlines():
+        name, _, value = row.partition("#")[0].partition("=")
+        name, value = name.strip().lower(), value.strip()
+
+        if name == "[peer]":
+            peer = {"nets": [], "keep": "off", "endpoint": "", "psk": ""}
+        elif name == "publickey":
+            found["peers"][value] = peer
+        elif name == "allowedips":
+            peer["nets"] += re.split(r"\s*,\s*", value)
+        elif name in ("persistentkeepalive", "endpoint", "presharedkey"):
+            peer[{"persistentkeepalive": "keep", "endpoint": "endpoint", "presharedkey": "psk"}[name]] = value
+        elif name in ("listenport", "privatekey"):
+            found[{"listenport": "port", "privatekey": "private"}[name]] = value
+
+    return found
+
+
+def write_conf(one):
+    """Return the file of a tunnel."""
+    text = f"[Interface]\nListenPort = {one['port']}\nPrivateKey = {one['private']}\n"
+
+    for key, peer in one["peers"].items():
+        text += f"\n[Peer]\nPublicKey = {key}\nAllowedIPs = {', '.join(peer['nets'])}\n"
+        text += "".join(f"{name} = {peer[its]}\n" for name, its in (("PresharedKey", "psk"), ("Endpoint", "endpoint"), ("PersistentKeepalive", "keep")) if peer[its] not in ("", "off"))
+
+    return text
+
+
+def set_peer(one, words):
+    """Change a peer."""
+    key, *words = words
+
+    if words == ["remove"]:
+        one["peers"].pop(key, None)
+        return
+
+    peer = one["peers"].setdefault(key, {"nets": [], "keep": "off", "endpoint": "", "psk": ""})
+
+    for name, value in zip(words[::2], words[1::2]):
+        if name == "endpoint" and ".invalid" in value:
+            sys.exit(f"Name does not resolve: `{value}'")
+
+        if name == "allowed-ips":
+            peer["nets"] = value.split(",")
+        else:
+            peer[{"endpoint": "endpoint", "persistent-keepalive": "keep"}[name]] = "off" if value == "0" else value
+
+
+def main(words):
+    """Do what the words say."""
+    data = load()
+
+    if words == ["genkey"]:
+        print(base64.b64encode(os.urandom(32)).decode("ascii"))
+    elif words == ["pubkey"]:
+        print(public(sys.stdin.read().strip()))
+    elif words == ["show", "interfaces"]:
+        print(" ".join(data))
+    elif words[:2] == ["show", "all"]:
+        for name, one in data.items():
+            if words[2] in ("listen-port", "public-key"):
+                print(name, one["port"] or "40000" if words[2] == "listen-port" else public(one["private"]), sep="\t")
+                continue
+
+            for key, peer in one["peers"].items():
+                print(name, key, " ".join(peer["nets"]) or "(none)" if words[2] == "allowed-ips" else peer["keep"], sep="\t")
+    elif words[0] == "showconf":
+        print(write_conf(data[words[1]]), end="")
+    elif words[0] == "syncconf":
+        with open(words[2], encoding="utf-8") as handle:
+            data[words[1]] = read_conf(handle.read())
+
+        store(data)
+    elif words[0] == "set":
+        one = data[words[1]]
+
+        if words[2] == "peer":
+            set_peer(one, words[3:])
+        else:
+            one["port"] = words[3]
+
+        store(data)
+    else:
+        sys.exit(f"wg: {words}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

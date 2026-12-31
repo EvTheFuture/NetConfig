@@ -52,7 +52,7 @@ def link(words, data):
             write(f"sys/class/net/{name}/bridge/stp_state", "0")
         elif kind == "dummy":
             write(f"sys/class/net/{name}/is_dummy", "")
-        else:
+        elif kind == "vlan":
             write(f"sys/class/net/{name}/lower_{after('link')}/x", "")
             write(f"proc/net/vlan/{name}", f"{name}  VID: {after('id')}\t REORDER_HDR: 1\n")
 
@@ -113,7 +113,7 @@ def main(words):
         for number, (name, address) in enumerate(data["addresses"], 1):
             print(f"{number}: {name}    inet{'6' if ':' in address else ''} {address} scope {'host' if name == 'lo' else 'global'} {name}")
     elif words[:2] == ["route", "show"]:
-        print("".join(f"{route}\n" for route in data["routes"] if (":" in route) == six), end="")
+        print("".join(f"{route}\n" for route in data["routes"] if (":" in route) == six and ("match" not in words or route.startswith(words[words.index("match") + 1]))), end="")
     elif words[0] == "link":
         link(words[1:], data)
     elif words[:2] == ["addr", "add"]:

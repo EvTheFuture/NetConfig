@@ -8,7 +8,7 @@ there is no moment without a firewall. What others have in nftables, like
 Docker, stays as it is.
 
 What is loaded is gone with a restart. Saving puts the file into
-/etc/netconfig, with a small service that loads it when the host starts.
+/etc/netconfig.d, with a small service that loads it when the host starts.
 
 When netconfig does not come back after a change, to say that it still
 reaches the host, the host takes the change back by itself.
@@ -31,7 +31,7 @@ from ..ssh import SshDevice, running
 #   /run/netconfig/net/wait       the files with the interfaces for a save:
 #                                 1.path, 1.sum of the file it replaces, 1.new
 #   /run/netconfig/net/made       the interfaces that netconfig made, when
-#                                 they are others than in /etc/netconfig/made
+#                                 they are others than in /etc/netconfig.d/made
 #   /run/netconfig/try            a change: old, new, and how it goes
 COMMON = r"""
 set -u
@@ -49,6 +49,7 @@ sum() { have nft && ( TZ=UTC0; export TZ; listing ) | md5sum | cut -d ' ' -f 1; 
 # Each interface, like eth0|card|PARENT|VID|MASTER|MTU|FLAGS|STP
 links() {
     dummies=" $(ip link show type dummy 2>/dev/null | sed -nE 's/^[0-9]+: ([^:@]+)[:@].*/\1/p' | tr '\n' ' ')"
+    tunnels=" $(wg show interfaces 2>/dev/null) "
     for d in /sys/class/net/*; do
         [ -e "$d/ifindex" ] || continue
         n=${d##*/}
@@ -58,6 +59,9 @@ links() {
         # If the setup uses containers, their card is one end of a veth
         # pair, we need to tell it from the ends on their host by its name
         case "$kind:$n" in :eth*|:en*) kind=card ;; esac
+        # If the setup uses WireGuard as a program, we need to ask wg: the kernel
+        # only knows a tun device then
+        case "$tunnels" in *" $n "*) kind=wireguard ;; esac
         [ -z "$kind" ] && case "$dummies" in *" $n "*) kind=dummy ;; esac
         if [ "$kind" = vlan ]; then
             for l in "$d"/lower_*; do [ -e "$l" ] && up=${l##*/lower_}; done
@@ -92,7 +96,11 @@ manager() {
 }
 # What must be the same when a change begins. Virtual machines may come and go
 netsum() {
-    { links | grep -vE '^(veth|vnet|tap|tun)'; ip -o addr show 2>/dev/null | grep -vE 'dynamic|temporary|tentative| (veth|vnet|tap|tun)' | sed 's/valid_lft.*//'; netfiles | while read -r f; do cat "$f"; done; cat /run/netconfig/net/wait/* 2>/dev/null; } | md5sum | cut -d ' ' -f 1
+    { links | grep -vE '^(veth|vnet|tap|tun)'; ip -o addr show 2>/dev/null | grep -vE 'dynamic|temporary|tentative| (veth|vnet|tap|tun)' | sed 's/valid_lft.*//'; netfiles | while read -r f; do cat "$f"; done; cat /etc/wireguard/*.conf /run/netconfig/net/wait/* 2>/dev/null; } | md5sum | cut -d ' ' -f 1
+}
+# The secrets of a file of WireGuard get a number, and stay here
+wgclean() {
+    awk 'tolower($0) ~ /^[ \t#]*(privatekey|presharedkey)[ \t]*=/ { n++; sub(/=.*/, "= ***" n "***") } { print }' "$1"
 }
 filesum() { if [ -e "$1" ]; then md5sum <"$1" | cut -d ' ' -f 1; else echo none; fi; }
 busy() { [ -d /run/netconfig/try ] && [ ! -d /run/netconfig/try/decided ]; }
@@ -119,7 +127,7 @@ part nft; have nft && nft --version
 part sum; have nft && sum
 part loaded; have nft && listing >/dev/null && cat /run/netconfig/firewall.nft 2>/dev/null
 part loadedsum; cat /run/netconfig/sum 2>/dev/null
-part saved; cat /etc/netconfig/firewall.nft 2>/dev/null
+part saved; cat /etc/netconfig.d/firewall.nft 2>/dev/null
 part boot
 if [ -d /run/systemd/system ]; then
     [ "$(systemctl is-enabled netconfig-fw 2>/dev/null)" = enabled ] && echo yes
@@ -140,8 +148,18 @@ for f in $(grep -lE 'udhcpc|dhclient|dhcpcd' /proc/[0-9]*/cmdline 2>/dev/null); 
     tr '\0' ' ' <"$f" 2>/dev/null | grep -E '^([^ ]*/)?(busybox )?(udhcpc|dhclient|dhcpcd)6?:? '
 done
 netfiles | while read -r f; do part "file $f"; base64 "$f"; done
+for f in /etc/wireguard/*.conf; do
+    [ -e "$f" ] || continue
+    n=${f##*/}
+    part "wgfile ${n%.conf}"; wgclean "$f" | base64
+done
 for f in /run/netconfig/net/wait/*.path; do
     [ -e "$f" ] || continue
+    case "$(cat "$f")" in /etc/wireguard/*)
+        n=$(cat "$f"); n=${n##*/}
+        if [ -e "${f%path}new" ]; then part "wgwaiting ${n%.conf}"; wgclean "${f%path}new" | base64; else part "wggone ${n%.conf}"; fi
+        continue ;;
+    esac
     if [ -e "${f%path}new" ]; then part "waiting $(cat "$f")"; base64 "${f%path}new"; else part "gone $(cat "$f")"; fi
 done
 # If the setup starts WireGuard with wg-quick, we need to know the addresses
@@ -151,9 +169,37 @@ for f in /etc/wireguard/*.conf; do
     n=${f##*/}
     [ -e "$f" ] && sed -nE "s/^[[:space:]]*[Aa]ddress[[:space:]]*=[[:space:]]*([^#]*).*/${n%.conf} \1/p" "$f" | tr ',' ' '
 done
+part wgtools; have wg && have wg-quick && echo yes
+part wgsystemd; [ -d /run/systemd/system ] && echo yes
+part wglive
+if have wg; then
+    wg show all listen-port 2>/dev/null | sed 's/^/port /'
+    wg show all allowed-ips 2>/dev/null | sed 's/^/nets /'
+    wg show all persistent-keepalive 2>/dev/null | sed 's/^/keep /'
+fi
+# Only the public keys, for the others in the tunnel
+part wgkeys
+if have wg; then
+    for f in /etc/wireguard/*.conf /run/netconfig/net/wait/*.path; do
+        [ -e "$f" ] || continue
+        case "$f" in *.path) n=$(cat "$f"); f=${f%path}new ;; *) n=$f ;; esac
+        case "$n" in /etc/wireguard/*) ;; *) continue ;; esac
+        [ -e "$f" ] || continue
+        n=${n##*/}
+        k=$(sed -nE 's/^[[:space:]]*[Pp][Rr][Ii][Vv][Aa][Tt][Ee][Kk][Ee][Yy][[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' "$f" | head -n 1)
+        [ -n "$k" ] && k=$(echo "$k" | wg pubkey 2>/dev/null) && echo "${n%.conf} $k"
+    done
+    wg show all public-key 2>/dev/null | grep -v '(none)'
+fi
+part wgenabled
+for f in /etc/systemd/system/*.wants/wg-quick@*.service; do
+    [ -L "$f" ] || [ -e "$f" ] || continue
+    n=${f##*/wg-quick@}; echo "${n%.service}"
+done
+part wgpending; cat /run/netconfig/net/wgstarts 2>/dev/null
 part unknown; [ -e /run/netconfig/net/unknown ] && echo yes
-part made; cat /run/netconfig/net/made 2>/dev/null || cat /etc/netconfig/made 2>/dev/null
-part savedmade; cat /etc/netconfig/made 2>/dev/null
+part made; cat /run/netconfig/net/made 2>/dev/null || cat /etc/netconfig.d/made 2>/dev/null
+part savedmade; cat /etc/netconfig.d/made 2>/dev/null
 part connections; runs NetworkManager && have nmcli && nmcli -t -f DEVICE,UUID connection show --active 2>/dev/null | sed 's/:/ /'
 part here; echo "${SSH_CONNECTION:-}"
 part netsum; netsum
@@ -208,8 +254,53 @@ r() {
 }
 # A program that waits for an answer must not keep the way back waiting
 limited() {
-    case "$1" in networkctl|nmcli) if have timeout; then timeout 30 "$@"; return; fi ;; esac
+    case "$1" in networkctl|nmcli|wg|wg-quick) if have timeout; then timeout 30 "$@"; return; fi ;; esac
     "$@"
+}
+# For a name that is not known wg would ask for minutes
+export WG_ENDPOINT_RESOLUTION_RETRIES=2
+# The file of a tunnel as it is now, saved or not
+wgold() {
+    for f in /run/netconfig/try/old-net/wait/*.path; do
+        [ -e "${f%path}new" ] && [ "$(cat "$f")" = "/etc/wireguard/$1.conf" ] && { echo "${f%path}new"; return; }
+    done
+    echo "/etc/wireguard/$1.conf"
+}
+# Put the secrets back where their numbers are, or make a new key
+wgfile() {
+    mkdir -p /run/netconfig/try/wg/new
+    old=$(wgold "$1")
+    [ -e "$old" ] || old=/dev/null
+    wg genkey >/run/netconfig/try/wg/key || return 1
+    echo "$2" | base64 -d | awk -v old="$old" -v new=/run/netconfig/try/wg/key '
+        function secret(row) { return tolower(row) ~ /^[ \t#]*(privatekey|presharedkey)[ \t]*=/ }
+        BEGIN { while ((getline row <old) > 0) if (secret(row)) kept[++n] = row }
+        secret($0) && /= \*\*\*new\*\*\*$/ { getline key <new; print "PrivateKey = " key; next }
+        secret($0) && match($0, /\*\*\*[0-9]+\*\*\*$/) {
+            spot = substr($0, RSTART + 3, RLENGTH - 6) + 0
+            if (!(spot in kept)) { print "the secrets of the file are others now" >"/dev/stderr"; exit 1 }
+            print kept[spot]; next
+        }
+        { print }
+    ' >"/run/netconfig/try/wg/new/$1.conf"
+}
+wgkeep() { mkdir -p /run/netconfig/try/wg && wg showconf "$1" >"/run/netconfig/try/wg/$1.old"; }
+wgdown() {
+    mkdir -p /run/netconfig/try/wg/old
+    cp "$(wgold "$1")" "/run/netconfig/try/wg/old/$1.conf" && limited wg-quick down "/run/netconfig/try/wg/old/$1.conf"
+}
+# The route to a network behind a peer, when nothing leads there yet
+wgroute() {
+    case "$2" in *:*) six=-6 ;; *) six= ;; esac
+    # shellcheck disable=SC2086
+    [ -n "$(ip $six route show dev "$1" ${3:+table "$3"} match "$2" 2>/dev/null)" ] || ip $six route add "$2" dev "$1" ${3:+table "$3"}
+}
+# A route that goes with its peer, and must not be made again by routes_again
+wgunroute() {
+    case "$2" in *:*) six=-6 net=${2%/128} ;; *) six= net=${2%/32} ;; esac
+    # shellcheck disable=SC2086
+    ip $six route del "$2" dev "$1" ${3:+table "$3"} 2>/dev/null
+    [ -n "$3" ] || echo "$net dev $1 " >>/run/netconfig/try/unrouted
 }
 stp() { echo "$2" >"/sys/class/net/$1/bridge/stp_state"; }
 there() {
@@ -238,6 +329,7 @@ routes_again() {
         case "$words" in *:*) six=-6 ;; *) six= ;; esac
         # shellcheck disable=SC2086
         case "$words" in "default "*) [ "$1" = all ] || continue ;; esac
+        [ "$1" != all ] && [ -e /run/netconfig/try/unrouted ] && echo "$words " | grep -qFf /run/netconfig/try/unrouted && continue
         ip $six route add $words 2>/dev/null && continue
         # The gateway may be reached by another interface now
         # shellcheck disable=SC2046,SC2086
@@ -256,6 +348,7 @@ back() {
         rm -f "/run/netconfig/$f"
         [ -e "/run/netconfig/try/old-$f" ] && cp -p "/run/netconfig/try/old-$f" "/run/netconfig/$f"
     done
+    rm -rf /run/netconfig/try/wg
     touch /run/netconfig/try/undone
 }
 if [ -n "$(cat /run/netconfig/try/netwait.sh)" ]; then
@@ -306,6 +399,7 @@ part looked
 
 KEEP = COMMON + r"""
 mkdir /run/netconfig/try/decided 2>/dev/null || fail "it took the change back already"
+rm -rf /run/netconfig/try/wg
 part kept
 """
 
@@ -323,11 +417,11 @@ PATH=$PATH:/usr/sbin:/sbin
 umask 077
 mkdir -p /run/netconfig
 
-if ! nft -f /etc/netconfig/firewall.nft; then
-    grep -v "socket cgroupv2" /etc/netconfig/firewall.nft | nft -f - || exit 1
+if ! nft -f /etc/netconfig.d/firewall.nft; then
+    grep -v "socket cgroupv2" /etc/netconfig.d/firewall.nft | nft -f - || exit 1
 fi
 
-cp /etc/netconfig/firewall.nft /run/netconfig/firewall.nft
+cp /etc/netconfig.d/firewall.nft /run/netconfig/firewall.nft
 TZ=UTC0 nft -s list table inet netconfig | md5sum | cut -d ' ' -f 1 >/run/netconfig/sum
 """
 
@@ -344,7 +438,7 @@ depend() {
 
 start() {
     ebegin "Loading the firewall of netconfig"
-    /bin/sh /etc/netconfig/load
+    /bin/sh /etc/netconfig.d/load
     eend $?
 }
 
@@ -369,7 +463,7 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh /etc/netconfig/load
+ExecStart=/bin/sh /etc/netconfig.d/load
 ExecStop=-/bin/sh -c "nft delete table inet netconfig"
 
 [Install]
@@ -389,21 +483,26 @@ done
 for f in /run/netconfig/net/wait/*.path; do
     [ -e "$f" ] || continue
     p=$(cat "$f")
-    if [ -e "$p" ] && [ ! -e "/etc/netconfig/before$p" ]; then
+    if [ -e "$p" ] && [ ! -e "/etc/netconfig.d/before$p" ]; then
         # How it was before netconfig wrote it the first time
-        mkdir -p "/etc/netconfig/before${p%/*}" && cp -p "$p" "/etc/netconfig/before$p" || fail "/etc/netconfig could not be written, is the disk full? It is NOT saved"
+        mkdir -p "/etc/netconfig.d/before${p%/*}" && cp -p "$p" "/etc/netconfig.d/before$p" || fail "/etc/netconfig.d could not be written, is the disk full? It is NOT saved"
     fi
     if [ -e "${f%path}new" ]; then
         # The old file gives its owner and mode, and stays until all is written
         { ( umask 022; mkdir -p "${p%/*}" ) && { [ ! -e "$p" ] || cp -p "$p" "$p.netconfig-new"; } && cat "${f%path}new" >"$p.netconfig-new" && cmp -s "${f%path}new" "$p.netconfig-new"; } || { rm -f "$p.netconfig-new"; fail "$p could not be written, is the disk full? It is NOT saved"; }
-        case "$p" in /etc/systemd/*) chmod 644 "$p.netconfig-new" ;; esac
+        case "$p" in /etc/systemd/*) chmod 644 "$p.netconfig-new" ;; /etc/wireguard/*) chmod 600 "$p.netconfig-new" ;; esac
         mv "$p.netconfig-new" "$p" || fail "$p could not be written. It is NOT saved"
     else
         rm -f "$p"
     fi
 done
 if [ -e /run/netconfig/net/made ]; then
-    mkdir -p /etc/netconfig && cat /run/netconfig/net/made >/etc/netconfig/made || fail "/etc/netconfig could not be written, is the disk full?"
+    mkdir -p /etc/netconfig.d && cat /run/netconfig/net/made >/etc/netconfig.d/made || fail "/etc/netconfig.d could not be written, is the disk full?"
+fi
+if [ -e /run/netconfig/net/wgstarts ] && [ -d /run/systemd/system ]; then
+    while read -r n on; do
+        if [ "$on" = on ]; then systemctl enable "wg-quick@$n" >/dev/null 2>&1; else systemctl disable "wg-quick@$n" >/dev/null 2>&1; fi || fail "wg-quick@$n could not be switched $on"
+    done </run/netconfig/net/wgstarts
 fi
 rm -rf /run/netconfig/net
 sync
@@ -412,16 +511,16 @@ if [ ! -e /run/netconfig/firewall.nft ]; then
     # Nothing is left of it, so nothing has to be loaded
     if [ $init = systemd ]; then systemctl disable netconfig-fw >/dev/null 2>&1; rm -f /etc/systemd/system/netconfig-fw.service; systemctl daemon-reload; fi
     [ $init = openrc ] && { rc-update del netconfig-fw boot >/dev/null 2>&1; rm -f /etc/init.d/netconfig-fw; }
-    rm -f /etc/netconfig/firewall.nft /etc/netconfig/load
+    rm -f /etc/netconfig.d/firewall.nft /etc/netconfig.d/load
     part kept
     exit 0
 fi
 [ $init = none ] && fail "it has neither OpenRC nor systemd, so nothing would load the firewall when it starts. It is NOT saved"
-mkdir -p /etc/netconfig &&
-cp /run/netconfig/firewall.nft /etc/netconfig/.firewall.nft.new &&
-cmp -s /run/netconfig/firewall.nft /etc/netconfig/.firewall.nft.new &&
-mv /etc/netconfig/.firewall.nft.new /etc/netconfig/firewall.nft &&
-printf '%s' "$BOOT" >/etc/netconfig/load || fail "/etc/netconfig could not be written, is the disk full? It is NOT saved"
+mkdir -p /etc/netconfig.d &&
+cp /run/netconfig/firewall.nft /etc/netconfig.d/.firewall.nft.new &&
+cmp -s /run/netconfig/firewall.nft /etc/netconfig.d/.firewall.nft.new &&
+mv /etc/netconfig.d/.firewall.nft.new /etc/netconfig.d/firewall.nft &&
+printf '%s' "$BOOT" >/etc/netconfig.d/load || fail "/etc/netconfig.d could not be written, is the disk full? It is NOT saved"
 if [ $init = openrc ]; then
     printf '%s' "$OPENRC" >/etc/init.d/netconfig-fw && chmod 755 /etc/init.d/netconfig-fw || fail "the service could not be written"
     [ -e /etc/runlevels/boot/netconfig-fw ] || rc-update add netconfig-fw boot >/dev/null || fail "the service could not be switched on"
@@ -437,6 +536,7 @@ part kept
 BACKUP = COMMON + r"""
 part ruleset; have nft && nft -s list ruleset
 netfiles | while read -r f; do part "file $f"; cat "$f"; done
+for f in /etc/wireguard/*.conf; do [ -e "$f" ] && part "file $f" && wgclean "$f"; done
 part end
 """
 
@@ -453,13 +553,23 @@ def wait_script(change, manager):
     """Return the script that keeps on the host what a save has to write."""
     rows = ["rm -rf /run/netconfig/net", "mkdir -p /run/netconfig/net/wait"]
 
-    if manager == "none":
+    if manager == "none" and change.only_tunnels:
+        rows.append("[ -e /run/netconfig/try/old-net/unknown ] && touch /run/netconfig/net/unknown")
+    elif manager == "none":
         rows.append("touch /run/netconfig/net/unknown")
 
     for number, (path, text) in enumerate(sorted(change.waiting.items()), 1):
         name = f"/run/netconfig/net/wait/{number}"
         rows += [f"printf '%s\\n' {shlex.quote(path)} >{name}.path", f"filesum {shlex.quote(path)} >{name}.sum"]
-        rows += [put_file(f"{name}.new", text)] if text is not None else []
+
+        # The secrets of a tunnel were put into it on the host
+        if path in change.tunnels and text is not None:
+            rows.append(f"cp {shlex.quote('/run/netconfig/try/wg/new/' + path.rpartition('/')[2])} {name}.new")
+        elif text is not None:
+            rows.append(put_file(f"{name}.new", text))
+
+    if change.starts:
+        rows.append("printf '%s\\n' " + " ".join(shlex.quote(f"{name} {'on' if on else 'off'}") for name, on in change.starts.items()) + " >/run/netconfig/net/wgstarts")
 
     return "\n".join([*rows, f"echo {shlex.quote(' '.join(change.made))} >/run/netconfig/net/made"])
 
@@ -518,9 +628,9 @@ class Linux(SshDevice):
         return ""
 
     @staticmethod
-    def make_plan(switch, config, state, _states, _secret):
+    def make_plan(switch, config, state, states, _secret):
         """Return the plan of a host."""
-        return LinuxPlan(switch, config, state).make()
+        return LinuxPlan(switch, config, state, states).make()
 
     def read(self):
         """Return how the host is configured."""
@@ -560,10 +670,12 @@ class Linux(SshDevice):
             "clock": self.clock(parts),
             "others": without(parts["others"], "inet netconfig"),
             "net": read_facts(parts),
+            "keys": dict(row.split() for row in parts["wgkeys"].splitlines() if len(row.split()) == 2),
         }
         self.netsum = state.facts["net"]["sum"]
         self.manager = state.facts["net"]["manager"]
-        waits = bool(state.facts["net"]["waiting"]) or parts["unknown"].strip() == "yes"
+        wireguard = state.facts["net"]["wireguard"]
+        waits = bool(state.facts["net"]["waiting"] or wireguard["waiting"] or wireguard["pending"]) or parts["unknown"].strip() == "yes"
         saved = parts["saved"] + "\n" if parts["saved"] else ""
         state.saved = saved == state.facts["text"] and (not saved or parts["boot"].strip() == "yes")
         state.unsaved = [] if state.saved else ["firewall"]
@@ -636,7 +748,7 @@ class Linux(SshDevice):
         # As comments, so that nft takes the file all the same
         for name, its in parts.items():
             if name.startswith("file "):
-                text += "".join(f"#| {row}".rstrip() + "\n" for row in ["", f"==== {name[5:]}", *without_secrets(its).splitlines()])
+                text += "".join(f"#| {row}".rstrip() + "\n" for row in ["", f"==== {name[5:]}", *(its if name.startswith("file /etc/wireguard/") else without_secrets(its)).splitlines()])
 
         return text.encode("utf-8")
 

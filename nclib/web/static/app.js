@@ -698,6 +698,10 @@
         one.title.classList.toggle("turning", job.state === "running");
         one.log.replaceChildren(...job.lines.map((line) => el("span", line.colour, line.text + "\n")));
 
+        if (job.picture.length) {
+            one.log.prepend(drawQr(job.picture), "\n\n");
+        }
+
         // What goes on is followed at its end, a result is read from its start
         if (["changes", "client", "compare"].includes(job.kind)) {
             one.log.scrollTop = 0;
@@ -3599,7 +3603,7 @@
         node.width = rows[0].length * dot;
         node.height = rows.length * dot;
         node.setAttribute("role", "img");
-        node.setAttribute("aria-label", "QR code with the key, for the app");
+        node.setAttribute("aria-label", "QR code to scan, with the key");
         const paper = node.getContext("2d");
         paper.fillStyle = "#fff";
         paper.fillRect(0, 0, node.width, node.height);
@@ -3625,11 +3629,10 @@
         code.autocomplete = "one-time-code";
         link.href = made.link;
         const self = box("Codes from an app", [
-            el("p", "", made.rows.length ? "Scan this with an app for codes (Aegis, FreeOTP, a password manager)." : "Type this key into an app for codes (Aegis, FreeOTP, a password manager)."),
-            made.rows.length ? drawQr(made.rows) : null,
+            el("p", "", "Scan this with an app for codes (Aegis, FreeOTP, a password manager), or type the key."),
+            drawQr(made.rows),
             el("pre", "codes", made.key.match(/.{1,4}/g).join(" ")),
             link,
-            made.rows.length ? null : el("p", "dim", "For a QR code to scan: apk add libqrencode-tools, on the computer netconfig runs on."),
             field("The code the app shows now", code),
         ].filter(Boolean), [
             ["Turn on", "primary", async () => {

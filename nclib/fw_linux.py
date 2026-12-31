@@ -4,16 +4,20 @@ The file on the host has the lines it was made of at its top, so what is
 different can be said line by line, and an import can take them back.
 """
 
+import dataclasses
 import ipaddress
 
 from .firewall import clock_warnings, places
+from .ifupdown import Interfaces
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
 from .net_linux import NetPlan, import_lines
 from .nft import Table, chains_that_drop
 from .plan import Plan, Step
+from .router import tunnel_interface
 from .times import zone
+from .wg_linux import by_hand, sections, to_take
 
 HEAD = "# Made by netconfig from its files. A change here is gone with its next deploy.\n"
 LINE = "#: "
@@ -65,10 +69,12 @@ def clock_of(text):
 class LinuxPlan:
     """The plan of one host."""
 
-    def __init__(self, switch, config, state):
+    def __init__(self, switch, config, state, states=None):
+        """STATES are of every device, for the keys of WireGuard."""
         self.switch = switch
         self.config = config
         self.state = state
+        self.states = states or {}
         self.plan = Plan()
         self.lines = {kind: config.of_kind(kind, switch.name) for kind in FIREWALL}
         self.wanted = {kind: [line for line in lines if not line.removed] for kind, lines in self.lines.items()}
@@ -77,7 +83,7 @@ class LinuxPlan:
         """Return the plan."""
         facts = self.state.facts
         old = facts.get("text", "")
-        net = NetPlan(self.switch, self.config, self.state, self.plan)
+        net = NetPlan(self.switch, self.config, self.state, self.plan, self.states)
         net.make()
         self.plan.net = net.change
 
@@ -209,6 +215,7 @@ class LinuxPlan:
         warnings += clock_warnings(facts, [line for lines in self.wanted.values() for line in lines])
         there = facts.get("interfaces", {})
         coming = [line.name for line in self.config.of_kind("interface", self.switch.name) if line["type"] and not line.removed]
+        coming += [tunnel_interface(line) for line in self.config.of_kind("tunnel", self.switch.name) if line.device == self.switch.name and not line["key"]]
 
         for name, zone in zones.interfaces.items():
             if not name.endswith("*") and name not in there and name not in coming:
@@ -273,7 +280,8 @@ class LinuxImport(Import):
             self.lines.insert(0, line)
             left += [(kind, part[1:]) for part in line.list("is") if part.startswith("@")]
 
-        lines, odd = import_lines(self.switch.name, self.state, {line.name for line in self.config.of_kind("interface", self.switch.name)})
+        known = {line.name for line in self.config.of_kind("interface", self.switch.name)} | self.wireguard()
+        lines, odd = import_lines(self.switch.name, self.state, known)
         self.odd += odd
 
         for line in lines:
@@ -284,6 +292,40 @@ class LinuxImport(Import):
                 self.odd.append(str(error))
 
         return self
+
+    def wireguard(self):
+        """Take the tunnels, and return the names of all that have a line."""
+        state, name = self.state, self.switch.name
+        net = state.facts.get("net")
+
+        if not net or not net.get("wireguard"):
+            return set()
+
+        text = Interfaces({path: one for path, one in {**net["files"], **net["waiting"]}.items() if one}) if net["manager"] == "ifupdown" else None
+        found, left = to_take(state, text)
+
+        # The same as those of an OpenWrt device from here on
+        self.state = dataclasses.replace(state, uci={"network": sections(state, found)})
+        self.tunnels()
+        self.state = state
+
+        for index, line in enumerate(self.lines):
+            if line.kind != "tunnel" or line["key"]:
+                continue
+
+            its = tunnel_interface(line)
+            before = next((one for one in self.config.of_kind("interface", name) if one.name == its), None)
+            options = dict(line.options, start="no") if by_hand(state, its, text) else line.options
+            self.lines[index] = Line("tunnel", line.key, options, before.text if before else line.text)
+
+            # The line of the tunnel has its address too
+            if before:
+                self.dropped.append(before)
+
+        if left:
+            self.odd.append(f"{len(left)} in /etc/wireguard that nothing starts: {', '.join(left[:8])}{' ...' if len(left) > 8 else ''}")
+
+        return {tunnel_interface(line) for line in self.known("tunnel") if line.device == name and not line["key"]}
 
     def labels(self, kind):
         """Return the names of the rules of a kind in their order there."""

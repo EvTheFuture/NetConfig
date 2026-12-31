@@ -58,7 +58,7 @@ def job_summary(job):
 
 def job_all(job):
     """Return a job with its lines."""
-    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
+    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "picture": job.picture, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "move": bool(job.move)}
 
 
 def switch_data(work, switch):

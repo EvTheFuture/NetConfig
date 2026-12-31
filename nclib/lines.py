@@ -72,6 +72,11 @@ def is_section(text):
     return "" if SECTION_RE.match(text) else "at most 15 letters, digits and _, a letter first"
 
 
+def is_interface_name(text):
+    """The same for an interface of Linux, which may be named more freely."""
+    return "" if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,14}", text) else "at most 15 letters, digits and _.-, a letter first"
+
+
 def is_host(text):
     """The same for the address of one host, or its name."""
     return "" if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", text) else "an address or a host name"
@@ -395,11 +400,12 @@ KINDS = {
         Field("routes", "Networks behind", "that the others reach through it, as ADDRESS/LENGTH", is_nets),
         Field("keepalive", "Keepalive", "seconds; 25 for one behind NAT", is_number(1, 65535)),
         Field("mtu", "MTU", "empty for the usual one", is_number(1280, 9000)),
-        Field("interface", "Interface", "its name on the device, when it is not that of the tunnel", is_section),
+        Field("interface", "Interface", "its name on the device, when it is not that of the tunnel", is_interface_name),
         Field("key", "Public key", "only of a member that netconfig does not set up, like a phone", is_key),
         Field("via", "Connects to", "only for one with a public key: the devices it has as peers; empty for all", is_words),
         Field("full", "Everything", "a phone sends all of its traffic through the tunnel", choices=YES),
         Field("noroute", "No routes", "no routes are made to it", choices=YES),
+        Field("start", "Starts", "on a Linux host. no: only by hand. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
     ]),
     "zone": Kind("Zones", "zone", "firewall.conf", "DEVICE/zone/NAME", [
         Field("networks", "Networks", "of OpenWrt that are in it, with commas", is_words),
@@ -704,8 +710,8 @@ def check_line(line, where):
     if line.kind == "interface" and (len(line.name) > 15 or line.name == "lo"):
         raise ConfigError(f"{where}: " + ("lo stays as it is" if line.name == "lo" else "the name of an interface has at most 15 letters"))
 
-    if line.kind == "tunnel" and is_section(line["interface"] or line.parts[0]):
-        raise ConfigError(f"{where}: the tunnel {line.parts[0]!r}: {is_section(line.parts[0])}, or use interface=")
+    if line.kind == "tunnel" and is_interface_name(line["interface"] or line.parts[0]):
+        raise ConfigError(f"{where}: the tunnel {line.parts[0]!r}: {is_interface_name(line.parts[0])}, or use interface=")
 
     if line.kind in NAMES and (line.removed or "!" in line["is"]):
         raise ConfigError(f"{where}: " + ("remove= is for what is on a device" if line.removed else "a ! stands before the @name, where it is used"))

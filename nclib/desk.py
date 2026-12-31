@@ -16,14 +16,14 @@ import threading
 import time
 import traceback
 
-from . import view
+from . import qr, view
 from .config import Config
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, label_of
 from .lines import ROUTERS
 from .model import Cancelled, ConfigError, Stopped, SwitchError
 from .move import Move, step_lines, stopped
-from .pages import client_lines, import_lines
+from .pages import client_file, import_lines
 from .work import Work
 
 # So long a job waits for a password
@@ -95,6 +95,9 @@ class Job:
 
         # Of an export: the name and the content, for one download or more
         self.file = None
+
+        # Of the file for a phone: its QR code, as rows of 0 and 1
+        self.picture = []
 
         # Of a look at a new device: what it is
         self.found = None
@@ -821,5 +824,10 @@ def show_client(work, job, key):
     if not line:
         raise ConfigError(f"{key} is not there any more")
 
-    for text in client_lines(work, line):
-        job.say(text)
+    text = client_file(work, line)
+
+    for row in text:
+        job.say(row)
+
+    if work.has_client_key(line):
+        job.picture = qr.rows_of("\n".join(text))
