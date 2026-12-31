@@ -1,8 +1,8 @@
 """The ways to a device: directly or through jump hosts, and other ways that
 are tried when the usual one does not answer.
 
-It is written in switches.conf like in the hosts file of AutoUpdate: via=,
-wait=, and alt= with alt-via= and alt-wait= for every further route.
+It is written in switches.conf: via=, wait=, and alt= with alt-via= and
+alt-wait= for every further route.
 """
 
 import atexit

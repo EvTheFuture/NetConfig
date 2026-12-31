@@ -113,7 +113,7 @@ rule/ping   do=accept from=any to=router proto=icmp icmp=echo-request
             ("gw/mark/x set=abc from=lan", "a number like"),
             ("gw/mark/x set=1 from=lan to=any", "a zone, or empty"),
             ("gw/mark/x set=1 from=lan cgroup=vpn", "from=router"),
-            ("gw/redirect/x from=wan host=10.0.0.0/8", "an address like"),
+            ("gw/redirect/x from=wan host=10.0.0.0/8", "an IP address"),
             ("gw/redirect/x from=wan host=10.0.0.5 toport=80,443", "one port"),
             ("gw/zone/x interfaces=eth*0 input=accept output=accept forward=accept", "at the end"),
         ):

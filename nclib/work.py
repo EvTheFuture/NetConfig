@@ -174,7 +174,8 @@ class Work:
         for route in order:
             tunnel = Tunnel(route, port_of(switch)) if route.via else None
 
-            # With one address and no jump host it is known by its address
+            # If the setup uses a jump host or more than one address, we need a
+            # name for the host key: the same address can be another device
             alias = name if tunnel or len(routes) > 1 else ""
             there = dataclasses.replace(switch, address=route.address, through=tunnel, alias=alias)
 

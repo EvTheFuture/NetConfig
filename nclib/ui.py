@@ -682,7 +682,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            address = self.prompt(title, wrong or f"The NEW address, like 10.0.20.5/24 (now {now.address})", address)
+            address = self.prompt(title, wrong or f"The NEW address, as ADDRESS/LENGTH (now {now.address})", address)
 
             if address is None:
                 return

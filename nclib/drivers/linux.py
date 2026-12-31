@@ -335,7 +335,7 @@ class Linux(SshDevice):
         state = State(model=parts["model"].strip() or "Linux host", firmware=about.get("PRETTY_NAME", ""), hostname=parts["name"].strip(), management_vlan=0)
         interfaces = {name: [] for name in parts["interfaces"].split()}
 
-        # Like "2: eth0    inet 10.0.0.1/24 brd ..."
+        # Like "2: eth0    inet ADDRESS/LENGTH brd ..."
         for line in parts["addresses"].splitlines():
             words = line.split()
 

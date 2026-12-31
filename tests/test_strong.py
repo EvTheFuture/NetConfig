@@ -55,14 +55,14 @@ class Logins(test_web.Web, unittest.TestCase):
 
     def code(self, key, steps=0):
         """Return a code that was not used yet."""
-        self.app.strong.change("masa", lambda one: one["totp"].update(step=0))
+        self.app.strong.change("admin", lambda one: one["totp"].update(step=0))
         return strong.totp(key, int(time.time() // 30) + steps)
 
     def totp(self):
         """Set up codes; return the key and the recovery codes."""
         made = self.good("/api/new_totp", {"password": WORD})
         self.bad(409, "not the code", "/api/set_totp", {"code": "abc"})
-        self.assertFalse(self.app.strong.needs_second("masa"))
+        self.assertFalse(self.app.strong.needs_second("admin"))
         codes = self.good("/api/set_totp", {"code": strong.totp(made["key"], int(time.time() // 30))})["codes"]
         return made["key"], codes
 
@@ -81,12 +81,12 @@ class Logins(test_web.Web, unittest.TestCase):
         key, codes = self.totp()
         self.assertEqual(len(set(codes)), strong.CODES)
         one = self.other()
-        code, values = one.send("/api/login", {"user": "masa", "password": WORD, "key": one.key.text})
+        code, values = one.send("/api/login", {"user": "admin", "password": WORD, "key": one.key.text})
         self.assertEqual((code, values["second"]), (401, {"code": True, "passkey": None}))
         self.assertEqual(one.send("/api/state")[0], 401)
 
         # A wrong password tells nothing about the code
-        self.assertNotIn("second", one.send("/api/login", {"user": "masa", "password": "wrong password", "key": one.key.text})[1])
+        self.assertNotIn("second", one.send("/api/login", {"user": "admin", "password": "wrong password", "key": one.key.text})[1])
         now = self.code(key)
         self.assertEqual(one.login(code=now), 200)
         self.assertEqual(self.other().login(code=now), 401)
@@ -203,16 +203,16 @@ class Logins(test_web.Web, unittest.TestCase):
         for change in (lambda entry: entry.update(used=entry["used"] - strong.UNUSED_S), lambda entry: entry.update(made=entry["made"] - strong.REMEMBER_S)):
             one.login(remember=True)
             self.assertEqual(resume(one), 200)
-            self.app.strong.change("masa", lambda now, change=change: change(now["browsers"][0]))
+            self.app.strong.change("admin", lambda now, change=change: change(now["browsers"][0]))
             self.assertEqual(resume(one), 401)
 
         one.login(remember=True)
-        self.app.strong.forget_browsers("masa")
+        self.app.strong.forget_browsers("admin")
         self.assertEqual(resume(one), 401)
 
         # An account that is gone
         one.login(remember=True)
-        self.app.users.remove("masa")
+        self.app.users.remove("admin")
         self.assertEqual(resume(one), 401)
 
     def test_everywhere_else(self):
@@ -229,10 +229,10 @@ class Logins(test_web.Web, unittest.TestCase):
         one = self.other()
 
         # The password alone is not enough any more, the passkey alone is
-        values = one.send("/api/login", {"user": "masa", "password": WORD, "key": one.key.text})[1]
+        values = one.send("/api/login", {"user": "admin", "password": WORD, "key": one.key.text})[1]
         self.assertFalse(values["second"]["code"])
         self.assertEqual(one.login(user="", password="", passkey=phone.sign(values["second"]["passkey"])), 200)
-        self.assertEqual(one.send("/api/session")[1]["user"], "masa")
+        self.assertEqual(one.send("/api/session")[1]["user"], "admin")
 
         def refused(answer):
             """Try a login that has to fail."""
@@ -294,7 +294,7 @@ class Logins(test_web.Web, unittest.TestCase):
     def test_after_a_lost_phone(self):
         self.totp()
         self.assertEqual(os.stat(self.app.strong.path).st_mode & 0o777, 0o600)
-        done = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "netconfig-web"), "--reset-login", "masa"], capture_output=True, text=True, check=False)
+        done = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "netconfig-web"), "--reset-login", "admin"], capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.other().login(), 200)
 

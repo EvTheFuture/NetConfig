@@ -61,7 +61,7 @@ class Browser:
 
     def login(self, password=WORD, **more):
         """Log in."""
-        code, values = self.send("/api/login", {"user": "masa", "password": password, "key": self.key.text, **more})
+        code, values = self.send("/api/login", {"user": "admin", "password": password, "key": self.key.text, **more})
         self.token = values.get("token", "")
         return code
 
@@ -74,7 +74,7 @@ class Web:
     def serve(self):
         """Start it."""
         users = accounts.Users(server.users_file())
-        users.add("masa", WORD)
+        users.add("admin", WORD)
         self.httpd = server.Server(("127.0.0.1", 0), None)
         port = self.httpd.server_port
         self.app = server.App(users)

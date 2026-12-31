@@ -189,8 +189,7 @@ sw1          10.0.0.1           stack=st1/1 location="Attic, rack 2"
 
 ## The way to a device
 
-As in the hosts file of AutoUpdate, for every kind of device. `w` in the
-overview sets it, jump hosts are chosen from a list there; or in
+For every kind of device. `w` in the overview sets it, jump hosts are chosen from a list there; or in
 `switches.conf`:
 
 ```

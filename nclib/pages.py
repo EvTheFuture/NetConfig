@@ -342,7 +342,7 @@ class RouterPages:
             self.form(name, line)
             return
 
-        address = self.prompt(line.key, "Its address inside the tunnel, like 10.0.99.10/32")
+        address = self.prompt(line.key, "Its address inside the tunnel, as ADDRESS/LENGTH")
         full = self.choose(line.key, ["Only what is for the networks behind the tunnel goes through it", "Everything goes through it, the internet as well"]) if address else None
 
         if full is not None:

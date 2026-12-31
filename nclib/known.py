@@ -313,8 +313,9 @@ def suggest(work, name, line, field, there):
         return ["51820  the usual one"] if line.kind == "tunnel" else list(SERVICES)
 
     if key in ("gateway", "dns"):
-        public = ["1.1.1.1  Cloudflare", "8.8.8.8  Google", "9.9.9.9  Quad9"] if key == "dns" else []
-        return once(router_addresses(config, name) + public)
+        # Servers that other lines have already
+        used = [part for one in config.of_kind(line.kind) for part in one.list("dns")] if key == "dns" else []
+        return once(router_addresses(config, name) + used)
 
     if key == "routes":
         return once(networks_of(config.of_kind("network", line.device) + (there("network") if line.device == name else [])))

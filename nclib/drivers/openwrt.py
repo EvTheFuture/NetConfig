@@ -407,7 +407,7 @@ class OpenWrt(SshDevice):
         macs = dict(line.split() for line in parts["macs"].splitlines() if len(line.split()) == 2)
         found = {}
 
-        # Like "7: br-lan    inet 10.0.0.1/24 brd ..."
+        # Like "7: br-lan    inet ADDRESS/LENGTH brd ..."
         for line in parts["addresses"].splitlines():
             words = line.split()
 

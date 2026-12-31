@@ -2678,7 +2678,7 @@
         const gateway = combo("New gateway", found.gateway, found.gateways);
         const vlan = combo("New management VLAN", found.vlan, found.vlans, { only: true });
         const self = box(`Move ${name}`, [
-            field("The new address, with the length of its network", address, `Like 10.0.20.5/24. Now it is ${found.address}`),
+            field("The new address, with the length of its network", address, `As ADDRESS/LENGTH. Now it is ${found.address}`),
             group("The new gateway", gateway, `Empty: no gateway, only the new network reaches it. Now it is ${found.gateway || "none"}`),
             group("The new management VLAN", vlan, `Now it is ${found.vlan}. The computer that netconfig runs on has to get into it. What to do is shown before anything is changed`),
         ], [
@@ -3065,7 +3065,7 @@
             const box1 = box("A phone or a computer", [
                 group("The tunnel", tunnel),
                 field("A name for it", member, "Like phone"),
-                field("Its address inside the tunnel", address, "Like 10.0.99.10/32"),
+                field("Its address inside the tunnel", address, "As ADDRESS/LENGTH"),
                 full,
             ], [
                 ["Add", "primary", async () => await start("/api/phone", { name, tunnel: tunnel.value(), member: member.value.trim(), address: address.value.trim(), full: full.input.checked }, false, box1.wrong) ? undefined : false],
