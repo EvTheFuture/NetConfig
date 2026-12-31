@@ -242,7 +242,7 @@ def interface_entries(config, name, line, key, state, there):
         return once(f"{vid}  {vlan.name} {vlan.description}".rstrip() for vlans in config.groups.values() for vid, vlan in sorted(vlans.items()))
 
     if key == "address":
-        return ["none  no address", "dhcp  gets one"]
+        return ["none  no address", "dhcp  gets one", "other  another program sets it, it is left alone"]
 
     if key == "mtu":
         return ["1500  the usual one", "9000  jumbo frames", "1492  behind PPPoE"]

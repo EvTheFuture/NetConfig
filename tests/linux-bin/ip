@@ -32,17 +32,26 @@ def link(words, data):
         """Return what comes after a word."""
         return words[words.index(word) + 1]
 
+    if words == ["show", "type", "dummy"]:
+        for number, name in enumerate(sorted(os.listdir(NET)), 1):
+            if os.path.exists(os.path.join(NET, name, "is_dummy")):
+                print(f"{number}: {name}: <BROADCAST,NOARP,UP> mtu 1500")
+
+        return
+
     if words[0] == "add":
         name, kind = after("name"), after("type")
 
         if os.path.exists(os.path.join(NET, name)) or "link" in words and not os.path.exists(os.path.join(NET, after("link"))):
             sys.exit("ip: RTNETLINK answers: File exists")
 
-        for file, text in (("ifindex", "20"), ("uevent", f"DEVTYPE={kind}\n"), ("flags", "0x1002"), ("mtu", "1500")):
+        for file, text in (("ifindex", "20"), ("uevent", f"DEVTYPE={kind}\n" if kind != "dummy" else ""), ("flags", "0x1002"), ("mtu", "1500")):
             write(f"sys/class/net/{name}/{file}", text)
 
         if kind == "bridge":
             write(f"sys/class/net/{name}/bridge/stp_state", "0")
+        elif kind == "dummy":
+            write(f"sys/class/net/{name}/is_dummy", "")
         else:
             write(f"sys/class/net/{name}/lower_{after('link')}/x", "")
             write(f"proc/net/vlan/{name}", f"{name}  VID: {after('id')}\t REORDER_HDR: 1\n")

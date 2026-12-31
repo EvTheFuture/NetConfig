@@ -26,7 +26,7 @@ FRESH = {
 
 MENU = (
     ("ports", "Ports and VLANs", "which VLAN is on which port"),
-    ("interface", "Interfaces", "addresses, VLANs and bridges"),
+    ("interface", "Interfaces", "addresses, VLANs, bridges and others"),
     ("network", "Networks", "addresses and DHCP"),
     ("ssid", "WiFi", "the WiFi networks and their passwords"),
     ("radio", "Radios", "channel, width, country, power"),
@@ -293,12 +293,12 @@ class RouterPages(PolicyPage):
         options = dict(FRESH.get(kind, {}))
 
         if kind == "interface":
-            chosen = self.choose(f"A new interface of {name}", ["A bridge    joins cards, VLANs and virtual machines", "A VLAN      tagged frames on a card or a bridge", "A card      that is there and has no line yet"])
+            chosen = self.choose(f"A new interface of {name}", ["A bridge    joins cards, VLANs and virtual machines", "A VLAN      tagged frames on a card or a bridge", "A dummy     has no cable, only an address of the host", "A card      that is there and has no line yet"])
 
             if chosen is None:
                 return None
 
-            options["type"] = ("bridge", "vlan", "")[chosen]
+            options["type"] = ("bridge", "vlan", "dummy", "")[chosen]
 
         if kind == "ssid":
             options["on"] = name

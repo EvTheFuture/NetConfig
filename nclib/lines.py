@@ -220,6 +220,11 @@ def is_address(text):
     return "dhcp, none, or " + is_cidrs(text) if is_cidrs(text) else ""
 
 
+def is_own_address(text):
+    """The same for an interface, whose address another program may set."""
+    return "" if text == "other" or not is_address(text) else "other, " + is_address(text)
+
+
 def is_number(low, high):
     """Return a check for a number between two others."""
 
@@ -343,15 +348,16 @@ REMOVE = Field("remove", "Remove it", "it goes from the device", choices=YES)
 
 KINDS = {
     "interface": Kind("Interfaces", "interface", "interfaces.conf", "DEVICE/NAME", [
-        Field("type", "Type", "empty for a card that is there; a bridge or a VLAN is made", choices=("bridge", "vlan")),
+        Field("type", "Type", "empty for one that is there, like a card; a bridge, a VLAN or a dummy is made", choices=("bridge", "vlan", "dummy")),
         Field("ports", "Ports", "of a bridge: the interfaces in it, like eth1,eth0.30. They have no address of their own", is_words),
         Field("parent", "On interface", "of a VLAN: the interface its tagged frames are on, like eth0", is_word),
         Field("vlan", "VLAN", "its id", is_vid),
-        Field("address", "Address", "as ADDRESS/LENGTH, more with commas; dhcp gets one, none has none", is_address, needed=True),
+        Field("address", "Address", "as ADDRESS/LENGTH, more with commas; dhcp gets one, none has none; other: another program sets it, it is left alone", is_own_address, needed=True),
         Field("gateway", "Gateway", "the way out, when it is on this network", is_ip),
         Field("dns", "DNS servers", "that the host asks", is_ip),
         Field("mtu", "MTU", "empty for the usual one", is_number(576, 65535)),
         Field("stp", "Spanning tree", "of a bridge: STP, so that a loop does no harm", choices=YES),
+        Field("start", "Starts", "no: only by hand, with ifup. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
     ]),
     "network": Kind("Networks", "network", "networks.conf", "DEVICE/NAME", [
         Field("vlan", "VLAN", "the VLAN of the bridge it is in", is_vid),
@@ -488,7 +494,7 @@ KINDS = {
 }
 
 INTRO = {
-    "interfaces.conf": "The interfaces of Linux hosts: cards, VLANs on them and bridges.",
+    "interfaces.conf": "The interfaces of Linux hosts: cards, VLANs on them, bridges and others.",
     "networks.conf": "The networks of routers: the address in a VLAN, and what DHCP gives there.",
     "wifi.conf": "The WiFi networks, and the radios of the access points. Passwords are not here,\n# they are kept encrypted.",
     "wireguard.conf": "The members of WireGuard tunnels: devices of switches.conf, and others by their\n# public key. The devices of a tunnel are peers of each other.",
@@ -745,6 +751,9 @@ def check_interface(line, where):
     for key, its in (("ports", "bridge"), ("stp", "bridge"), ("parent", "vlan"), ("vlan", "vlan")):
         if line[key] and line["type"] != its:
             raise ConfigError(f"{where}: {key}= goes with type={its}")
+
+    if line["address"] == "other" and set(line.options) - {"address", "remove"}:
+        raise ConfigError(f"{where}: address=other leaves all of it to another program, so nothing else goes with it")
 
     if line["type"] == "vlan" and not (line["parent"] and line["vlan"]):
         raise ConfigError(f"{where}: a VLAN needs parent= and vlan=, like parent=eth0 vlan=30")

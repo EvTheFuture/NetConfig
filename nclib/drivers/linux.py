@@ -48,6 +48,7 @@ sum() { have nft && ( TZ=UTC0; export TZ; listing ) | md5sum | cut -d ' ' -f 1; 
 
 # Each interface, like eth0|card|PARENT|VID|MASTER|MTU|FLAGS|STP
 links() {
+    dummies=" $(ip link show type dummy 2>/dev/null | sed -nE 's/^[0-9]+: ([^:@]+)[:@].*/\1/p' | tr '\n' ' ')"
     for d in /sys/class/net/*; do
         [ -e "$d/ifindex" ] || continue
         n=${d##*/}
@@ -57,6 +58,7 @@ links() {
         # If the setup uses containers, their card is one end of a veth
         # pair, we need to tell it from the ends on their host by its name
         case "$kind:$n" in :eth*|:en*) kind=card ;; esac
+        [ -z "$kind" ] && case "$dummies" in *" $n "*) kind=dummy ;; esac
         if [ "$kind" = vlan ]; then
             for l in "$d"/lower_*; do [ -e "$l" ] && up=${l##*/lower_}; done
             vid=$(sed -n 's/.*VID: *\([0-9]*\).*/\1/p' "/proc/net/vlan/$n" 2>/dev/null)
@@ -141,6 +143,13 @@ netfiles | while read -r f; do part "file $f"; base64 "$f"; done
 for f in /run/netconfig/net/wait/*.path; do
     [ -e "$f" ] || continue
     if [ -e "${f%path}new" ]; then part "waiting $(cat "$f")"; base64 "${f%path}new"; else part "gone $(cat "$f")"; fi
+done
+# If the setup starts WireGuard with wg-quick, we need to know the addresses
+# that come from its own file. Nothing else of that file is read
+part tunnels
+for f in /etc/wireguard/*.conf; do
+    n=${f##*/}
+    [ -e "$f" ] && sed -nE "s/^[[:space:]]*[Aa]ddress[[:space:]]*=[[:space:]]*([^#]*).*/${n%.conf} \1/p" "$f" | tr ',' ' '
 done
 part unknown; [ -e /run/netconfig/net/unknown ] && echo yes
 part made; cat /run/netconfig/net/made 2>/dev/null || cat /etc/netconfig/made 2>/dev/null

@@ -76,7 +76,7 @@ class Block:
 class Setup:
     """How an interface is, or shall be. The same for every kind of host."""
 
-    # card, bridge, vlan, or what else the kernel calls it
+    # card, bridge, vlan, dummy, or what else the kernel calls it
     kind: str = "card"
     ports: tuple = ()
     parent: str = ""
@@ -150,9 +150,9 @@ def read_blocks(text):
 def made_by_us(option, value, name):
     """Return what a command does that netconfig writes, None for others."""
     spot = rf"(?:{re.escape(name)}|\$IFACE|\$\{{IFACE\}}|\"\$IFACE\")"
-    command = re.sub(r"\s*\|\|\s*true$", "", value).strip()
+    command = re.sub(r"(\s*2>\s*/dev/null)?\s*\|\|\s*(true|:|exit 0)$", "", value).strip()
     command = re.sub(r"^(/usr)?/s?bin/", "", command)
-    made = re.fullmatch(rf"\[ -e /sys/class/net/{spot} \] \|\| ip link add (?:link (\S+) )?name {spot} type (bridge|vlan)(?: id (\d+))?", command)
+    made = re.fullmatch(rf"(?:\[ -e /sys/class/net/{spot} \] \|\| )?ip link add (?:link (\S+) )?(?:(?:name|dev) )?{spot} type (bridge|vlan|dummy)(?: id (\d+))?", command)
 
     if option == "pre-up" and made:
         return ("kind", made.group(2), made.group(1) or "", int(made.group(3) or 0))
@@ -160,7 +160,7 @@ def made_by_us(option, value, name):
     patterns = {
         "pre-up": ((rf"ip link set dev (\S+) up master {spot}", "port"), (rf"ip link set dev {spot} mtu (\d+)", "mtu"), (rf"echo ([01]) >/sys/class/net/{spot}/bridge/stp_state", "stp"), (rf"echo (0) >/proc/sys/net/ipv6/conf/{spot}/accept_ra", "")),
         "up": ((rf"echo (0) >/proc/sys/net/ipv6/conf/{spot}/accept_ra", ""), (rf"ip (?:-6 )?(?:addr|address|a) add (\S+) dev {spot}", "address"), (rf"ip link set dev ({spot}) up", "")),
-        "post-down": ((rf"ip link del dev ({spot})", ""),),
+        "post-down": ((rf"ip link del(?:ete)? (?:dev )?({spot})", ""),),
     }
 
     for pattern, what in patterns.get("up" if option in UPS else option, ()):
@@ -305,18 +305,25 @@ class Interfaces:
         native = [entry for block in old for entry in block.options() if entry[0].startswith(("bridge-", "vlan-"))]
         kept = {"inet": [], "inet6": []}
 
+        # If the setup has rows of its own that make a dummy interface, we need
+        # to keep them in their order: one before them may load the module
+        ready = want.kind == "dummy" and any((made_by_us(option, value, name) or ("",))[:2] == ("kind", "dummy") for block in old for option, value, _ in block.options())
+
         # What is written anew below is not kept a second time
         for block in old:
             for row in block.rows[1:]:
                 option, value, _ = next(iter(Block(["", row]).options()), ("", "", ""))
 
-                if not option or not (option in OURS or option in NATIVE or made_by_us(option, value, name)):
+                known = made_by_us(option, value, name)
+                making = ready and known and (known[0] == "kind" or option == "post-down")
+
+                if not option or making or not (option in OURS or option in NATIVE or known):
                     kept[block.family or "inet"] += [row] if row.strip() else []
 
         four = [address for address in want.addresses if ":" not in address]
         six = [address for address in want.addresses if ":" in address]
         method = "dhcp" if want.dhcp else "static" if four else "manual"
-        rows = [f"iface {name} inet {method}"] + self.making(name, want, native)
+        rows = [f"iface {name} inet {method}"] + self.making(name, want, native, ready)
         rows += self.address_rows(four[:1] if method == "static" else [], [one for one in want.gateways if ":" not in one], want.dns)
 
         if method == "manual":
@@ -325,7 +332,7 @@ class Interfaces:
         rows += [f"\tup ip addr add {address} dev {name}" for address in (four[1:] if method == "static" else four) + six[1:]]
         rows += kept["inet"]
 
-        if want.kind != "card" and not native:
+        if want.kind != "card" and not native and not ready:
             rows.append(f"\tpost-down ip link del dev {name}")
 
         blocks = [Block(rows, rows[0].split())]
@@ -346,7 +353,7 @@ class Interfaces:
             self.append([Block([f"auto {name}"], ["auto", name])] * (not self.starts(name)) + blocks)
 
     @staticmethod
-    def making(name, want, native):
+    def making(name, want, native, ready):
         """Return the rows that make an interface, and set what it is."""
         # If the setup uses the options of bridge-utils or of the vlan package,
         # we need to stay with those: both ways together would clash
@@ -365,6 +372,8 @@ class Interfaces:
             rows = [f"\t{words['vlan-raw-device']} {want.parent}"] + [f"\t{words['vlan-id']} {want.vid}"] * ("vlan-id" in words)
         elif want.kind == "vlan":
             rows = [f"\tpre-up [ -e /sys/class/net/{name} ] || ip link add link {want.parent} name {name} type vlan id {want.vid}"]
+        elif want.kind == "dummy" and not ready:
+            rows = [f"\tpre-up [ -e /sys/class/net/{name} ] || ip link add name {name} type dummy"]
 
         if want.kind != "card" and not want.addresses and not want.dhcp:
             # The host itself takes no address from what is on it
@@ -429,14 +438,53 @@ class Interfaces:
         self.remove(name)
         self.append([Block([f"auto {name}"], ["auto", name])] * starts + mine)
 
+    def let_start(self, name, wanted):
+        """Let an interface come up with the host, or only by hand.
+
+        Its auto line becomes a comment, and is an auto line again after that.
+        """
+        if self.starts(name) == wanted or not self.stanzas(name):
+            return
+
+        if not wanted:
+            for blocks in self.files.values():
+                for block in blocks:
+                    if block.words and (block.words[0] == "auto" or block.words[0].startswith("allow-")) and name in block.words[1:]:
+                        left = [word for word in block.words if word != name]
+                        front = [" ".join(left)] if len(left) > 1 else []
+                        block.rows[0:1] = front + ([] if front else [f"#{block.words[0]} {name}"])
+                        block.words = left if front else []
+
+            return
+
+        for blocks in self.files.values():
+            for index, block in enumerate(blocks):
+                spot = next((at for at, row in enumerate(block.rows) if re.fullmatch(rf"#+\s*auto\s+{re.escape(name)}\s*", row)), None) if not block.words else None
+
+                if spot is not None:
+                    parts = [Block(block.rows[:spot]), Block([f"auto {name}"], ["auto", name]), Block(block.rows[spot + 1:])]
+                    blocks[index:index + 1] = [part for part in parts if part.rows]
+                    return
+
+        for blocks in self.files.values():
+            index = next((index for index, block in enumerate(blocks) if block.name == name), None)
+
+            if index is not None:
+                blocks.insert(index, Block([f"auto {name}"], ["auto", name]))
+                return
+
     def remove(self, name):
         """Take an interface out of the file."""
         self.cut(name)
 
+        # An auto line that is only a comment goes with it
+        for block in [block for blocks in self.files.values() for block in blocks if not block.words]:
+            block.rows = [row for row in block.rows if not re.fullmatch(rf"#+\s*auto\s+{re.escape(name)}\s*", row)]
+
         for path, blocks in self.files.items():
             left = []
 
-            for block in blocks:
+            for block in [block for block in blocks if block.rows]:
                 if block.words and (block.words[0] == "auto" or block.words[0].startswith("allow-")) and name in block.words[1:]:
                     words = [word for word in block.words if word != name]
 

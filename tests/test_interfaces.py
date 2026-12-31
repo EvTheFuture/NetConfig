@@ -203,17 +203,23 @@ class OnAHost(Case):
 
     def test_import(self):
         self.host.write("sys/class/net/br_out/ifindex", "7")
+        self.host.write("sys/class/net/br_out/flags", "0x1003")
         self.host.write("sys/class/net/br_out/uevent", "DEVTYPE=bridge\n")
         self.host.write("sys/class/net/br_out/bridge/stp_state", "0")
         os.symlink("../br_out", self.host.path("sys/class/net/eth1/master"))
         self.host.write("ip.json", json.dumps({"addresses": [["eth0", "10.0.20.7/24"]], "routes": ["default via 10.0.20.1 dev eth0"]}))
         odd = self.work.import_switch("vm", "")
-        self.assertEqual(odd, ["interface wg0 (in /etc/network/interfaces, but not up there)"])
+        self.assertEqual(odd, [])
         lines = {line.name: line.options for line in self.config.of_kind("interface", "vm")}
-        self.assertEqual(lines, {"br_out": {"type": "bridge", "ports": "eth1", "address": "none"}, "eth0": {"address": "10.0.20.7/24", "gateway": "10.0.20.1"}})
+        self.assertEqual(lines, {"br_out": {"type": "bridge", "ports": "eth1", "address": "none", "start": "no"}, "wg0": {"address": "10.0.99.1/24"}, "eth0": {"address": "10.0.20.7/24", "gateway": "10.0.20.1"}})
         plan = self.plan("vm")
         self.assertEqual(([step.text for step in plan.steps], plan.errors), ([], []))
-        self.assertTrue(any("br_out" in text and "no auto line" in text for text in plan.warnings))
+        self.assertEqual(plan.warnings, [])
+
+        # A line that does not say it only gets a hint
+        self.config.put(read_line("interfaces.conf", "vm/br_out type=bridge ports=eth1 address=none", "test"))
+        self.assertEqual(self.texts("vm"), [])
+        self.assertTrue(any("br_out" in text and "no auto line" in text for text in self.plan("vm").warnings))
 
     def test_bridge_and_vlan(self):
         self.lines("eth0 address=none", "br0 type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1", "eth0.30 type=vlan parent=eth0 vlan=30 address=none", "br30 type=bridge ports=eth0.30 address=none stp=yes", "eth1 address=none")
@@ -315,7 +321,7 @@ class OnAHost(Case):
             (["eth1 type=bridge address=none"], "another interface with this name"),
             (["eth0 address=none"], "netconfig reaches it at 10.0.20.7"),
             (["eth1 address=198.51.100.7/24 gateway=198.51.100.1"], "eth0 has the gateway"),
-            (["eth1 address=none remove=yes"], "only a bridge or a VLAN can be removed"),
+            (["eth1 address=none remove=yes"], "only a bridge, a VLAN or a dummy can be removed"),
             (["a type=vlan parent=b vlan=2 address=none", "b type=vlan parent=a vlan=3 address=none"], "go in a circle"),
         ):
             with self.subTest(lines=lines):
@@ -336,7 +342,7 @@ class OnAHost(Case):
         self.assertEqual(known(new, "ports"), ["eth0", "eth1"])
         self.assertEqual(known(new, "parent"), ["br0", "eth0", "eth1"])
         self.assertEqual(known(new, "gateway")[0], "10.0.20.1")
-        self.assertEqual(known(new, "address"), ["none", "dhcp"])
+        self.assertEqual(known(new, "address"), ["none", "dhcp", "other"])
         self.assertEqual([entry.split("  ")[0] for entry in free_cards(self.config, "vm", self.work.states["vm"], there)], ["eth0", "eth1"])
 
     def test_no_secrets_on_this_computer(self):
@@ -354,6 +360,212 @@ class OnAHost(Case):
         self.assertEqual([step.text for step in old.steps], [step.text for step in self.work.plan("vm").steps])
         self.apply("vm", save=True)
         self.assertIn("wpa-psk very secret", self.host.read("etc/network/interfaces"))
+
+
+MANY = """\
+auto lo
+iface lo inet loopback
+
+#auto lan0
+iface lan0_fixed inet static
+\taddress 10.0.50.2
+\tnetmask 255.255.255.0
+#\tgateway 10.0.50.1
+\tpre-up nameif $IFACE 02:00:00:00:00:01
+
+iface eth0 inet dhcp
+\tpre-up ifdown lan0_fixed 2>/dev/null || exit 0
+
+iface usb0 inet dhcp
+
+#auto wg0
+iface wg0 inet static
+\taddress 10.0.99.2
+\tnetmask 255.255.255.0
+
+\tpre-up  wg-quick up $IFACE || exit 0
+
+\tpost-up ip route add default via 10.0.99.1 dev $IFACE table other || exit 0
+\tpost-down wg-quick down $IFACE || exit 0
+
+iface ap0 inet static
+\taddress 10.0.51.1
+\tnetmask 255.255.255.0
+
+\tpre-up iw phy phy0 interface add ap0 type __ap
+\tpost-up dnsmasq --interface=ap0 --dhcp-option=option:dns-server,10.0.51.1 || exit 0
+\tpost-down iw dev ap0 del || exit 0
+
+auto dum0
+iface dum0 inet static
+\taddress 10.0.100.1
+\tnetmask 255.255.255.0
+
+\tpre-up modprobe dummy
+\tpre-up ip link add $IFACE type dummy || exit 0
+\tpost-up ip rule add from 10.0.100.1 table other || exit 0
+
+\tpre-down ip rule del from 10.0.100.1 table other || exit 0
+\tpost-down ip link del $IFACE || exit 0
+
+auto dum1
+iface dum1 inet static
+\taddress 10.0.101.1
+\tnetmask 255.255.255.0
+\tpre-up modprobe dummy
+\tpre-up ip link add $IFACE type dummy || exit 0
+\tpost-down ip link del $IFACE || exit 0
+"""
+
+
+class ManyKinds(Case):
+    """Dummies, WireGuard, wireless cards, and what comes up by hand only."""
+
+    file = MANY
+
+    def setUp(self):
+        super().setUp()
+
+        for name, kind in (("dum0", ""), ("dum1", ""), ("wg0", "wireguard"), ("wlan0", "wlan")):
+            self.host.card(name, 11, kind)
+
+        # What tells a dummy is only there for one: the file does for the other
+        self.host.write("sys/class/net/dum1/is_dummy", "")
+        self.host.write("etc/wireguard/wg0.conf", "[Interface]\nPrivateKey = not to be seen\nAddress = 10.0.98.2/32, fd00::2/128\n")
+        self.host.write("proc/90/cmdline", "udhcpc\0-i\0eth0\0")
+        self.host.write("ip.json", json.dumps({"addresses": [
+            ["eth0", "10.0.20.7/24"], ["wg0", "10.0.99.2/24"], ["wg0", "10.0.98.2/32"], ["wg0", "fd00::2/128"], ["wlan0", "10.0.60.7/24"], ["dum0", "10.0.100.1/24"], ["dum1", "10.0.101.1/24"],
+        ], "routes": []}))
+
+    def file_now(self):
+        """Return the file of the host."""
+        return self.host.read("etc/network/interfaces")
+
+    def change(self, name, **options):
+        """Change options of a line, None takes one away."""
+        line = next(line for line in self.config.of_kind("interface", "vm") if line.name == name)
+        merged = {key: value for key, value in {**line.options, **options}.items() if value is not None}
+        self.config.put(Line("interface", line.key, merged, line.text))
+
+    def test_import(self):
+        self.assertEqual(self.work.import_switch("vm", ""), [])
+        lines = {line.name: (line.options, line.text) for line in self.config.of_kind("interface", "vm")}
+        self.assertEqual(lines, {
+            "dum0": ({"type": "dummy", "address": "10.0.100.1/24"}, ""),
+            "dum1": ({"type": "dummy", "address": "10.0.101.1/24"}, ""),
+            "eth0": ({"address": "dhcp", "start": "no"}, ""),
+            "wg0": ({"address": "10.0.99.2/24,10.0.98.2/32,fd00::2/128", "start": "no"}, "WireGuard"),
+            "wlan0": ({"address": "other"}, "Wireless"),
+            "lan0_fixed": ({"address": "10.0.50.2/24", "start": "no"}, ""),
+            "usb0": ({"address": "dhcp", "start": "no"}, ""),
+            "ap0": ({"address": "10.0.51.1/24", "start": "no"}, ""),
+        })
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
+        self.assertNotIn("not to be seen", str(self.work.states["vm"].facts))
+
+    def test_change(self):
+        self.work.import_switch("vm", "")
+        before = self.net()[0]
+        self.change("lan0_fixed", address="10.0.52.2/24")
+        self.change("usb0", start="yes")
+        self.assertEqual(self.texts("vm"), ["lan0_fixed: not up now, in /etc/network/interfaces: address 10.0.50.2/24 to 10.0.52.2/24", "usb0: comes up when the host starts"])
+        self.apply("vm")
+        self.assertEqual((self.net()[0], self.file_now(), self.texts("vm")), (before, MANY, []))
+        self.work.save("vm")
+        self.assertEqual(self.file_now(), MANY.replace("address 10.0.50.2", "address 10.0.52.2").replace("iface usb0", "auto usb0\niface usb0"))
+        self.assertEqual(self.texts("vm"), [])
+
+        # A dummy keeps the rows that make it, in their order
+        self.change("dum0", address="10.0.100.2/24")
+        self.assertTrue(any("dum0: commands of it" in text for text in self.plan("vm").warnings))
+        self.apply("vm", save=True)
+        self.assertIn(("dum0", "10.0.100.2/24"), self.net()[0])
+        stanza = self.file_now()
+        stanza = stanza[stanza.index("iface dum0"):stanza.index("auto dum1")]
+        self.assertEqual(stanza, """\
+iface dum0 inet static
+\taddress 10.0.100.2
+\tnetmask 255.255.255.0
+\tpre-up modprobe dummy
+\tpre-up ip link add $IFACE type dummy || exit 0
+\tpost-up ip rule add from 10.0.100.1 table other || exit 0
+\tpre-down ip rule del from 10.0.100.1 table other || exit 0
+\tpost-down ip link del $IFACE || exit 0
+
+""")
+
+        # That of wg-quick does not get into this file
+        self.change("wg0", address="10.0.97.2/24,10.0.98.2/32,fd00::2/128")
+        self.apply("vm", save=True)
+        there = Interfaces({MAIN: self.file_now()})
+        self.assertEqual(there.setup("wg0").addresses, ("10.0.97.2/24",))
+        self.assertIn("wg-quick up $IFACE", self.file_now())
+        self.assertEqual(self.texts("vm"), [])
+
+    def test_new_and_removed(self):
+        self.work.import_switch("vm", "")
+        self.change("dum1", remove="yes")
+        self.change("ap0", remove="yes")
+        self.change("dum0", start="no")
+        self.config.put(read_line("interfaces.conf", "vm/dum2 type=dummy address=10.0.102.1/24", "test"))
+        self.config.put(read_line("interfaces.conf", "vm/br9 type=bridge ports=usb0 address=none start=no", "test"))
+        self.assertEqual(sorted(self.texts("vm")), [
+            "ap0: removed", "br9: new in /etc/network/interfaces, bridge of usb0, no address", "dum0: comes up by hand only, no more when the host starts",
+            "dum1: removed", "dum2: new, dummy, address 10.0.102.1/24",
+        ])
+        self.apply("vm", save=True)
+        self.assertFalse(os.path.exists(self.host.path("sys/class/net/dum1")))
+        self.assertFalse(os.path.exists(self.host.path("sys/class/net/br9")))
+        self.assertIn(("dum2", "10.0.102.1/24"), self.net()[0])
+        there = Interfaces({MAIN: self.file_now()})
+        self.assertEqual(there.names, ["lo", "lan0_fixed", "eth0", "usb0", "wg0", "dum0", "dum2", "br9"])
+        self.assertEqual([there.starts(name) for name in ("dum0", "dum2", "br9")], [False, True, False])
+        self.assertIn("#auto dum0\niface dum0", self.file_now())
+        self.assertEqual(there.setup("dum2"), Setup("dummy", addresses=("10.0.102.1/24",)))
+        self.assertEqual(self.texts("vm"), [])
+
+        # And back: the comment is an auto line again
+        self.change("dum0", start="yes")
+        self.apply("vm", save=True)
+        self.assertIn("\nauto dum0\niface dum0", self.file_now())
+        self.assertNotIn("#auto dum0", self.file_now())
+
+        # The stanza of a bridge that is not up goes with its line
+        line = next(line for line in self.config.of_kind("interface", "vm") if line.name == "br9")
+        self.config.drop(line)
+        self.apply("vm", save=True)
+        self.assertNotIn("br9", self.file_now())
+        self.assertEqual(self.texts("vm"), [])
+
+    def test_goes_back(self):
+        self.work.import_switch("vm", "")
+        before = self.net()
+        self.change("dum1", remove="yes")
+        self.config.put(read_line("interfaces.conf", "vm/dum2 type=dummy address=10.0.102.1/24 mtu=9500", "test"))
+
+        with self.assertRaisesRegex(SwitchError, "as it was before"):
+            self.apply("vm")
+
+        self.undone()
+        self.assertEqual((sorted(self.net()[0]), self.net()[1:]), (sorted(before[0]), before[1:]))
+        self.assertTrue(os.path.exists(self.host.path("sys/class/net/dum1")))
+        self.assertFalse(os.path.exists(self.host.path("sys/class/net/dum2")))
+
+    def test_left_alone(self):
+        self.work.import_switch("vm", "")
+        self.change("wlan0", address="none")
+        self.assertEqual(self.plan("vm").errors, [])
+
+        for manager in ("nm", "networkd"):
+            with self.subTest(manager=manager):
+                self.work.states["vm"].facts["net"]["manager"] = manager
+                self.lines("wlan0 address=none")
+                self.assertIn("another program sets it", self.work.plan("vm").errors[0])
+                self.lines("wlan0 address=other", "dum1 type=dummy address=10.0.101.9/24")
+                plan = self.work.plan("vm")
+                self.assertEqual([step.text for step in plan.steps], ["dum1: address 10.0.101.1/24 to 10.0.101.9/24"])
+                self.assertIn("dummy", "".join(text for text in plan.net.waiting.values() if text))
 
 
 class OtherPrograms(Case):
@@ -423,6 +635,7 @@ class BadLines(Case):
             ("a-name-that-is-long address=none", "at most 15"),
             ("eth0 address=dhcp gateway=10.0.0.1", "DHCP gives its own"),
             ("eth0 address=10.0.0.2/24 gateway=10.0.1.1", "in no network"),
+            ("wlan0 address=other gateway=10.0.0.1", "nothing else goes with it"),
             ("eth0 address=10.0.0.2", "ADDRESS/LENGTH|like 10"),
         ):
             with self.subTest(text=text), self.assertRaisesRegex(ConfigError, wrong):

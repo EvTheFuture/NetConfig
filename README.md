@@ -419,11 +419,24 @@ vm1/br0       type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1
 vm1/eth0.30   type=vlan parent=eth0 vlan=30 address=none
 vm1/br30      type=bridge ports=eth0.30 address=none stp=yes            Guests
 vm1/eth1      address=dhcp mtu=1500
+vm1/dummy0    type=dummy address=10.0.40.1/24                           No cable, only an address
+vm1/usb0      address=dhcp start=no                                     Only at times, with ifup
+vm1/wg0       address=10.0.99.1/24 start=no                             WireGuard
+vm1/wlan0     address=other                                             Wireless, set by iwd
 ```
 
 `address=` is always there: one or more with the length of the network, `dhcp`
 or `none`. A port of a bridge has none, the bridge has it. There are also `dns=`
-and, on a bridge or a VLAN, `remove=yes`.
+and, on what `type=` makes, `remove=yes`.
+
+`address=other` leaves an interface to the program that sets it, like iwd,
+wg-quick or hostapd. The line is there to see it and to describe it.
+
+`start=` is for hosts with `/etc/network/interfaces`: `no` is an interface that
+comes up by hand only, `yes` one that comes up with the host. While one with
+`start=no` is not up, or its card is not there, only its stanza in the file is
+changed. So there can be several of them for one card, like one with a fixed
+address and one with DHCP. `remove=yes` takes such a stanza out of the file.
 
 `I` takes the interfaces of a host into the files, `p` should then show
 nothing to change. **Do that first.**
@@ -446,14 +459,18 @@ start:
   refused.
 - The first save keeps a file as it was in `/etc/netconfig/before`. A file that
   someone else changed after the deploy is not written.
-- A bridge or VLAN made here is removed with its line. Others only with
+- A bridge, VLAN or dummy made here is removed with its line. Others only with
   `remove=yes`, cards never.
 - Commands in the file (`up`, `pre-up`, `post-down`) stay, and so do comments.
   If the setup uses those to load a firewall of its own, that one still runs
   next to the rules made here.
-- Left alone: WireGuard and other tunnels, bonds, wireless cards, routes other
-  than the gateway, and the interfaces of containers and virtual machines. A
-  bridge keeps the ports those have in it.
+  When such a command still has an address that a change takes away, a warning
+  says so: it has to be changed there.
+- Of WireGuard, bonds and wireless cards only the address is set here, when
+  they are in `/etc/network/interfaces`. Keys and peers stay in
+  `/etc/wireguard`, networks and passwords with iwd, wpa_supplicant or hostapd.
+- Left alone: routes other than the gateway, and the interfaces of containers
+  and virtual machines. A bridge keeps the ports those have in it.
 - If the setup uses a bridge that sorts VLANs itself (`bridge-vlan-aware`), the
   rows for that stay in `/etc/network/interfaces`, but nothing here sets them.
 - With systemd-networkd and NetworkManager, an interface that is changed here
@@ -867,8 +884,9 @@ switch is asked. The address, QoS and the other settings are not.
   in the user land of Alpine 3.25, with systemd-networkd 262 and with
   NetworkManager 1.58. Not tried: VLANs on a real card, an address from a real
   DHCP server, IPv6, the ifupdown of Debian and that of Proxmox, and a restart.
-- On Linux hosts: bonds, wireless cards, tunnels like WireGuard, and routes
-  other than the gateway.
+- On Linux hosts: the keys and peers of WireGuard, the networks of wireless
+  cards, the ports of bonds, and routes other than the gateway.
+- Dummy interfaces and `start=` have run against a stand-in only.
 - The firewall of Linux hosts has not been used on a real host. Its rules were
   tried with real packets against those that OpenWrt 25.12 makes of the same
   lines, over IPv4. Times were tried with real packets here, on OpenWrt only
