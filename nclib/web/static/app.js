@@ -1734,9 +1734,9 @@
         const router = ROUTERS.includes(members()[0].kind);
         const wanted = {};
 
-        // A Linux host has no ports here, only its firewall
+        // A Linux host has no ports with VLANs here
         if (members()[0].kind === "linux" && (view.tab === "ports" || view.tab === "table")) {
-            view.tab = "zone";
+            view.tab = "interface";
         }
 
         const newest = latest("device");
@@ -2404,7 +2404,7 @@
         const known = state.data.groups.map((entry) => ({ value: entry.name, text: plural(entry.vlans.length, "VLAN") }));
         const input = combo("Group", one.groups[0], known);
         const self = box(`Import ${name}`, [
-            el("p", "dim", linux ? "What netconfig made there goes into the files, when it is not in them. Nothing is changed on it." : "It is asked for its VLANs and ports" + (router ? ", networks, WiFi, tunnels and firewall" : "") + ", and they go into the files. Nothing is changed on it."),
+            el("p", "dim", linux ? "Its interfaces, and the firewall that netconfig made there, go into the files, when they are not in them. Nothing is changed on it." : "It is asked for its VLANs and ports" + (router ? ", networks, WiFi, tunnels and firewall" : "") + ", and they go into the files. Nothing is changed on it."),
             linux ? null : group("The VLAN group its VLANs go into", input, router ? "Empty: no VLANs are taken" : "A new name makes a new group"),
         ].filter(Boolean), [
             ["Import", "primary", async () => await start("/api/import", { name, group: input.value() }, true, self.wrong) ? undefined : false],
@@ -2911,8 +2911,9 @@
             return;
         }
 
-        const short = kind === "radio" ? combo("Name", form.name, form.names) : textInput(form.name);
-        const shortValue = () => (kind === "radio" ? short.value() : short.value.trim());
+        const listed = kind === "radio" || form.names.length > 0;
+        const short = listed ? combo("Name", form.name, form.names) : textInput(form.name);
+        const shortValue = () => (listed ? short.value().trim() : short.value.trim());
         const text = textInput(form.text);
         const fields = [];
         const inputs = {};
@@ -2998,6 +2999,8 @@
                 [`Remove it from ${devices} too`, "danger", remove(true)],
                 ["Only forget it here", "", remove(false)],
             ], { careful: true });
+        } else if (Object.values(one.devices).includes("card")) {
+            box(`Remove ${one.key}?`, [el("p", "", "It is a card, which stays as it is set now. Only the line here goes, and netconfig leaves it alone then. To take its address away give it the address none.")], [["Remove", "danger", remove(false)]], { careful: true });
         } else {
             box(`Remove ${one.key}?`, [el("p", "", devices ? `The next deploy removes it from ${devices}.` : "It is on no device, as far as is known.")], [["Remove", "danger", remove(false)]], { careful: true });
         }

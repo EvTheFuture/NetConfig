@@ -1,0 +1,805 @@
+"""The interfaces of a Linux host: cards, VLANs and bridges.
+
+What the host runs is changed at once. What it has after a restart is in files
+of the program that sets its network, and those are only written by a save:
+
+    ifupdown    /etc/network/interfaces, see ifupdown.py. Until then only the
+                kernel knows a change, it is made with ip
+    networkd    a .network and a .netdev file for each interface
+    nm          NetworkManager: a connection for each interface
+    none        not known here: a change holds until the next restart
+
+The files for networkd and NetworkManager are first put into /run, where both
+look too, and which is empty after a restart.
+"""
+
+import base64
+import dataclasses
+import ipaddress
+import re
+import shlex
+import uuid
+
+from .ifupdown import MAIN, Interfaces, Setup, with_size
+from .lines import Line
+from .model import ConfigError
+from .plan import Step
+from .routes import split_address
+
+LABELS = {"ifupdown": MAIN, "networkd": "systemd-networkd", "nm": "NetworkManager", "none": "not known"}
+NETWORKD = "/etc/systemd/network/05-netconfig-"
+NM = "/etc/NetworkManager/system-connections/netconfig-"
+
+# Containers and virtual machines make these, they come and go with them
+OTHERS = re.compile(r"docker\d*|br-[0-9a-f]{12}|(virbr|lxcbr|lxdbr|incusbr|cni|podman|vnet|tap|tun|veth|fwbr|fwpr|fwln)\S*")
+KINDS = ("card", "vlan", "bridge")
+
+
+def run_path(path):
+    """Return where a file is until it is saved.
+
+    For networkd the first name counts, whatever the directory is.
+    """
+    return path.replace(NETWORKD, "/run/systemd/network/04-netconfig-").replace(NM, "/run/NetworkManager/system-connections/netconfig-")
+
+
+def decoded(text):
+    """Return a file that came as base64, with an end to its last line."""
+    text = base64.b64decode(text).decode("utf-8", "surrogateescape")
+    return text if not text or text.endswith("\n") else text + "\n"
+
+
+def read_facts(parts):
+    """Return what the parts of the answer of a host say about its network."""
+    links, gateways, dhcp = {}, {}, set()
+    seen = {}
+
+    for row in parts["links"].splitlines():
+        name, kind, parent, vid, master, mtu, flags, stp = row.split("|")
+        links[name] = {"kind": kind or "other", "parent": parent, "vid": int(vid or 0), "master": master, "mtu": mtu, "up": bool(int(flags or "0", 16) & 1), "stp": stp not in ("", "0")}
+
+    # Like "2: eth0    inet ADDRESS/LENGTH brd ... scope global dynamic eth0"
+    for row in parts["addresses"].splitlines():
+        words = row.replace("\\", " ").split()
+
+        if len(words) < 4 or words[2] not in ("inet", "inet6") or "link" in words[4:]:
+            continue
+
+        name = words[1].partition("@")[0]
+
+        if words[2] == "inet" and "dynamic" in words:
+            dhcp.add(name)
+        elif words[2] == "inet" or not {"dynamic", "temporary", "mngtmpaddr"} & set(words):
+            address = with_size(words[3])
+            seen.setdefault(name, []).extend([address] if address else [])
+
+    for row in parts["clients"].splitlines():
+        dhcp |= set(row.split()[1:]) & set(links)
+
+    # Like "default via GATEWAY dev eth0 proto static"
+    for row in parts["routes"].splitlines():
+        words = row.split()
+
+        if words[:2] == ["default", "via"] and "dev" in words and not {"ra", "dhcp"} & set(words) and words[2] not in gateways.get(words[words.index("dev") + 1], []):
+            gateways.setdefault(words[words.index("dev") + 1], []).append(words[2])
+
+    files = {name[5:]: decoded(text) for name, text in parts.items() if name.startswith("file ")}
+    waiting = {name[8:]: decoded(text) for name, text in parts.items() if name.startswith("waiting ")}
+    waiting.update({name[5:]: None for name in parts if name.startswith("gone ")})
+    here = parts["here"].split()
+    return {
+        "manager": parts["manager"].strip() or "none",
+        "links": links,
+        "addresses": {name: [] if name in dhcp and name in links else its for name, its in seen.items()},
+        "gateways": gateways,
+        "dhcp": sorted(dhcp),
+        "files": files,
+        "waiting": waiting,
+        "made": parts["made"].split(),
+        "saved": parts["savedmade"].split(),
+        "connections": dict(row.split(" ", 1) for row in parts["connections"].splitlines() if " " in row),
+        "here": here[2] if len(here) > 2 else "",
+        "sum": parts["netsum"].strip(),
+    }
+
+
+def is_other(name):
+    """Tell whether an interface belongs to containers or virtual machines."""
+    return bool(OTHERS.fullmatch(name))
+
+
+def live(net):
+    """Return how the interfaces of a host are now."""
+    found = {}
+
+    for name, link in net["links"].items():
+        dhcp = name in net["dhcp"]
+        ports = tuple(other for other, its in net["links"].items() if its["master"] == name)
+        found[name] = Setup(link["kind"], ports, link["parent"], link["vid"], tuple(net["addresses"].get(name, ())), dhcp, () if dhcp else tuple(net["gateways"].get(name, ())), (), link["mtu"], link["stp"])
+
+    return found
+
+
+def setup_of(line):
+    """Return what a line of the files asks for."""
+    fixed = line["address"] not in ("dhcp", "none", "")
+    addresses = tuple(str(ipaddress.ip_interface(one)) for one in line.list("address")) if fixed else ()
+    return Setup(line["type"] or "card", tuple(dict.fromkeys(line.list("ports"))), line["parent"], int(line["vlan"] or 0), addresses, line["address"] == "dhcp", tuple(line.list("gateway")), tuple(line.list("dns")), line["mtu"], bool(line["stp"]))
+
+
+def words_of(one):
+    """Return how an interface is, in words."""
+    words = []
+
+    if one.kind == "bridge":
+        words += [f"bridge of {', '.join(one.ports) or 'nothing yet'}"] + ["with STP"] * one.stp
+    elif one.kind == "vlan":
+        words.append(f"VLAN {one.vid} on {one.parent}")
+
+    words.append("address by DHCP" if one.dhcp else f"address {', '.join(one.addresses)}" if one.addresses else "no address")
+    words += [f"gateway {', '.join(one.gateways)}"] if one.gateways else []
+    return words + ([f"MTU {one.mtu}"] if one.mtu else [])
+
+
+def q(*words):
+    """Return words for a shell."""
+    return " ".join(shlex.quote(str(word)) for word in words)
+
+
+class Live:
+    """The commands that make an interface of the kernel another one."""
+
+    def __init__(self, now, want):
+        """NOW and WANT are Setups by name, None in WANT is for one that goes."""
+        self.now = now
+        self.want = want
+
+        # One that has to be made of something else is made again
+        self.fresh = [name for name, one in want.items() if one and (name not in now or (one.kind == "vlan" and (now[name].parent, now[name].vid) != (one.parent, one.vid)))]
+        self.gone = [name for name, one in want.items() if one is None and name in now]
+
+    def was(self, name):
+        """Return how an interface is before its addresses are set."""
+        return Setup() if name in self.fresh else self.now[name]
+
+    def make(self):
+        """Return the commands."""
+        rows = [f"r ip link del dev {q(name)}" for name in self.fresh if name in self.now]
+
+        for name in self.fresh:
+            one = self.want[name]
+            rows.append(f"r ip link add name {q(name)} type bridge" if one.kind == "bridge" else f"r ip link add link {q(one.parent)} name {q(name)} type vlan id {one.vid}")
+
+            if not one.addresses and not one.dhcp:
+                # The host itself takes no address from what is on it
+                rows.append(f"echo 0 2>/dev/null >/proc/sys/net/ipv6/conf/{q(name)}/accept_ra")
+
+        wanted = {name: one for name, one in self.want.items() if one}
+
+        for name, one in wanted.items():
+            if one.kind == "bridge" and one.stp != self.was(name).stp:
+                rows.append(f"r stp {q(name)} {int(one.stp)}")
+
+            if one.mtu and one.mtu != self.was(name).mtu:
+                rows.append(f"r ip link set dev {q(name)} mtu {one.mtu}")
+
+            rows += self.away(name, one)
+
+        for name, one in wanted.items():
+            rows += self.members(name, one)
+
+        rows += [f"r ip link set dev {q(name)} up" for name in wanted]
+
+        for name, one in wanted.items():
+            old = self.was(name)
+            rows += [f"r ip addr add {q(address)} dev {q(name)}" for address in one.addresses if old.dhcp or address not in old.addresses]
+
+        # The interface that gives up the way out must not take the new one
+        for name, one in wanted.items():
+            rows += [f"r ip {'-6 ' if ':' in gateway else ''}route replace default via {q(gateway)} dev {q(name)}" for gateway in one.gateways]
+            rows += [f"dhcp_start {q(name)}"] if one.dhcp and not self.was(name).dhcp else []
+
+        return rows + [f"r ip link del dev {q(name)}" for name in self.gone]
+
+    def away(self, name, one):
+        """Return the commands that take addresses and the gateway away."""
+        old = self.was(name)
+        rows = [f"ip {'-6 ' if ':' in gateway else ''}route del default via {q(gateway)} dev {q(name)} 2>/dev/null" for gateway in old.gateways if gateway not in one.gateways]
+
+        if old.dhcp and not one.dhcp:
+            return rows + [f"dhcp_stop {q(name)}"]
+
+        return rows + [f"r ip addr del {q(address)} dev {q(name)}" for address in old.addresses if address not in one.addresses]
+
+    def members(self, name, one):
+        """Return the commands for the ports of a bridge."""
+        if one.kind != "bridge":
+            return []
+
+        rows = []
+
+        for port in one.ports:
+            if port in self.fresh or self.now.get(name) is None or name in self.fresh or port not in self.now[name].ports:
+                rows += [f"r ip link set dev {q(port)} master {q(name)}", f"r ip link set dev {q(port)} up"]
+
+        for port in self.was(name).ports:
+            taken = any(port in other.ports for its, other in self.want.items() if other and its != name)
+
+            if port not in one.ports and not taken and port not in self.gone and port not in self.fresh and not is_other(port):
+                rows.append(f"r ip link set dev {q(port)} nomaster")
+
+        return rows
+
+
+# The files of networkd and NetworkManager
+
+
+def networkd_files(name, one, all_of):
+    """Return the files of one interface for systemd-networkd."""
+    files = {}
+
+    if one.kind == "bridge":
+        files[f"{NETWORKD}{name}.netdev"] = f"[NetDev]\nName={name}\nKind=bridge\n\n[Bridge]\nSTP={'yes' if one.stp else 'no'}\n"
+    elif one.kind == "vlan":
+        files[f"{NETWORKD}{name}.netdev"] = f"[NetDev]\nName={name}\nKind=vlan\n\n[VLAN]\nId={one.vid}\n"
+
+    rows = ["[Match]", f"Name={name}", ""]
+
+    if one.mtu:
+        rows += ["[Link]", f"MTUBytes={one.mtu}", ""]
+
+    rows.append("[Network]")
+    master = next((other for other, its in all_of.items() if its and name in its.ports), "")
+    rows += [f"VLAN={other}" for other, its in all_of.items() if its and its.kind == "vlan" and its.parent == name]
+
+    if master:
+        rows += [f"Bridge={master}"]
+    elif one.dhcp:
+        rows += ["DHCP=yes"]
+
+    if one.addresses:
+        rows += [f"Address={address}" for address in one.addresses] + [f"Gateway={gateway}" for gateway in one.gateways]
+    elif not one.dhcp:
+        rows += ["LinkLocalAddressing=no", "IPv6AcceptRA=no"]
+
+    rows += [f"DNS={server}" for server in one.dns]
+
+    if one.kind == "bridge":
+        # A bridge without a port that is up keeps its address
+        rows += ["ConfigureWithoutCarrier=yes"]
+
+    files[f"{NETWORKD}{name}.network"] = "\n".join(rows) + "\n"
+    return files
+
+
+def nm_uuid(name):
+    """Return the id of the connection of an interface, always the same."""
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{name}.netconfig.invalid"))
+
+
+def nm_files(name, one, all_of):
+    """Return the file of one interface for NetworkManager."""
+    kind = {"card": "ethernet"}.get(one.kind, one.kind)
+    rows = ["[connection]", f"id=netconfig-{name}", f"uuid={nm_uuid(name)}", f"type={kind}", f"interface-name={name}", "autoconnect-priority=100"]
+    master = next((other for other, its in all_of.items() if its and name in its.ports), "")
+
+    # The older words for controller and port, which every version knows
+    rows += [f"master={master}", "slave-type=bridge"] if master else []
+    rows += ["autoconnect-slaves=1"] if one.kind == "bridge" else []
+
+    if one.mtu:
+        rows += ["", "[ethernet]", f"mtu={one.mtu}"]
+
+    if one.kind == "bridge":
+        rows += ["", "[bridge]", f"stp={'true' if one.stp else 'false'}"]
+    elif one.kind == "vlan":
+        rows += ["", "[vlan]", "flags=1", f"id={one.vid}", f"parent={one.parent}"]
+
+    if master:
+        return {f"{NM}{name}.nmconnection": "\n".join(rows) + "\n"}
+
+    for section, sign in (("ipv4", False), ("ipv6", True)):
+        mine = [address for address in one.addresses if (":" in address) == sign]
+        gateway = next((address for address in one.gateways if (":" in address) == sign), "")
+        servers = [server for server in one.dns if (":" in server) == sign]
+        method = "manual" if mine and not sign else "auto" if mine or one.dhcp or (sign and one.addresses) else "disabled"
+        rows += ["", f"[{section}]", f"method={method}"]
+        rows += [f"address{number}={address}{f',{gateway}' if number == 1 and gateway else ''}" for number, address in enumerate(mine, 1)]
+        rows += [f"dns={';'.join(servers)};"] if servers and method != "disabled" else []
+
+    return {f"{NM}{name}.nmconnection": "\n".join(rows) + "\n"}
+
+
+WRITERS = {"networkd": networkd_files, "nm": nm_files}
+
+
+@dataclasses.dataclass
+class NetChange:
+    """What the driver runs on the host: to change it, and to go back."""
+
+    do: str = ""
+    back: str = ""
+
+    # What a save writes, by path; None is for a file that goes
+    waiting: dict = dataclasses.field(default_factory=dict)
+
+    # The interfaces that netconfig made there
+    made: list = dataclasses.field(default_factory=list)
+
+
+def put_file(path, text):
+    """Return the command that writes a file, or removes it."""
+    if text is None:
+        return f"rm -f {q(path)}"
+
+    # As base64 no letter of it means anything to a shell
+    data = base64.b64encode(text.encode("utf-8", "surrogateescape")).decode("ascii")
+    return f"( umask 022; mkdir -p {q(path.rpartition('/')[0])} ); echo {data} | base64 -d >{q(path)}; chmod {'600' if 'NetworkManager' in path else '644'} {q(path)}"
+
+
+class NetPlan:
+    """The interfaces of one host. It adds to the plan of the host."""
+
+    def __init__(self, switch, config, state, plan):
+        self.switch = switch
+        self.plan = plan
+        self.net = state.facts.get("net")
+        self.lines = {line.name: line for line in config.of_kind("interface", switch.name)}
+        self.change = None
+        self.now = live(self.net) if self.net else {}
+        self.manager = self.net["manager"] if self.net else "none"
+        self.want = {}
+
+        # The lines of the files by interface, and ports that have none
+        self.about = {}
+
+    def wrong(self, line, text):
+        """Add an error that is about a line of the files."""
+        self.plan.errors.append(text)
+        self.plan.wrong[line.key] = text
+
+    def make(self):
+        """Add what is different to the plan."""
+        if not self.net:
+            if self.lines:
+                self.plan.errors.append("its interfaces were not read yet: ask it again")
+
+            return
+
+        self.wanted()
+
+        if self.plan.errors:
+            return
+
+        self.ports_without_a_line()
+
+        if self.plan.errors or not (self.want or self.net["saved"]):
+            return
+
+        self.want = self.in_order()
+
+        if self.plan.errors:
+            return
+
+        differs = {name: self.differs(name, one) for name, one in self.want.items()}
+        touched = {name: self.want[name] for name, words in differs.items() if words}
+        made = [name for name in dict.fromkeys(self.net["made"] + [name for name in touched if name not in self.now]) if self.want.get(name) and self.want[name].kind != "card"]
+        target = self.target(touched, made)
+
+        for name, words in differs.items():
+            if words:
+                self.step(name, words)
+
+        self.reachable()
+
+        # A setting that only the files have, or that was not saved yet
+        old = self.texts_now()
+        extra = sorted(path for path in {*target, *old} if (target.get(path) or "") != (old.get(path) or ""))
+
+        if extra and not touched:
+            self.only_files(old, target)
+
+        if not self.plan.steps and not extra:
+            self.notes()
+            return
+
+        waiting = {path: target.get(path) for path in {*target, *self.net["files"]} if (target.get(path) or None) != (self.net["files"].get(path) or None)}
+        self.change = NetChange(*self.commands(touched, target), waiting, made)
+        self.notes()
+
+    # What is wanted
+
+    def wanted(self):
+        """Collect what the lines ask for, and look at each one."""
+        for name, line in self.lines.items():
+            now = self.now.get(name)
+            kind = line["type"] or "card"
+            self.about[name] = line.key
+
+            if now:
+                self.plan.found[line.key] = "card" if now.kind not in ("bridge", "vlan") else "own" if name in self.net["made"] else "there"
+
+            if line.removed:
+                if now and now.kind not in ("bridge", "vlan"):
+                    self.wrong(line, f"{name}: only a bridge or a VLAN can be removed, address=none takes its addresses away")
+                elif now:
+                    self.want[name] = None
+
+                continue
+
+            if not now and kind == "card":
+                self.wrong(line, f"{name}: there is no such interface (type=bridge or type=vlan makes one)")
+            elif now and kind == "card" and now.kind in ("bridge", "vlan", "wlan"):
+                self.wrong(line, f"{name}: it is a {'wireless card, those are not set here' if now.kind == 'wlan' else f'{now.kind} there, so its line needs type={now.kind}'}")
+            elif now and kind != "card" and now.kind != kind:
+                self.wrong(line, f"{name}: there is another interface with this name already ({now.kind})")
+            elif self.manager == "ifupdown" and self.text().odd(name):
+                self.wrong(line, f"{name}: {MAIN} has {self.text().odd(name)} for it, that is not handled here")
+            else:
+                self.want[name] = setup_of(line)
+
+        # What a line made goes with it
+        for name in self.net["made"]:
+            if name not in self.lines and name in self.now and self.now[name].kind in ("bridge", "vlan"):
+                self.want[name] = None
+
+        self.together()
+
+    def text(self):
+        """Return the interfaces file as it is after a save."""
+        return Interfaces({path: text for path, text in self.texts_now().items() if text is not None})
+
+    def texts_now(self):
+        """Return the files with what waits for a save."""
+        found = {**self.net["files"], **self.net["waiting"]}
+        return {path: text for path, text in found.items() if text is not None}
+
+    def together(self):
+        """Look at how the lines fit together."""
+        masters = {}
+        ways = {}
+
+        for name, one in self.want.items():
+            if not one:
+                continue
+
+            line = self.lines[name]
+
+            for other in (*one.ports, *([one.parent] if one.parent else [])):
+                if other in self.want and self.want[other] is None or other not in self.want and other not in self.now:
+                    self.wrong(line, f"{name}: there is no interface {other}")
+
+            for port in one.ports:
+                its = self.want.get(port) if port in self.want else self.now.get(port)
+
+                if port in masters:
+                    self.wrong(line, f"{name}: {port} is in {masters[port]} already")
+                elif its and its.kind == "bridge":
+                    self.wrong(line, f"{name}: {port} is a bridge, that cannot be a port of another one")
+                elif its and (its.addresses or its.dhcp):
+                    self.wrong(line, f"{name}: {port} has an address ({', '.join(its.addresses) or 'by DHCP'}), which does nothing in a bridge. Give {port} address=none, and {name} the address and the gateway")
+
+                masters[port] = name
+
+            for gateway in one.gateways:
+                version = ":" in gateway
+
+                if version in ways:
+                    self.wrong(line, f"{name}: {ways[version]} has a gateway already, a host has one")
+
+                ways[version] = name
+
+        # The way out can be on an interface that has no line
+        for name, one in self.now.items():
+            for gateway in one.gateways:
+                if name not in self.want and ways.get(":" in gateway) and not is_other(name):
+                    self.wrong(self.lines[ways[":" in gateway]], f"{ways[':' in gateway]}: {name} has the gateway {gateway} already, and is not in the files. Take it into them first")
+
+    def ports_without_a_line(self):
+        """Take care of ports that are in no line, and of those set free."""
+        ports = {port for one in self.want.values() if one for port in one.ports}
+        ports |= {port for name in self.want for port in (self.now[name].ports if name in self.now and self.now[name].kind == "bridge" else ())}
+
+        for port in sorted(ports - set(self.want)):
+            now = self.now.get(port)
+
+            if now and now.kind == "card" and not now.addresses and not now.dhcp and not is_other(port):
+                self.want[port] = Setup()
+            elif now and now.kind in KINDS and self.manager in WRITERS and not is_other(port) and self.moved(port):
+                self.plan.errors.append(f"{port} goes into another bridge or out of one, so it needs a line of its own: take it into the files first")
+
+        # The file of the interface under a VLAN names the VLAN too
+        if self.manager == "networkd":
+            for name, one in self.want.items():
+                if one and one.kind == "vlan" and one.parent not in self.want and self.differs(name, one):
+                    self.plan.errors.append(f"{name}: {one.parent} needs a line of its own, as its file names the VLANs on it: take it into the files first")
+
+    def moved(self, port):
+        """Tell whether a port gets into another bridge than it is in."""
+        after = next((name for name, one in self.want.items() if one and port in one.ports), "")
+        return after != next((name for name, one in self.now.items() if port in one.ports), "")
+
+    def in_order(self):
+        """Return what is wanted, each one after what it is made of."""
+        found = {}
+
+        def add(name, inside=()):
+            """Add an interface, after those under it."""
+            if name in inside:
+                raise ConfigError(f"{' on '.join((*inside, name))}: they go in a circle")
+
+            one = self.want.get(name)
+
+            for other in (*one.ports, *([one.parent] if one.parent else [])) if one else ():
+                if other in self.want and other not in found:
+                    add(other, (*inside, name))
+
+            found[name] = one
+
+        try:
+            for name in self.want:
+                if name not in found:
+                    add(name)
+        except ConfigError as error:
+            self.plan.errors.append(str(error))
+
+        return found
+
+    # What is different
+
+    def runs(self, name):
+        """Return the text of the file of networkd or NetworkManager for it."""
+        end = f"netconfig-{name}." + ("network" if self.manager == "networkd" else "nmconnection")
+        return next((text for path, text in self.texts_now().items() if path.endswith(end)), "")
+
+    def differs(self, name, one):
+        """Return what of a running interface has to change, in words."""
+        now = self.now.get(name)
+
+        if one is None:
+            return ["removed"]
+
+        if not now:
+            return ["new", *words_of(one)]
+
+        words = []
+        ports = [port for port in now.ports if port in one.ports or not is_other(port)]
+
+        if one.kind == "vlan" and (now.parent, now.vid) != (one.parent, one.vid):
+            words.append(f"VLAN {now.vid} on {now.parent} to {one.vid} on {one.parent}")
+
+        if one.kind == "bridge" and set(ports) != set(one.ports):
+            words.append(f"ports {', '.join(ports) or '-'} to {', '.join(one.ports) or '-'}")
+
+        if one.kind == "bridge" and now.stp != one.stp:
+            words.append(f"STP {'on' if one.stp else 'off'}")
+
+        # Without a DHCP server there is no address yet, but it asks for one
+        asks = now.dhcp or one.dhcp and re.search(r"^(DHCP=yes|method=auto)$", self.runs(name), re.MULTILINE)
+
+        if bool(asks) != one.dhcp or (not one.dhcp and set(now.addresses) != set(one.addresses)):
+            words.append(f"address {'by DHCP' if asks else ', '.join(now.addresses) or 'none'} to {'by DHCP' if one.dhcp else ', '.join(one.addresses) or 'none'}")
+
+        if not one.dhcp and set(now.gateways) != set(one.gateways):
+            words.append(f"gateway {', '.join(now.gateways) or 'none'} to {', '.join(one.gateways) or 'none'}")
+
+        return words + ([f"MTU {now.mtu} to {one.mtu}"] if one.mtu and one.mtu != now.mtu else [])
+
+    def step(self, name, words):
+        """Add a change."""
+        self.plan.steps.append(Step("net", f"{name}: {', '.join(words)}", 0, about=self.about.get(name, "")))
+
+    def only_files(self, old, target):
+        """Say what a save would write, where the host runs as it should."""
+        if self.manager == "ifupdown":
+            there = Interfaces(old)
+
+            for name, one in self.want.items():
+                if one and name in self.about and not there.same(name, one):
+                    self.step(name, [f"it runs like that, but {MAIN} says something else: a save writes it there" if there.setup(name) else f"it runs like that, but is not in {MAIN}: a save writes it there"])
+
+            for name in there.names:
+                if name not in Interfaces(target).names:
+                    self.step(name, [f"is still in {MAIN}: a save removes it there"])
+
+            if not self.plan.steps:
+                self.step("the interfaces", [f"their order in {MAIN}: a save writes it there"])
+        else:
+            for name in dict.fromkeys(re.sub(r"^.*/(05-)?netconfig-|\.[a-z]+$", "", path) for path in sorted({*old, *target}) if old.get(path) != target.get(path)):
+                self.step(name, [f"other settings in {LABELS[self.manager]}"])
+
+    # The files
+
+    def target(self, touched, made):
+        """Return the files as they are after a save, by path."""
+        texts = self.texts_now()
+        gone = [name for name in dict.fromkeys([*self.net["made"], *self.net["saved"], *self.want]) if name not in made and self.want.get(name) is None and (name in self.want or name not in self.now)]
+
+        if self.manager == "ifupdown":
+            text = Interfaces(texts)
+
+            for name in gone:
+                text.remove(name)
+
+            for name, one in self.want.items():
+                # A port without a line needs none in the file: its bridge does it
+                if one and (name in self.about or text.setup(name)):
+                    text.put(name, one)
+
+            return text.texts()
+
+        if self.manager not in WRITERS:
+            return {}
+
+        found = {path: text for path, text in texts.items() if not any(re.search(rf"netconfig-{re.escape(name)}\.[a-z]+$", path) for name in gone)}
+
+        for name, one in self.want.items():
+            # What another file sets as it shall be stays with that one
+            under = any(other in touched and its and (name in its.ports or its.parent == name) for other, its in self.want.items())
+
+            if one and (name in touched or under or self.runs(name)):
+                found.update(WRITERS[self.manager](name, one, self.want))
+
+        return found
+
+    # The commands
+
+    def commands(self, touched, target):
+        """Return the commands that change the host, and those that go back."""
+        before = {name: self.now.get(name) for name in touched}
+
+        if self.manager not in WRITERS:
+            after = {**self.now, **{name: one for name, one in touched.items() if one}}
+            after = {name: one for name, one in after.items() if touched.get(name, True)}
+            return "\n".join(Live(self.now, touched).make()), "\n".join(self.lenient(Live(after, before).make()))
+
+        old = self.texts_now()
+        changed = sorted(path for path in {*old, *target} if old.get(path) != target.get(path))
+        fresh = [name for name, one in touched.items() if one and name not in self.now]
+        gone = [name for name, one in touched.items() if one is None]
+        names = [name for name in self.want if any(path.rpartition("netconfig-")[2].rpartition(".")[0] == name for path in changed)]
+        make = self.networkd if self.manager == "networkd" else self.nm
+        do = [self.run_file(path, target.get(path)) for path in changed] + make(changed, names, fresh, gone)
+
+        # What waits in /run already is put back, else only the file of /etc holds
+        back = [put_file(run_path(path), self.net["waiting"].get(path) if path in self.net["waiting"] else None) for path in changed]
+        return "\n".join(do), "\n".join(back + make(changed, names, gone, fresh, True))
+
+    @staticmethod
+    def lenient(rows):
+        """Return commands of which one that fails does not matter."""
+        return [row[2:] if row.startswith("r ") else row for row in rows]
+
+    def run_file(self, path, text):
+        """Return the command that puts a file into /run, for one that goes too."""
+        if text is None and self.manager == "nm" and path in self.net["files"]:
+            # The saved one must not start by itself again
+            text = self.net["files"][path].replace("[connection]\n", "[connection]\nautoconnect=false\n", 1)
+
+        return put_file(run_path(path), text)
+
+    @staticmethod
+    def networkd(_, names, fresh, gone, __=False):
+        """Return the commands that let systemd-networkd take its files."""
+        rows = ["r networkctl reload"] + [f"there {q(name)}" for name in fresh]
+        rows += [f"ip link del dev {q(name)} 2>/dev/null" for name in gone]
+        return rows + [f"limited networkctl reconfigure {q(name)}" for name in names if name not in gone]
+
+    def nm(self, changed, names, _, gone, back=False):
+        """Return the commands that let NetworkManager take its files."""
+        rows = ["r nmcli connection reload"]
+        rows += [f"limited nmcli connection load {q(run_path(path))}" for path in changed if not back]
+        rows += [f"limited nmcli connection down {nm_uuid(name)}; ip link del dev {q(name)} 2>/dev/null" for name in gone]
+
+        # A bridge is there before its ports go into it
+        for name in sorted(names, key=lambda name: not (self.want[name] and self.want[name].kind == "bridge")):
+            if name in gone:
+                continue
+
+            known = self.net["connections"].get(name) if back else nm_uuid(name)
+            rows.append(f"limited nmcli -w 20 connection up uuid {q(known)}" if known else f"limited nmcli -w 20 device connect {q(name)}")
+
+        return rows
+
+    # What to tell
+
+    def after(self):
+        """Return the addresses of the host after the change, by interface."""
+        found = {name: one for name, one in self.now.items() if name not in self.want}
+        found.update({name: one for name, one in self.want.items() if one})
+        return found
+
+    def reachable(self):
+        """Look if netconfig still gets there."""
+        # If the setup uses sudo, we need to go by the address in switches.conf:
+        # sudo does not pass on where the connection came in
+        address = self.net["here"] or split_address(self.switch.address)[0]
+        after = self.after()
+
+        def on(setups):
+            """Return the interface that has the address."""
+            return next((name for name, one in setups.items() if any(its.partition("/")[0] == address for its in one.addresses)), "")
+
+        before = on(self.now)
+
+        if address and before and not on(after):
+            if any(one.dhcp and not self.now.get(name, Setup()).dhcp for name, one in after.items()):
+                self.plan.warnings.append(f"netconfig reaches it at {address}, which goes. If DHCP gives another one, the host takes the change back")
+            else:
+                self.plan.errors.append(f"netconfig reaches it at {address}, and no interface would have that any more. Add the new address first, let netconfig use that one, then remove the old one")
+        elif address and before and on(after) != before:
+            self.plan.warnings.append(f"netconfig reaches it at {address}, which moves from {before} to {on(after)}: the connection stops for a moment")
+
+        if any(one.gateways or one.dhcp for one in self.now.values()) and not any(one.gateways or one.dhcp for one in after.values()):
+            self.plan.warnings.append("it would have no gateway any more")
+
+    def notes(self):
+        """Warn about what a save does or does not do."""
+        warnings = self.plan.warnings
+
+        if self.manager == "none" and self.want:
+            warnings.append("what sets its network when it starts is not known here: a change of an interface is gone after a restart")
+
+        if self.manager == "ifupdown":
+            text = self.text()
+            off = [name for name in self.about if text.setup(name) and not text.starts(name)]
+
+            if off:
+                warnings.append(f"{', '.join(off)}: {MAIN} has no auto line for it, so it does not come up by itself when the host starts")
+
+            if any(one and one.dns for one in self.want.values()):
+                warnings.append(f"dns= is written into {MAIN} only: the host uses it from its next start, and when it has resolvconf or ifupdown-ng")
+
+        if self.manager in WRITERS and self.change:
+            taken = [name for name, one in self.want.items() if one and one.kind == "card" and not self.runs(name) and any(path.endswith((f"-{name}.network", f"-{name}.nmconnection")) for path in self.change.waiting)]
+
+            if taken:
+                warnings.append(f"{', '.join(taken)}: from now on set by a file of netconfig in {LABELS[self.manager]}. Of the one it had, only the address, gateway, DNS and MTU that are here still hold")
+
+
+def import_lines(name, state, known):
+    """Return the lines for the interfaces of a host that have none."""
+    net = state.facts.get("net")
+    lines, odd = [], []
+
+    if not net:
+        return lines, odd
+
+    now = live(net)
+    files = {path: text for path, text in {**net["files"], **net["waiting"]}.items() if text is not None}
+    text = Interfaces(files) if net["manager"] == "ifupdown" else None
+
+    for its, one in now.items():
+        if its == "lo" or its in known or (is_other(its) and not (text and text.setup(its))):
+            continue
+
+        if one.kind not in KINDS or text and text.odd(its):
+            odd.append(f"interface {its} ({text.odd(its) if text and text.odd(its) else one.kind if one.kind != 'other' else 'of another kind'})")
+            continue
+
+        filed = text.setup(its) if text else None
+
+        # A card that is only a port of a bridge, or not in use, needs no line
+        if one.kind == "card" and not (one.addresses or one.dhcp or filed):
+            continue
+
+        # Not connected now, or it did not come up: the file knows what it should be
+        if filed and not (one.addresses or one.dhcp):
+            one = dataclasses.replace(one, addresses=filed.addresses, dhcp=filed.dhcp, gateways=filed.gateways)
+
+        ports = [port for port in one.ports if not is_other(port) or (filed and port in filed.ports)]
+        options = {
+            "type": "" if one.kind == "card" else one.kind,
+            "ports": ",".join(ports),
+            "parent": one.parent,
+            "vlan": str(one.vid) if one.kind == "vlan" else "",
+            "address": "dhcp" if one.dhcp else ",".join(one.addresses) or "none",
+            "gateway": ",".join(one.gateways),
+            "dns": ",".join(filed.dns) if filed else "",
+            "mtu": filed.mtu if filed else "",
+            "stp": "yes" if one.stp else "",
+        }
+        lines.append(Line("interface", f"{name}/{its}", {key: value for key, value in options.items() if value}))
+
+    odd += [f"interface {its} (in {MAIN}, but not up there)" for its in (text.names if text else ()) if its not in now and its not in known]
+    return lines, odd

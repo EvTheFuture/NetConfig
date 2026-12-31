@@ -517,7 +517,7 @@ class Routers(Web, unittest.TestCase):
         self.job("/api/refresh", {"names": ["vm"]})
         self.good("/api/fwgroups", {"name": "vm", "groups": ["servers"]})
         lines = self.good("/api/lines?name=vm&kind=rule")
-        self.assertEqual(([one["kind"] for one in lines["kinds"]][:2], lines["fw"]["chosen"]), (["zone", "forward"], ["servers"]))
+        self.assertEqual(([one["kind"] for one in lines["kinds"]][:2], lines["fw"]["chosen"]), (["interface", "zone"], ["servers"]))
         self.good("/api/line", {"kind": "address", "name": "vm", "short": "admins", "options": {"is": "10.0.20.5"}})
         form = self.good("/api/form?name=vm&kind=rule")
         self.assertEqual(form["groups"], ["servers"])

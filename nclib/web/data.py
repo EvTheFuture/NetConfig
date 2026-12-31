@@ -6,7 +6,7 @@ from .. import view
 from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
 from ..drivers import labels, user_of
 from ..grid import Grid, first_untagged
-from ..known import closed, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
+from ..known import closed, free_cards, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
 from ..lines import FILES, FIREWALL, KINDS, YES, Line, head_of
 from ..model import TAGGED, UNTAGGED, ConfigError
 from ..move import can_move, place_now
@@ -269,7 +269,7 @@ def form(work, name, kind, key):
         "options": {option: value for option, value in line.options.items() if option != "remove"},
         "fields": fields,
         "groups": work.config.switches[name].fw if kind in FIREWALL and not key else [],
-        "names": entries(radios(work.states.get(name))) if kind == "radio" else [],
+        "names": entries(radios(work.states.get(name)) if kind == "radio" else free_cards(work.config, name, work.states.get(name), of_device) if kind == "interface" else []),
         "tunnels": sorted({one.parts[0] for one in members}),
         "mine": sorted({one.parts[0] for one in members if one.device == name and not one["key"]}),
     }

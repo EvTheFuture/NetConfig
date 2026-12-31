@@ -9,6 +9,7 @@ from . import uci
 from .drivers import user_of
 from .lines import ANY, FIREWALL, ROUTER, ROUTERS, is_ip
 from .move import ports_text
+from .net_linux import is_other
 from .router import radio_band
 from .routes import split_address
 
@@ -222,6 +223,43 @@ def interfaces(state):
     return names + [f"{one.get('device')}  of {one.name}" for one in uci.sections(state, "network", "interface") if one.get("device") not in ("", "lo")]
 
 
+def interface_entries(config, name, line, key, state, there):
+    """Return what a field of an interface is likely to get, None for others."""
+    lines = config.of_kind("interface", name) + there("interface")
+    net = state.facts.get("net") if state else None
+    links = net["links"] if net else {}
+
+    if key in ("ports", "parent"):
+        # A VLAN can be on a bridge, but a bridge in no other one
+        kinds = ("card", "vlan") if key == "ports" else ("card", "bridge")
+        words = {"card": "card", "vlan": "VLAN", "bridge": "bridge"}
+        names = {one.name: one["type"] or "card" for one in lines}
+        names.update({its: link["kind"] for its, link in links.items() if its not in names and its != "lo" and not is_other(its)})
+        used = {port: one.name for one in lines if one.key != line.key for port in one.list("ports")}
+        return [f"{its}  {words[kind]}" + (f", in {used[its]}" if key == "ports" and its in used else "") for its, kind in names.items() if kind in kinds and its != line.name]
+
+    if key == "vlan":
+        return once(f"{vid}  {vlan.name} {vlan.description}".rstrip() for vlans in config.groups.values() for vid, vlan in sorted(vlans.items()))
+
+    if key == "address":
+        return ["none  no address", "dhcp  gets one"]
+
+    if key == "mtu":
+        return ["1500  the usual one", "9000  jumbo frames", "1492  behind PPPoE"]
+
+    if key == "gateway":
+        return once([f"{gateway}  now of {its}" for its, gateways in (net["gateways"] if net else {}).items() for gateway in gateways] + router_addresses(config, name))
+
+    return None
+
+
+def free_cards(config, name, state, there):
+    """Return the cards of a host that have no line yet, for a new one."""
+    net = state.facts.get("net") if state else None
+    taken = {one.name for one in config.of_kind("interface", name) + there("interface")}
+    return [f"{its}  a card without an address" for its, link in (net["links"] if net else {}).items() if link["kind"] == "card" and its not in taken and not is_other(its)]
+
+
 def radios(state):
     """Return the bands and the radios of a device, all bands when not known."""
     if not state:
@@ -254,6 +292,12 @@ def suggest(work, name, line, field, there):
 
     if field.choices:
         return list(field.choices)
+
+    if line.kind == "interface":
+        found = interface_entries(config, name, line, key, state, there)
+
+        if found is not None:
+            return found
 
     if key == "vlan":
         vlans = [f"{vid}  {vlan.name} {vlan.description}".rstrip() for vid, vlan in sorted(config.vlans_of(config.switches[name]).items())]

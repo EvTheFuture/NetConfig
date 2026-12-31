@@ -1,6 +1,134 @@
-#!/bin/sh
-# A stand-in for ip: the addresses of a host with two cards and Docker
-echo '1: lo    inet 127.0.0.1/8 scope host lo'
-echo '2: eth0    inet 10.0.20.7/24 brd 10.0.20.255 scope global eth0'
-echo '3: eth1    inet 198.51.100.7/24 scope global eth1'
-echo '4: docker0    inet 172.17.0.1/16 scope global docker0'
+#!/usr/bin/env python3
+"""A stand-in for ip: links are directories of the host, the rest is kept as JSON.
+
+It begins as a host with two cards and Docker.
+"""
+
+import json
+import os
+import shutil
+import sys
+
+ROOT = os.environ["FAKE_ROOT"]
+STORE = os.path.join(ROOT, "ip.json")
+NET = os.path.join(ROOT, "sys/class/net")
+FIRST = {
+    "addresses": [["lo", "127.0.0.1/8"], ["eth0", "10.0.20.7/24"], ["eth1", "198.51.100.7/24"], ["docker0", "172.17.0.1/16"]],
+    "routes": ["default via 10.0.20.1 dev eth0"],
+}
+
+
+def write(name, text):
+    """Write a file of the host."""
+    os.makedirs(os.path.dirname(os.path.join(ROOT, name)), exist_ok=True)
+
+    with open(os.path.join(ROOT, name), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def link(words, data):
+    """Change a link."""
+    def after(word):
+        """Return what comes after a word."""
+        return words[words.index(word) + 1]
+
+    if words[0] == "add":
+        name, kind = after("name"), after("type")
+
+        if os.path.exists(os.path.join(NET, name)) or "link" in words and not os.path.exists(os.path.join(NET, after("link"))):
+            sys.exit("ip: RTNETLINK answers: File exists")
+
+        for file, text in (("ifindex", "20"), ("uevent", f"DEVTYPE={kind}\n"), ("flags", "0x1002"), ("mtu", "1500")):
+            write(f"sys/class/net/{name}/{file}", text)
+
+        if kind == "bridge":
+            write(f"sys/class/net/{name}/bridge/stp_state", "0")
+        else:
+            write(f"sys/class/net/{name}/lower_{after('link')}/x", "")
+            write(f"proc/net/vlan/{name}", f"{name}  VID: {after('id')}\t REORDER_HDR: 1\n")
+
+        return
+
+    name = after("dev")
+    top = os.path.join(NET, name)
+
+    if not os.path.isdir(top):
+        sys.exit(f"ip: can't find device '{name}'")
+
+    if words[0] == "del":
+        shutil.rmtree(top)
+
+        for other in os.listdir(NET):
+            master = os.path.join(NET, other, "master")
+
+            if os.path.islink(master) and os.path.basename(os.readlink(master)) == name:
+                os.unlink(master)
+
+        gone(data, name)
+        return
+
+    if "mtu" in words:
+        # The card of the test takes no more than that
+        if int(after("mtu")) > 9000:
+            sys.exit("ip: RTNETLINK answers: Invalid argument")
+
+        write(f"sys/class/net/{name}/mtu", after("mtu"))
+
+    if "up" in words:
+        write(f"sys/class/net/{name}/flags", "0x1003")
+
+    if {"master", "nomaster"} & set(words) and os.path.islink(os.path.join(top, "master")):
+        os.unlink(os.path.join(top, "master"))
+
+    if "master" in words:
+        os.symlink(f"../{after('master')}", os.path.join(top, "master"))
+
+
+def gone(data, name, address=None):
+    """Forget the addresses of a link and the routes that lead through it."""
+    data["addresses"] = [one for one in data["addresses"] if one[0] != name or (address and one[1] != address)]
+    data["routes"] = [route for route in data["routes"] if not route.endswith(f"dev {name}")] if not any(one[0] == name for one in data["addresses"]) else data["routes"]
+
+
+def main(words):
+    """Do what the words say."""
+    six = "-6" in words
+    words = [word for word in words if word not in ("-6", "-4", "-o")]
+    data = FIRST
+
+    if os.path.exists(STORE):
+        with open(STORE, encoding="utf-8") as handle:
+            data = json.load(handle)
+
+    if words[:2] == ["addr", "show"]:
+        for number, (name, address) in enumerate(data["addresses"], 1):
+            print(f"{number}: {name}    inet{'6' if ':' in address else ''} {address} scope {'host' if name == 'lo' else 'global'} {name}")
+    elif words[:2] == ["route", "show"]:
+        print("".join(f"{route}\n" for route in data["routes"] if (":" in route) == six), end="")
+    elif words[0] == "link":
+        link(words[1:], data)
+    elif words[:2] == ["addr", "add"]:
+        if [words[4], words[2]] in data["addresses"]:
+            sys.exit("ip: RTNETLINK answers: File exists")
+
+        data["addresses"].append([words[4], words[2]])
+    elif words[:2] == ["addr", "del"]:
+        gone(data, words[4], words[2])
+    elif words[:2] == ["addr", "flush"]:
+        gone(data, words[3])
+    elif words[0] == "route":
+        route = " ".join(words[2:])
+        same = [one for one in data["routes"] if one.split()[0] == words[2]]
+
+        if words[1] == "add" and same:
+            sys.exit("ip: RTNETLINK answers: File exists")
+
+        data["routes"] = [one for one in data["routes"] if one not in same] + ([route] if words[1] != "del" else [])
+    else:
+        sys.exit(f"ip: {words}")
+
+    with open(STORE, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+
+main(sys.argv[1:])

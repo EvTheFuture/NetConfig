@@ -1,17 +1,18 @@
-"""The pages of an OpenWrt device or a Linux host: networks, WiFi, the firewall."""
+"""The pages of an OpenWrt device or a Linux host: interfaces, networks, WiFi, the firewall."""
 
 import shutil
 import subprocess
 
 from . import view
 from .imports import kinds_text
-from .known import closed, radios, suggest, takes_many
+from .known import closed, free_cards, radios, suggest, takes_many
 from .lines import FIREWALL, KINDS, NAMES, ORDERED, YES, Line, check_line
 from .model import ConfigError
 from .work import client_text
 
 # What a new line starts with
 FRESH = {
+    "interface": {"type": "bridge", "address": "none"},
     "ssid": {"security": "wpa2+wpa3"},
     "zone": {"input": "reject", "output": "accept", "forward": "reject"},
     "rule": {"do": "accept", "to": "router"},
@@ -23,6 +24,7 @@ FRESH = {
 
 MENU = (
     ("ports", "Ports and VLANs", "which VLAN is on which port"),
+    ("interface", "Interfaces", "addresses, VLANs and bridges"),
     ("network", "Networks", "addresses and DHCP"),
     ("ssid", "WiFi", "the WiFi networks and their passwords"),
     ("radio", "Radios", "channel, width, country, power"),
@@ -40,7 +42,7 @@ MENU = (
 )
 
 # What a Linux host has of it, and what the kinds are called
-LINUX = (*FIREWALL, *NAMES, "fwgroups")
+LINUX = ("interface", *FIREWALL, *NAMES, "fwgroups")
 KIND_WORDS = {"openwrt": "OpenWrt", "linux": "Linux host"}
 
 FEET = {
@@ -54,7 +56,7 @@ FEET = {
 
 def menu_of(kind):
     """Return the menu of a kind of device."""
-    return [entry for entry in MENU if kind == "openwrt" or entry[0] in LINUX]
+    return [entry for entry in MENU if (entry[0] in LINUX if kind == "linux" else entry[0] != "interface")]
 
 
 def front_of(name, line, group=""):
@@ -273,6 +275,9 @@ class RouterPages:
         elif not found:
             if self.show(f"Remove {line.key}?", ["It is on no device, as far as is known."], confirm=True):
                 self.work.config.drop(line)
+        elif "card" in found.values():
+            if self.show(f"Remove {line.key}?", ["It is a card, which stays as it is set now. Only the line here goes, and netconfig leaves it alone then.", "To take its address away give it address=none."], confirm=True):
+                self.work.config.drop(line)
         elif "there" not in found.values():
             if self.show(f"Remove {line.key}?", [f"u removes it from {', '.join(found)} then."], confirm=True):
                 self.work.config.drop(line)
@@ -290,6 +295,14 @@ class RouterPages:
     def add_line(self, name, kind):
         """Ask for a new line."""
         options = dict(FRESH.get(kind, {}))
+
+        if kind == "interface":
+            chosen = self.choose(f"A new interface of {name}", ["A bridge    joins cards, VLANs and virtual machines", "A VLAN      tagged frames on a card or a bridge", "A card      that is there and has no line yet"])
+
+            if chosen is None:
+                return
+
+            options["type"] = ("bridge", "vlan", "")[chosen]
 
         if kind == "ssid":
             options["on"] = name
@@ -393,7 +406,11 @@ class RouterPages:
         if is_name:
             # A radio is there already, so its name is one of the device
             known = radios(self.work.states.get(name)) if line.kind == "radio" else []
-            text = self.pick(KINDS[line.kind].one, "Which radio" if known else "Its name", known, line.name)
+
+            if line.kind == "interface" and not line["type"]:
+                known = free_cards(self.work.config, name, self.work.states.get(name), lambda kind: self.there(name, kind))
+
+            text = self.pick(KINDS[line.kind].one, "Which radio" if line.kind == "radio" and known else "Which card" if known else "Its name, like br0 or eth0.30" if line.kind == "interface" else "Its name", known, line.name)
 
             if text:
                 line.key = front_of(name, line, group) + text.strip()

@@ -1,4 +1,4 @@
-"""The plan and the import of the firewall of a Linux host.
+"""The plan and the import of a Linux host, with its firewall.
 
 The file on the host has the lines it was made of at its top, so what is
 different can be said line by line, and an import can take them back.
@@ -10,6 +10,7 @@ from .firewall import clock_warnings, places
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
+from .net_linux import NetPlan, import_lines
 from .nft import Table, chains_that_drop
 from .plan import Plan, Step
 from .times import zone
@@ -76,6 +77,9 @@ class LinuxPlan:
         """Return the plan."""
         facts = self.state.facts
         old = facts.get("text", "")
+        net = NetPlan(self.switch, self.config, self.state, self.plan)
+        net.make()
+        self.plan.net = net.change
 
         for line in [line for lines in self.lines.values() for line in lines]:
             if f"{line.kind}/{line.name}" in lines_of(old):
@@ -185,13 +189,17 @@ class LinuxPlan:
 
         clocks = clock_of(old), clock_of(new)
 
-        if not self.plan.steps and all(clocks) and clocks[0] != clocks[1]:
-            self.step(f"its clock went from {clocks[0]} to {clocks[1]}: the times are loaded again")
+        # The changes of the interfaces are in the plan already
+        steps = [step for step in self.plan.steps if step.kind == "nft"]
 
-        if not self.plan.steps and old != new:
+        if not steps and all(clocks) and clocks[0] != clocks[1]:
+            self.step(f"its clock went from {clocks[0]} to {clocks[1]}: the times are loaded again")
+            return
+
+        if not steps and old != new:
             self.step("the same rules, written in another way")
 
-        if not self.plan.steps and new and not self.state.facts.get("same"):
+        if not steps and old == new and new and not self.state.facts.get("same"):
             self.step("the table there was changed by somebody else: loaded again")
 
     def look_around(self):
@@ -200,9 +208,10 @@ class LinuxPlan:
         zones = self.table().zones
         warnings += clock_warnings(facts, [line for lines in self.wanted.values() for line in lines])
         there = facts.get("interfaces", {})
+        coming = [line.name for line in self.config.of_kind("interface", self.switch.name) if line["type"] and not line.removed]
 
         for name, zone in zones.interfaces.items():
-            if not name.endswith("*") and name not in there:
+            if not name.endswith("*") and name not in there and name not in coming:
                 warnings.append(f"zone {zone}: there is no interface {name} now")
 
         for name in zones.names:
@@ -263,6 +272,16 @@ class LinuxImport(Import):
             check_line(line, line.key)
             self.lines.insert(0, line)
             left += [(kind, part[1:]) for part in line.list("is") if part.startswith("@")]
+
+        lines, odd = import_lines(self.switch.name, self.state, {line.name for line in self.config.of_kind("interface", self.switch.name)})
+        self.odd += odd
+
+        for line in lines:
+            try:
+                check_line(line, line.key)
+                self.lines.append(line)
+            except ConfigError as error:
+                self.odd.append(str(error))
 
         return self
 

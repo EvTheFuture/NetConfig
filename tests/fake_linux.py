@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-PATHS = r"(?<![\w/.}])/(run/netconfig|run/systemd|etc/netconfig|etc/init\.d|etc/runlevels|etc/systemd|etc/os-release|proc/(?:sys|net|uptime|device-tree)|sys/class|sbin/openrc-run(?=[ \]]))"
+PATHS = r"(?<![\w/.}])/(run/netconfig|run/systemd|etc/netconfig|etc/network|etc/NetworkManager|etc/init\.d|etc/runlevels|etc/systemd|etc/os-release|proc/(?:sys|net|uptime|device-tree|\[0-9\])|sys/class|sbin/openrc-run(?=[ \]]))"
 
 
 class FakeLinux:
@@ -33,10 +33,20 @@ class FakeLinux:
         self.write("etc/init.d/README", "")
 
         for index, port in enumerate(("lo", "eth0", "eth1", "docker0")):
-            self.write(f"sys/class/net/{port}/ifindex", str(index))
+            self.card(port, index, {"lo": "", "docker0": "bridge"}.get(port, "card"))
 
         with open(os.path.join(self.top, "ssh.json"), "w", encoding="utf-8") as handle:
             json.dump({"linux": True}, handle)
+
+    def card(self, name, index=9, kind="card"):
+        """Give the host an interface."""
+        for file, text in (("ifindex", str(index)), ("uevent", f"DEVTYPE={kind}\n" if kind not in ("", "card") else ""), ("flags", "0x1003"), ("mtu", "1500")):
+            self.write(f"sys/class/net/{name}/{file}", text)
+
+        if kind == "card":
+            self.write(f"sys/class/net/{name}/device/vendor", "")
+        elif kind == "bridge":
+            self.write(f"sys/class/net/{name}/bridge/stp_state", "0")
 
     def path(self, name):
         """Return the path of a file of the host."""
@@ -82,7 +92,11 @@ def ssh(words):
     script = re.sub(PATHS, lambda match: f"{root}/{match.group(1)}", sys.stdin.read())
     path = os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"]
     environment = dict(os.environ, FAKE_ROOT=root, PATH=path)
-    return subprocess.run(["sh", "-s"], input=script, text=True, env=environment, check=False).returncode
+    done = subprocess.run(["sh", "-s"], input=script, text=True, env=environment, stdout=subprocess.PIPE, check=False)
+
+    # What it says about its files is without the directory it lives in
+    print(done.stdout.replace(f"{root}/", "/"), end="", flush=True)
+    return done.returncode
 
 
 if __name__ == "__main__":

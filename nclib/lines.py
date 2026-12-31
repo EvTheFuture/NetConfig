@@ -342,6 +342,17 @@ class Kind:
 REMOVE = Field("remove", "Remove it", "it goes from the device", choices=YES)
 
 KINDS = {
+    "interface": Kind("Interfaces", "interface", "interfaces.conf", "DEVICE/NAME", [
+        Field("type", "Type", "empty for a card that is there; a bridge or a VLAN is made", choices=("bridge", "vlan")),
+        Field("ports", "Ports", "of a bridge: the interfaces in it, like eth1,eth0.30. They have no address of their own", is_words),
+        Field("parent", "On interface", "of a VLAN: the interface its tagged frames are on, like eth0", is_word),
+        Field("vlan", "VLAN", "its id", is_vid),
+        Field("address", "Address", "as ADDRESS/LENGTH, more with commas; dhcp gets one, none has none", is_address, needed=True),
+        Field("gateway", "Gateway", "the way out, when it is on this network", is_ip),
+        Field("dns", "DNS servers", "that the host asks", is_ip),
+        Field("mtu", "MTU", "empty for the usual one", is_number(576, 65535)),
+        Field("stp", "Spanning tree", "of a bridge: STP, so that a loop does no harm", choices=YES),
+    ]),
     "network": Kind("Networks", "network", "networks.conf", "DEVICE/NAME", [
         Field("vlan", "VLAN", "the VLAN of the bridge it is in", is_vid),
         Field("device", "Interface", "instead of a VLAN: the interface it is on, like eth1", is_word),
@@ -477,6 +488,7 @@ KINDS = {
 }
 
 INTRO = {
+    "interfaces.conf": "The interfaces of Linux hosts: cards, VLANs on them and bridges.",
     "networks.conf": "The networks of routers: the address in a VLAN, and what DHCP gives there.",
     "wifi.conf": "The WiFi networks, and the radios of the access points. Passwords are not here,\n# they are kept encrypted.",
     "wireguard.conf": "The members of WireGuard tunnels: devices of switches.conf, and others by their\n# public key. The devices of a tunnel are peers of each other.",
@@ -595,6 +607,9 @@ def kind_of(file, key):
     if file in NAME_FILES and len(parts) == 1:
         return NAME_FILES[file]
 
+    if file == "interfaces.conf" and len(parts) == 2:
+        return "interface"
+
     if file == "networks.conf" and len(parts) == 2:
         return "network"
 
@@ -680,6 +695,9 @@ def check_line(line, where):
     if line.kind == "network" and (is_section(line.name) or (line["vlan"] and line["device"])):
         raise ConfigError(f"{where}: " + (f"the name {line.name!r}: {is_section(line.name)}" if is_section(line.name) else "vlan= or device=, not both"))
 
+    if line.kind == "interface" and (len(line.name) > 15 or line.name == "lo"):
+        raise ConfigError(f"{where}: " + ("lo stays as it is" if line.name == "lo" else "the name of an interface has at most 15 letters"))
+
     if line.kind == "tunnel" and is_section(line["interface"] or line.parts[0]):
         raise ConfigError(f"{where}: the tunnel {line.parts[0]!r}: {is_section(line.parts[0])}, or use interface=")
 
@@ -700,6 +718,9 @@ def check_line(line, where):
         if set(line.list("bands")) - set(BANDS):
             raise ConfigError(f"{where}: bands= has {', '.join(BANDS)}")
 
+    if line.kind == "interface":
+        check_interface(line, where)
+
     if line.kind == "network" and not line["vlan"] and not line["device"]:
         raise ConfigError(f"{where}: vlan= is missing, or device=")
 
@@ -717,6 +738,35 @@ def check_line(line, where):
 
     if line.kind in FIREWALL:
         check_firewall(line, where)
+
+
+def check_interface(line, where):
+    """Raise an error for what does not go together at an interface."""
+    for key, its in (("ports", "bridge"), ("stp", "bridge"), ("parent", "vlan"), ("vlan", "vlan")):
+        if line[key] and line["type"] != its:
+            raise ConfigError(f"{where}: {key}= goes with type={its}")
+
+    if line["type"] == "vlan" and not (line["parent"] and line["vlan"]):
+        raise ConfigError(f"{where}: a VLAN needs parent= and vlan=, like parent=eth0 vlan=30")
+
+    if line.name in (line["parent"], *line.list("ports")):
+        raise ConfigError(f"{where}: it cannot be made of itself")
+
+    if not line["gateway"]:
+        return
+
+    if line["address"] in ("dhcp", "none"):
+        raise ConfigError(f"{where}: gateway= goes with an address" + (", DHCP gives its own" if line["address"] == "dhcp" else ""))
+
+    nets = [ipaddress.ip_interface(one).network for one in line.list("address")]
+    gateways = [ipaddress.ip_address(one) for one in line.list("gateway")]
+
+    if len({one.version for one in gateways}) < len(gateways):
+        raise ConfigError(f"{where}: gateway= is one address, or one of IPv4 and one of IPv6")
+
+    for one in gateways:
+        if not one.is_link_local and not any(one in net for net in nets if net.version == one.version):
+            raise ConfigError(f"{where}: the gateway {one} is in no network of address=")
 
 
 def check_firewall(line, where):

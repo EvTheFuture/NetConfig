@@ -34,7 +34,7 @@ KEYS = """\
 Up Down PgUp PgDn Home End   move
 Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
         device: its ports, networks, WiFi, WireGuard and firewall; a Linux
-        host: its firewall
+        host: its interfaces, bridges and firewall
 Space   mark a switch, or all of a stack; the commands are for the marked
         ones, or for the row when none is marked
 r  R    ask the switch how it is configured; R every switch. It goes on in
@@ -1095,6 +1095,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             ("v  the VLAN groups", "vlans.conf", VLANS_HEAD),
             ("p  the ports", "ports.conf", PORTS_HEAD),
             ("n  the networks", "networks.conf", head_of("networks.conf")),
+            ("i  the interfaces of Linux hosts", "interfaces.conf", head_of("interfaces.conf")),
             ("w  the WiFi networks and radios", "wifi.conf", head_of("wifi.conf")),
             ("g  WireGuard", "wireguard.conf", head_of("wireguard.conf")),
             ("f  the firewall", "firewall.conf", head_of("firewall.conf")),

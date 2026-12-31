@@ -33,7 +33,8 @@ class Plan:
     missing: int = 0
 
     # Which lines of the files are on the device: "own" when netconfig made
-    # it there, "there" when it was there before
+    # it there, "there" when it was there before, "card" for a network card,
+    # which cannot go
     found: dict = dataclasses.field(default_factory=dict)
 
     # The errors that are about a line of the files, by its name
@@ -41,6 +42,9 @@ class Plan:
 
     # The file with the firewall of a Linux host, empty for none
     text: str = ""
+
+    # The change of the interfaces of a Linux host, a NetChange
+    net: object = None
 
     # Tunnels that have to be started again
     restart: list = dataclasses.field(default_factory=list)

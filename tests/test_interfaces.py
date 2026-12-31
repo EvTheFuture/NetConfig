@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Tests of the interfaces, VLANs and bridges of Linux hosts.
+
+Nothing here touches the network of this computer, all is a stand-in.
+"""
+
+import json
+import os
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+
+import test_openwrt  # noqa: E402
+from fake_linux import FakeLinux  # noqa: E402
+from nclib.drivers.linux import Linux  # noqa: E402
+from nclib.ifupdown import MAIN, Interfaces, Setup  # noqa: E402
+from nclib.known import free_cards, suggest  # noqa: E402
+from nclib.lines import KINDS, Line, read_line  # noqa: E402
+from nclib.model import ConfigError, State, SwitchError  # noqa: E402
+
+FILE = """\
+# Written by hand
+auto lo
+iface lo inet loopback
+\tup /etc/firewall
+
+auto eth0
+iface eth0 inet static
+\taddress 10.0.20.7/24
+\tgateway 10.0.20.1
+\t# The way to the lab
+\tup ip route add 10.9.0.0/16 via 10.0.20.9
+
+#auto br_out
+iface br_out inet static
+\tpre-up ip link set eth1 address 02:00:00:00:00:01
+\taddress 0.0.0.0
+\tnetmask 0.0.0.0
+\tbridge-ports eth1
+\tbridge-stp off
+\tbridge-fd 0
+
+auto wg0
+iface wg0 inet static
+\taddress 10.0.99.1
+\tnetmask 255.255.255.0
+\tpre-up wg-quick up $IFACE || exit 0
+\tpost-down wg-quick down $IFACE || exit 0
+"""
+
+
+class TheFile(unittest.TestCase):
+    """The file /etc/network/interfaces."""
+
+    def text(self, change, file=FILE):
+        """Return the main file after a change."""
+        there = Interfaces({MAIN: file})
+        change(there)
+        return there.texts()[MAIN]
+
+    def test_read(self):
+        there = Interfaces({MAIN: FILE})
+        self.assertEqual(there.texts(), {MAIN: FILE})
+        self.assertEqual(there.names, ["lo", "eth0", "br_out", "wg0"])
+        self.assertEqual(there.setup("eth0"), Setup(addresses=("10.0.20.7/24",), gateways=("10.0.20.1",)))
+        self.assertEqual(there.setup("br_out"), Setup("bridge", ("eth1",)))
+        self.assertEqual(there.setup("wg0").addresses, ("10.0.99.1/24",))
+        self.assertEqual((there.starts("eth0"), there.starts("br_out")), (True, False))
+        self.assertIsNone(there.setup("eth1"))
+
+    def test_other_ways_to_write(self):
+        text = "auto eth0 eth0.30\niface eth0\n\tuse dhcp\niface eth0.30\n\taddress 10.0.30.1/24\n\taddress fd00::1/64\niface v40 inet manual\n\tvlan-raw-device eth0\n\tvlan_id 40\niface br0 inet dhcp\n\tbridge_ports eth1 \\\n\t\teth2\n\tbridge_stp on\n"
+        there = Interfaces({MAIN: text})
+        self.assertEqual(there.texts()[MAIN], text)
+        self.assertTrue(there.setup("eth0").dhcp)
+        self.assertEqual(there.setup("eth0.30"), Setup("vlan", (), "eth0", 30, ("10.0.30.1/24", "fd00::1/64")))
+        self.assertEqual(there.setup("v40"), Setup("vlan", (), "eth0", 40))
+        self.assertEqual(there.setup("br0"), Setup("bridge", ("eth1", "eth2"), dhcp=True, stp=True))
+        self.assertEqual(Interfaces({MAIN: "iface br0 inet manual\n\tbridge_ports all\n"}).odd("br0"), "bridge_ports all")
+        self.assertEqual(Interfaces({MAIN: "iface dsl inet ppp\n\tprovider x\n"}).odd("dsl"), "inet ppp")
+
+    def test_nothing_is_touched(self):
+        same = Setup(addresses=("10.0.20.7/24",), gateways=("10.0.20.1",))
+        self.assertEqual(self.text(lambda there: there.put("eth0", same)), FILE)
+        self.assertEqual(self.text(lambda there: there.put("br_out", Setup("bridge", ("eth1",)))), FILE)
+
+    def test_only_the_ports(self):
+        text = self.text(lambda there: there.put("br_out", Setup("bridge", ("eth1", "eth2"))))
+        self.assertEqual(text, FILE.replace("bridge-ports eth1", "bridge-ports eth1 eth2"))
+
+    def test_address(self):
+        text = self.text(lambda there: there.put("eth0", Setup(addresses=("10.0.21.7/24", "10.0.22.7/24", "fd00::7/64"), gateways=("10.0.21.1", "fd00::1"), mtu="9000")))
+        stanza = text[text.index("iface eth0"):text.index("#auto br_out")]
+        self.assertEqual(stanza, """\
+iface eth0 inet static
+\tpre-up ip link set dev eth0 mtu 9000
+\taddress 10.0.21.7
+\tnetmask 255.255.255.0
+\tgateway 10.0.21.1
+\tup ip addr add 10.0.22.7/24 dev eth0
+\t# The way to the lab
+\tup ip route add 10.9.0.0/16 via 10.0.20.9
+
+iface eth0 inet6 static
+\taddress fd00::7
+\tnetmask 64
+\tgateway fd00::1
+
+""")
+        self.assertEqual(text.replace(stanza, ""), FILE[:FILE.index("iface eth0")] + FILE[FILE.index("#auto br_out"):])
+
+    def test_what_is_written_is_read(self):
+        """Every kind comes back as it was, and is not written a second time."""
+        for one in (
+            Setup(), Setup(dhcp=True), Setup(addresses=("fd00::7/64",)), Setup(dhcp=True, mtu="1400"), Setup("bridge", ("eth1", "eth0.30"), stp=True), Setup("bridge"),
+            Setup("bridge", ("eth1",), addresses=("10.0.1.1/24", "10.0.2.1/24"), gateways=("10.0.1.2",), dns=("10.0.1.3", "10.0.1.4")), Setup("vlan", (), "eth0", 30), Setup("vlan", (), "eth0", 30, dhcp=True),
+        ):
+            for file in ("", FILE):
+                there = Interfaces({MAIN: file})
+                there.put("x1", one)
+                self.assertEqual(there.setup("x1"), one)
+                text = there.texts()[MAIN]
+                self.assertTrue(text.startswith(file))
+                self.assertTrue(there.starts("x1"))
+                there = Interfaces({MAIN: text})
+                there.put("x1", one)
+                self.assertEqual(there.texts()[MAIN], text)
+                there.remove("x1")
+                self.assertEqual(there.texts()[MAIN], file)
+
+    def test_order(self):
+        """An interface comes after those that it is made of."""
+        there = Interfaces({MAIN: "auto br0\niface br0 inet manual\n\tbridge_ports eth1\n"})
+        there.put("eth0.30", Setup("vlan", (), "eth0", 30))
+        there.put("br0", Setup("bridge", ("eth1", "eth0.30")))
+        self.assertEqual(there.names, ["eth0.30", "br0"])
+        self.assertTrue(there.starts("br0"))
+
+    def test_more_files(self):
+        files = {MAIN: "source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\n", "/etc/network/interfaces.d/a": "auto eth0\niface eth0 inet dhcp\n"}
+        there = Interfaces(files)
+        there.put("eth0", Setup())
+        there.put("br0", Setup("bridge", ("eth0",), dhcp=True))
+        after = there.texts()
+        self.assertEqual(after["/etc/network/interfaces.d/a"], "auto eth0\niface eth0 inet manual\n\tup ip link set dev eth0 up\n")
+        self.assertTrue(after[MAIN].startswith(files[MAIN] + "\nauto br0\niface br0 inet dhcp\n"))
+
+
+class Case(test_openwrt.Case):
+    """A host with two cards, and netconfig that knows it."""
+
+    file = FILE
+
+    def setUp(self):
+        super().setUp()
+        self.host = FakeLinux("vm")
+        self.addCleanup(self.host.close)
+
+        if self.file:
+            self.host.write("etc/network/interfaces", self.file)
+
+        os.environ["NETCONFIG_SSH"] = os.path.join(HERE, "fake_linux.py")
+        self.config.put_switch("vm", self.host.address, {"type": "linux"})
+        times = (Linux.settle_s, Linux.undo_s)
+        self.addCleanup(lambda: (setattr(Linux, "settle_s", times[0]), setattr(Linux, "undo_s", times[1])))
+        Linux.settle_s, Linux.undo_s = 0, 30
+
+    def lines(self, *texts):
+        """Let the host have these lines and no others."""
+        with open(self.config.path("interfaces.conf"), "w", encoding="utf-8") as out:
+            out.write("".join(f"vm/{text}\n" for text in texts))
+
+        self.config.load()
+
+    def net(self):
+        """Return what the host has as addresses, routes and masters."""
+        with open(self.host.path("ip.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+
+        top = self.host.path("sys/class/net")
+        masters = {name: os.path.basename(os.readlink(os.path.join(top, name, "master"))) for name in os.listdir(top) if os.path.islink(os.path.join(top, name, "master"))}
+        return sorted(tuple(one) for one in data["addresses"] if one[0] not in ("lo", "docker0")), data["routes"], masters
+
+    def undone(self):
+        """Wait until the host has taken a change back."""
+        for _ in range(100):
+            if os.path.exists(self.host.path("run/netconfig/try/undone")):
+                return
+
+            time.sleep(0.1)
+
+        self.fail("it was not taken back")
+
+
+class OnAHost(Case):
+    """Changes that the host makes, saves and takes back."""
+
+    def test_import(self):
+        self.host.write("sys/class/net/br_out/ifindex", "7")
+        self.host.write("sys/class/net/br_out/uevent", "DEVTYPE=bridge\n")
+        self.host.write("sys/class/net/br_out/bridge/stp_state", "0")
+        os.symlink("../br_out", self.host.path("sys/class/net/eth1/master"))
+        self.host.write("ip.json", json.dumps({"addresses": [["eth0", "10.0.20.7/24"]], "routes": ["default via 10.0.20.1 dev eth0"]}))
+        odd = self.work.import_switch("vm", "")
+        self.assertEqual(odd, ["interface wg0 (in /etc/network/interfaces, but not up there)"])
+        lines = {line.name: line.options for line in self.config.of_kind("interface", "vm")}
+        self.assertEqual(lines, {"br_out": {"type": "bridge", "ports": "eth1", "address": "none"}, "eth0": {"address": "10.0.20.7/24", "gateway": "10.0.20.1"}})
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors), ([], []))
+        self.assertTrue(any("br_out" in text and "no auto line" in text for text in plan.warnings))
+
+    def test_bridge_and_vlan(self):
+        self.lines("eth0 address=none", "br0 type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1", "eth0.30 type=vlan parent=eth0 vlan=30 address=none", "br30 type=bridge ports=eth0.30 address=none stp=yes", "eth1 address=none")
+        self.assertEqual(self.texts("vm"), [
+            "eth0: address 10.0.20.7/24 to none, gateway 10.0.20.1 to none", "br0: new, bridge of eth0, address 10.0.20.7/24, gateway 10.0.20.1",
+            "eth0.30: new, VLAN 30 on eth0, no address", "br30: new, bridge of eth0.30, with STP, no address", "eth1: address 198.51.100.7/24 to none",
+        ])
+        self.apply("vm")
+        self.assertEqual(self.net(), ([("br0", "10.0.20.7/24")], ["default via 10.0.20.1 dev br0"], {"eth0": "br0", "eth0.30": "br30"}))
+        self.assertEqual(self.host.read("sys/class/net/br30/bridge/stp_state").strip(), "1")
+        self.assertEqual(self.texts("vm"), [])
+
+        # Not before a save the file is another one
+        self.assertEqual(self.host.read("etc/network/interfaces"), FILE)
+        self.assertEqual(self.work.saved("vm"), (False, ["interfaces"]))
+        self.work.save("vm")
+        self.assertEqual(self.work.refresh("vm").saved, True)
+        text = self.host.read("etc/network/interfaces")
+        there = Interfaces({MAIN: text})
+        self.assertEqual(there.names, ["lo", "eth0", "br_out", "wg0", "br0", "eth0.30", "br30", "eth1"])
+        self.assertEqual(there.setup("br30"), Setup("bridge", ("eth0.30",), stp=True))
+        self.assertIn(FILE[FILE.index("#auto br_out"):], text)
+        self.assertEqual(self.host.read("etc/netconfig/before" + self.host.path("etc/network/interfaces")), FILE)
+        self.assertEqual(self.texts("vm"), [])
+
+        # What netconfig made goes with its line, and is made by nobody after that
+        self.lines("eth0 address=10.0.20.7/24 gateway=10.0.20.1", "eth1 address=none")
+        self.assertEqual(self.texts("vm"), ["eth0: address none to 10.0.20.7/24, gateway none to 10.0.20.1", "br0: removed", "eth0.30: removed", "br30: removed"])
+        self.apply("vm", save=True)
+        self.assertEqual(self.net(), ([("eth0", "10.0.20.7/24")], ["default via 10.0.20.1 dev eth0"], {}))
+        self.assertEqual(Interfaces({MAIN: self.host.read("etc/network/interfaces")}).names, ["lo", "eth0", "br_out", "wg0", "eth1"])
+        self.assertEqual(self.texts("vm"), [])
+
+    def test_goes_back(self):
+        self.work.refresh("vm")
+        self.lines("br0 type=bridge ports=eth1 address=none", "eth1 address=none mtu=9500")
+
+        with self.assertRaisesRegex(SwitchError, "mtu 9500.*Invalid argument.*as it was before"):
+            self.apply("vm")
+
+        self.undone()
+        before = ([("eth0", "10.0.20.7/24"), ("eth1", "198.51.100.7/24")], ["default via 10.0.20.1 dev eth0"], {})
+        self.assertEqual(self.net(), before)
+        self.assertFalse(os.path.exists(self.host.path("sys/class/net/br0")))
+        self.assertEqual(self.work.refresh("vm").saved, True)
+
+        # The same when netconfig does not get there any more
+        self.lines("eth0 address=none", "br0 type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1")
+        self.config.put(read_line("firewall.conf", "vm/zone/lan interfaces=br0 input=accept output=accept forward=accept", "test"))
+        self.config.put(read_line("firewall.conf", "vm/rule/shut do=drop from=any to=router proto=tcp port=22", "test"))
+        Linux.undo_s = 2
+
+        with self.assertRaisesRegex(SwitchError, "not reached|as it was before"):
+            self.apply("vm")
+
+        self.undone()
+        self.assertEqual(self.net(), before)
+        self.assertEqual(self.host.read("nft"), "")
+
+    def test_changed_meanwhile(self):
+        self.lines("eth1 address=none")
+        self.apply("vm")
+        self.host.write("etc/network/interfaces", FILE + "\n# Another one was here\n")
+
+        with self.assertRaisesRegex(SwitchError, "changed there since the deploy.*NOT saved"):
+            self.work.save("vm")
+
+        self.assertIn("Another one", self.host.read("etc/network/interfaces"))
+
+    def test_only_in_the_file(self):
+        """The host runs as it should, but would start in another way."""
+        self.lines("eth1 address=198.51.100.7/24")
+        self.assertEqual(self.texts("vm"), ["eth1: it runs like that, but is not in /etc/network/interfaces: a save writes it there"])
+        self.apply("vm")
+        self.assertEqual(self.work.saved("vm"), (False, ["interfaces"]))
+        self.work.save("vm")
+        self.assertEqual(Interfaces({MAIN: self.host.read("etc/network/interfaces")}).setup("eth1").addresses, ("198.51.100.7/24",))
+        self.assertEqual((self.texts("vm"), self.work.saved("vm")), ([], (True, [])))
+
+    def test_with_the_firewall(self):
+        self.lines("br0 type=bridge ports= address=10.0.40.1/24".replace("ports= ", ""))
+        self.config.put(read_line("firewall.conf", "vm/zone/lan interfaces=br0 input=accept output=accept forward=accept", "test"))
+        plan = self.plan("vm")
+        self.assertEqual([step.kind for step in plan.steps], ["net", "nft"])
+        self.assertFalse(any("no interface br0" in text for text in plan.warnings))
+        self.apply("vm", save=True)
+        self.assertIn("br0", self.host.read("etc/netconfig/firewall.nft"))
+        self.assertIn("iface br0 inet static", self.host.read("etc/network/interfaces"))
+
+    def test_what_does_not_go(self):
+        self.work.refresh("vm")
+
+        for lines, wrong in (
+            (["eth7 address=dhcp"], "no such interface"),
+            (["br0 type=bridge ports=eth1 address=none"], "eth1 has an address .* does nothing in a bridge"),
+            (["br0 type=bridge ports=eth7 address=none"], "no interface eth7"),
+            (["br0 type=bridge ports=eth1 address=none", "br1 type=bridge ports=eth1 address=none", "eth1 address=none"], "eth1 is in br0 already"),
+            (["docker0 address=none"], "needs type=bridge"),
+            (["eth1 type=bridge address=none"], "another interface with this name"),
+            (["eth0 address=none"], "netconfig reaches it at 10.0.20.7"),
+            (["eth1 address=198.51.100.7/24 gateway=198.51.100.1"], "eth0 has the gateway"),
+            (["eth1 address=none remove=yes"], "only a bridge or a VLAN can be removed"),
+            (["a type=vlan parent=b vlan=2 address=none", "b type=vlan parent=a vlan=3 address=none"], "go in a circle"),
+        ):
+            with self.subTest(lines=lines):
+                self.work.states["vm"].facts["net"]["here"] = "10.0.20.7"
+                self.lines(*lines)
+                self.assertRegex(" | ".join(self.work.plan("vm").errors), wrong)
+
+    def test_lists(self):
+        self.work.refresh("vm")
+        self.lines("br0 type=bridge ports=eth1 address=none")
+        there = lambda _: []  # noqa: E731
+
+        def known(line, key):
+            """Return the values of the list for a field."""
+            return [entry.split("  ")[0] for entry in suggest(self.work, "vm", line, KINDS["interface"].field(key), there)]
+
+        new = Line("interface", "vm/x", {"type": "bridge"})
+        self.assertEqual(known(new, "ports"), ["eth0", "eth1"])
+        self.assertEqual(known(new, "parent"), ["br0", "eth0", "eth1"])
+        self.assertEqual(known(new, "gateway")[0], "10.0.20.1")
+        self.assertEqual(known(new, "address"), ["none", "dhcp"])
+        self.assertEqual([entry.split("  ")[0] for entry in free_cards(self.config, "vm", self.work.states["vm"], there)], ["eth0", "eth1"])
+
+    def test_no_secrets_on_this_computer(self):
+        key = "A" * 43 + "="
+        self.host.write("etc/network/interfaces", FILE + f"\niface wlan0 inet dhcp\n\twpa-psk very secret\n\tup wg set wg0 peer {key}\n")
+        state = self.work.refresh("vm")
+        self.assertIn("very secret", str(state.facts))
+        text = json.dumps(state.to_json())
+        self.assertNotIn("very secret", text)
+        self.assertNotIn(key, text)
+
+        # What netconfig knows after a restart gives the same plan
+        self.lines("eth1 address=none")
+        old = self.work.plan("vm", State.from_json(json.loads(text)))
+        self.assertEqual([step.text for step in old.steps], [step.text for step in self.work.plan("vm").steps])
+        self.apply("vm", save=True)
+        self.assertIn("wpa-psk very secret", self.host.read("etc/network/interfaces"))
+
+
+class OtherPrograms(Case):
+    """The files for hosts with systemd-networkd or NetworkManager."""
+
+    file = ""
+
+    def plan_of(self, manager, *lines):
+        """Return the plan of a host with one of them."""
+        self.work.refresh("vm")
+        self.work.states["vm"].facts["net"]["manager"] = manager
+        self.lines(*lines)
+        return self.work.plan("vm")
+
+    LINES = ("eth0 address=none", "br0 type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1 dns=10.0.20.2", "eth1 address=none", "eth1.30 type=vlan parent=eth1 vlan=30 address=dhcp mtu=1400")
+
+    def test_nothing(self):
+        for manager in ("networkd", "nm", "none"):
+            plan = self.plan_of(manager, "eth0 address=10.0.20.7/24 gateway=10.0.20.1")
+            self.assertEqual((plan.steps, plan.errors, plan.net), ([], [], None))
+
+    def test_networkd(self):
+        plan = self.plan_of("networkd", *self.LINES)
+        self.assertEqual(plan.errors, [])
+        files = {path.rpartition("netconfig-")[2]: text for path, text in plan.net.waiting.items()}
+        self.assertEqual(sorted(files), ["br0.netdev", "br0.network", "eth0.network", "eth1.30.netdev", "eth1.30.network", "eth1.network"])
+        self.assertIn("Kind=vlan\n\n[VLAN]\nId=30\n", files["eth1.30.netdev"])
+        self.assertIn("VLAN=eth1.30\n", files["eth1.network"])
+        self.assertIn("Bridge=br0\n", files["eth0.network"])
+        self.assertIn("Address=10.0.20.7/24\nGateway=10.0.20.1\nDNS=10.0.20.2\n", files["br0.network"])
+        self.assertIn("MTUBytes=1400", files["eth1.30.network"])
+        self.assertIn("/run/systemd/network/04-netconfig-br0.network", plan.net.do)
+        self.assertNotIn("/etc/", plan.net.do + plan.net.back)
+        self.assertIn("ip link del dev br0", plan.net.back)
+
+        # The card under a VLAN names it in its file, so it needs a line
+        self.assertIn("eth1 needs a line", self.plan_of("networkd", self.LINES[3]).errors[0])
+
+    def test_network_manager(self):
+        plan = self.plan_of("nm", *self.LINES)
+        self.assertEqual(plan.errors, [])
+        files = {path.rpartition("netconfig-")[2]: text for path, text in plan.net.waiting.items()}
+        self.assertEqual(sorted(files), ["br0.nmconnection", "eth0.nmconnection", "eth1.30.nmconnection", "eth1.nmconnection"])
+        self.assertIn("master=br0\nslave-type=bridge\n", files["eth0.nmconnection"])
+        self.assertNotIn("[ipv4]", files["eth0.nmconnection"])
+        self.assertIn("address1=10.0.20.7/24,10.0.20.1\ndns=10.0.20.2;\n", files["br0.nmconnection"])
+        self.assertIn("[vlan]\nflags=1\nid=30\nparent=eth1\n", files["eth1.30.nmconnection"])
+
+    def test_not_known(self):
+        plan = self.plan_of("none", "eth1 address=none")
+        self.assertEqual([step.text for step in plan.steps], ["eth1: address 198.51.100.7/24 to none"])
+        self.assertIn("gone after a restart", plan.warnings[0])
+
+
+class BadLines(Case):
+    """What a line of interfaces.conf cannot have."""
+
+    def test_bad_lines(self):
+        for text, wrong in (
+            ("br0 type=bridge", "address= is missing"),
+            ("eth0 address=none ports=eth1", "goes with type=bridge"),
+            ("eth0.30 type=vlan address=none", "needs parent= and vlan="),
+            ("br0 type=bridge ports=br0 address=none", "made of itself"),
+            ("lo address=none", "lo stays"),
+            ("a-name-that-is-long address=none", "at most 15"),
+            ("eth0 address=dhcp gateway=10.0.0.1", "DHCP gives its own"),
+            ("eth0 address=10.0.0.2/24 gateway=10.0.1.1", "in no network"),
+            ("eth0 address=10.0.0.2", "ADDRESS/LENGTH|like 10"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ConfigError, wrong):
+                read_line("interfaces.conf", f"vm/{text}", "test")
+
+        with self.assertRaisesRegex(ConfigError, "no device with type=linux"):
+            self.config.put(read_line("interfaces.conf", "gw/eth0 address=none", "test"))
+
+
+if __name__ == "__main__":
+    unittest.main()

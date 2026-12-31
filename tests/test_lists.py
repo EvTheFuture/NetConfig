@@ -147,7 +147,7 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(line.key, "web")
 
     def test_menus(self):
-        self.assertEqual([kind for kind, _, _ in menu_of("linux")], ["zone", "forward", "rule", "redirect", "nat", "mark", "address", "service", "time", "fwgroups"])
+        self.assertEqual([kind for kind, _, _ in menu_of("linux")], ["interface", "zone", "forward", "rule", "redirect", "nat", "mark", "address", "service", "time", "fwgroups"])
         self.assertIn("ssid", [kind for kind, _, _ in menu_of("openwrt")])
 
     def test_names_for_the_firewall(self):

@@ -2,7 +2,7 @@
 
 import dataclasses
 
-from . import uci
+from . import ifupdown, uci
 
 UNTAGGED = "U"
 TAGGED = "T"
@@ -103,6 +103,11 @@ class State:
         """Return the state as plain values for json.dump, without secrets."""
         data = dataclasses.asdict(self)
         data["uci"] = uci.without_secrets(data["uci"])
+
+        # The files with the network of a Linux host may have passwords in them
+        for files in [data["facts"]["net"][which] for which in ("files", "waiting")] if data["facts"].get("net") else []:
+            files.update({path: ifupdown.without_secrets(text) for path, text in files.items()})
+
         return data
 
     @classmethod

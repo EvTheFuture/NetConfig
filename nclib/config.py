@@ -25,8 +25,8 @@ SWITCHES_HEAD = """\
 #          stack=S/N     member N of the virtual stack S: the members are shown
 #                        as one switch and share their groups
 #          type=TYPE     the kind: omada-es (when there is none),
-#                        netgear-gs, openwrt, or linux for the firewall of a
-#                        host with nftables
+#                        netgear-gs, openwrt, or linux for the interfaces and
+#                        the firewall of a Linux host
 #          user=NAME     the user to log in as (admin; root on openwrt and linux)
 #          fw=A,B        openwrt, linux: the groups of rules of firewall.conf it
 #                        gets, after its own
@@ -540,7 +540,7 @@ class Config:
             devices = [line.device] if line.device and not line["key"] else []
             devices += [name for name in line.list("on") if name != "all"] + line.list("via")
 
-            kinds = ROUTERS if line.kind in FIREWALL else ("openwrt",)
+            kinds = ROUTERS if line.kind in FIREWALL else ("linux",) if line.kind == "interface" else ("openwrt",)
 
             for name in devices:
                 if name not in self.switches or self.switches[name].kind not in kinds:

@@ -826,7 +826,7 @@ class Work:
         return [name for name, switch in self.config.switches.items() if switch.kind in ROUTERS and any(one.key == line.key for one in self.config.of_kind(line.kind, name))]
 
     def on_devices(self, line):
-        """Return where it is, by device: "own" or "there"."""
+        """Return where it is, by device: "own", "there" or "card"."""
         found = {}
 
         for name in self.places(line):

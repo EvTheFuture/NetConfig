@@ -1,6 +1,9 @@
-"""The firewall of a Linux host with nftables, over ssh as root.
+"""The interfaces and the firewall of a Linux host, over ssh as root.
 
-All of it is one table, inet netconfig. nft takes a whole file or nothing, so
+The interfaces are in net_linux.py: what is done there is made of commands, and
+of files that a save puts where the host reads them when it starts.
+
+All of the firewall is one table, inet netconfig. nft takes a whole file or nothing, so
 there is no moment without a firewall. What others have in nftables, like
 Docker, stays as it is.
 
@@ -17,12 +20,18 @@ import time
 from .. import detect
 from ..firewall import clock_facts
 from ..fw_linux import LinuxImport, LinuxPlan
+from ..ifupdown import without_secrets
 from ..model import State, SwitchError
+from ..net_linux import LABELS, put_file, read_facts
 from ..ssh import SshDevice, running
 
 # What every script starts with:
 #   /run/netconfig/firewall.nft   the file that is loaded
 #   /run/netconfig/sum            of the table as it looked after that
+#   /run/netconfig/net/wait       the files with the interfaces for a save:
+#                                 1.path, 1.sum of the file it replaces, 1.new
+#   /run/netconfig/net/made       the interfaces that netconfig made, when
+#                                 they are others than in /etc/netconfig/made
 #   /run/netconfig/try            a change: old, new, and how it goes
 COMMON = r"""
 set -u
@@ -35,7 +44,55 @@ part() { printf '\n@@nc %s\n' "$1"; }
 fail() { part "failed $*"; exit 0; }
 listing() { nft -s list table inet netconfig 2>/dev/null; }
 # Without a time zone, else the hours in it look changed in summer
-sum() { ( TZ=UTC0; export TZ; listing ) | md5sum | cut -d ' ' -f 1; }
+sum() { have nft && ( TZ=UTC0; export TZ; listing ) | md5sum | cut -d ' ' -f 1; }
+
+# Each interface, like eth0|card|PARENT|VID|MASTER|MTU|FLAGS|STP
+links() {
+    for d in /sys/class/net/*; do
+        [ -e "$d/ifindex" ] || continue
+        n=${d##*/}
+        kind=$(sed -n 's/^DEVTYPE=//p' "$d/uevent" 2>/dev/null)
+        up= vid= master= stp=
+        [ -z "$kind" ] && [ -e "$d/device" ] && kind=card
+        # If the setup uses containers, their card is one end of a veth
+        # pair, we need to tell it from the ends on their host by its name
+        case "$kind:$n" in :eth*|:en*) kind=card ;; esac
+        if [ "$kind" = vlan ]; then
+            for l in "$d"/lower_*; do [ -e "$l" ] && up=${l##*/lower_}; done
+            vid=$(sed -n 's/.*VID: *\([0-9]*\).*/\1/p' "/proc/net/vlan/$n" 2>/dev/null)
+        fi
+        [ -e "$d/master" ] && master=$(readlink "$d/master") && master=${master##*/}
+        [ -e "$d/bridge/stp_state" ] && stp=$(cat "$d/bridge/stp_state")
+        echo "$n|$kind|$up|$vid|$master|$(cat "$d/mtu" 2>/dev/null)|$(cat "$d/flags" 2>/dev/null)|$stp"
+    done
+}
+routes() { ip route show 2>/dev/null; ip -6 route show 2>/dev/null; }
+
+# The files that say how the network is when the host starts
+netfiles() {
+    main=/etc/network/interfaces
+    if [ -e "$main" ]; then
+        echo "$main"
+        for f in $(sed -nE 's/^[[:space:]]*source[[:space:]]+//p' "$main"); do [ -f "$f" ] && echo "$f"; done
+        for f in $(sed -nE 's/^[[:space:]]*source-directory[[:space:]]+//p' "$main"); do
+            for g in "$f"/*; do [ -f "$g" ] && echo "$g"; done
+        done
+    fi
+    for f in /etc/systemd/network/05-netconfig-* /etc/NetworkManager/system-connections/netconfig-*; do [ -f "$f" ] && echo "$f"; done
+}
+runs() { grep -qx "$1" /proc/[0-9]*/comm 2>/dev/null; }
+manager() {
+    if have ifup && netfiles | grep '^/etc/network/' | while read -r f; do cat "$f"; done | grep '^[[:space:]]*iface[[:space:]]' | grep -qvE '^[[:space:]]*iface[[:space:]]+lo([[:space:]]|$)'; then echo ifupdown
+    elif runs systemd-network && have networkctl; then echo networkd
+    elif runs NetworkManager && have nmcli; then echo nm
+    elif have ifup; then echo ifupdown
+    else echo none; fi
+}
+# What must be the same when a change begins. Virtual machines may come and go
+netsum() {
+    { links | grep -vE '^(veth|vnet|tap|tun)'; ip -o addr show 2>/dev/null | grep -vE 'dynamic|temporary|tentative| (veth|vnet|tap|tun)' | sed 's/valid_lft.*//'; netfiles | while read -r f; do cat "$f"; done; cat /run/netconfig/net/wait/* 2>/dev/null; } | md5sum | cut -d ' ' -f 1
+}
+filesum() { if [ -e "$1" ]; then md5sum <"$1" | cut -d ' ' -f 1; else echo none; fi; }
 busy() { [ -d /run/netconfig/try ] && [ ! -d /run/netconfig/try/decided ]; }
 """
 
@@ -73,6 +130,24 @@ for d in /sys/class/net/*; do
 done
 part addresses; have ip && ip -o addr show 2>/dev/null
 part forwarding; echo "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0) $(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || echo 0)"
+part manager; manager
+part links; links
+part routes; routes | grep '^default'
+part clients
+for f in $(grep -lE 'udhcpc|dhclient|dhcpcd' /proc/[0-9]*/cmdline 2>/dev/null); do
+    tr '\0' ' ' <"$f" 2>/dev/null | grep -E '^([^ ]*/)?(busybox )?(udhcpc|dhclient|dhcpcd)6?:? '
+done
+netfiles | while read -r f; do part "file $f"; base64 "$f"; done
+for f in /run/netconfig/net/wait/*.path; do
+    [ -e "$f" ] || continue
+    if [ -e "${f%path}new" ]; then part "waiting $(cat "$f")"; base64 "${f%path}new"; else part "gone $(cat "$f")"; fi
+done
+part unknown; [ -e /run/netconfig/net/unknown ] && echo yes
+part made; cat /run/netconfig/net/made 2>/dev/null || cat /etc/netconfig/made 2>/dev/null
+part savedmade; cat /etc/netconfig/made 2>/dev/null
+part connections; runs NetworkManager && have nmcli && nmcli -t -f DEVICE,UUID connection show --active 2>/dev/null | sed 's/:/ /'
+part here; echo "${SSH_CONNECTION:-}"
+part netsum; netsum
 part legacy; cat /proc/net/ip_tables_names /proc/net/ip6_tables_names 2>/dev/null | sort -u
 part others; have nft && nft -s list ruleset 2>/dev/null
 part end
@@ -81,6 +156,7 @@ part end
 START = COMMON + r"""
 busy && fail "another change is being tried there, wait two minutes"
 [ "$(sum)" = "$SUM" ] || fail "the firewall changed since it was read, nothing was done"
+[ -z "$NETDO" ] || [ "$(netsum)" = "$NETSUM" ] || fail "its interfaces changed since they were read, nothing was done"
 rm -rf /run/netconfig/try
 mkdir -p /run/netconfig/try || fail "no room in /run"
 if [ -n "$TEXT" ]; then
@@ -88,14 +164,19 @@ if [ -n "$TEXT" ]; then
 else
     printf 'table inet netconfig\ndelete table inet netconfig\n' >/run/netconfig/try/new.nft
 fi
+if have nft; then
 wrong=$(nft -c -f /run/netconfig/try/new.nft 2>&1) || {
     mkdir -p /run/netconfig/try/decided
     fail "nftables does not take it: $(echo "$wrong" | head -n 3 | tr '\n' ' ')"
 }
 { printf 'table inet netconfig\ndelete table inet netconfig\n'; listing; } >/run/netconfig/try/old.nft
+fi
 for f in firewall.nft sum; do
     [ -e "/run/netconfig/$f" ] && cp -p "/run/netconfig/$f" "/run/netconfig/try/old-$f"
 done
+printf '%s\n' "$NETDO" >/run/netconfig/try/netdo.sh && printf '%s\n' "$NETBACK" >/run/netconfig/try/netback.sh && printf '%s\n' "$NETWAIT" >/run/netconfig/try/netwait.sh || fail "no room in /run"
+[ -d /run/netconfig/net ] && cp -pR /run/netconfig/net /run/netconfig/try/old-net
+routes | grep -vE 'linkdown|proto kernel|proto ra|dead' >/run/netconfig/try/routes
 export UNDO SETTLE TEXT
 printf '%s\n%s\n' "$COMMON_TEXT" "$RUN_TEXT" >/run/netconfig/try/run.sh || fail "no room in /run"
 ( sh /run/netconfig/try/run.sh >/dev/null 2>&1 </dev/null & )
@@ -106,18 +187,85 @@ part started
 # directory "decided" is made by the first of the two that says how it ends
 RUN = r"""
 trap '' HUP
+# Nothing may end this before it is decided: without it nobody goes back
+set +u
+over=
+trap '[ -n "$over" ] || { mkdir /run/netconfig/try/decided 2>/dev/null && back; }' EXIT
+# One step of a change of the interfaces. After one that fails all goes back
+r() {
+    limited "$@" 2>/run/netconfig/try/step && return 0
+    [ -e /run/netconfig/try/netwhy ] || echo "$*: $(head -n 2 /run/netconfig/try/step | tr '\n' ' ')" >/run/netconfig/try/netwhy
+    return 1
+}
+# A program that waits for an answer must not keep the way back waiting
+limited() {
+    case "$1" in networkctl|nmcli) if have timeout; then timeout 30 "$@"; return; fi ;; esac
+    "$@"
+}
+stp() { echo "$2" >"/sys/class/net/$1/bridge/stp_state"; }
+there() {
+    i=0
+    while [ ! -e "/sys/class/net/$1" ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    [ -e "/sys/class/net/$1" ] || r sh -c "echo it was not made >&2; exit 1"
+}
+dhcp_start() {
+    if have udhcpc; then udhcpc -b -R -p "/run/udhcpc.$1.pid" -i "$1" >/dev/null 2>&1 &
+    elif have dhcpcd; then dhcpcd "$1" >/dev/null 2>&1 &
+    elif have dhclient; then dhclient -nw "$1" >/dev/null 2>&1 &
+    else r sh -c "echo there is no DHCP client >&2; exit 1"; fi
+}
+dhcp_stop() {
+    for f in $(grep -lE 'udhcpc|dhclient|dhcpcd' /proc/[0-9]*/cmdline 2>/dev/null); do
+        words=" $(tr '\0' ' ' <"$f" 2>/dev/null) "
+        case "$words" in *udhcpc*" $1 "*|*dhclient*" $1 "*|*dhcpcd*" $1 "*) f=${f#/proc/}; kill "${f%/cmdline}" 2>/dev/null ;; esac
+    done
+    # Its last act is to take the address away, that is not left to chance
+    sleep 1
+    ip -4 addr flush dev "$1"
+}
+# With an address the kernel drops the routes that lead through its network
+routes_again() {
+    while read -r words; do
+        case "$words" in *:*) six=-6 ;; *) six= ;; esac
+        # shellcheck disable=SC2086
+        case "$words" in "default "*) [ "$1" = all ] || continue ;; esac
+        ip $six route add $words 2>/dev/null && continue
+        # The gateway may be reached by another interface now
+        # shellcheck disable=SC2046,SC2086
+        case "$words" in *" via "*) ip $six route add $(echo "$words" | sed 's/ dev [^ ]*//') 2>/dev/null ;; esac
+    done </run/netconfig/try/routes
+}
 back() {
-    nft -f /run/netconfig/try/old.nft
+    have nft && nft -f /run/netconfig/try/old.nft
+    if [ -s /run/netconfig/try/netdo.sh ] && grep -q . /run/netconfig/try/netdo.sh; then
+        . /run/netconfig/try/netback.sh
+        routes_again all
+        rm -rf /run/netconfig/net
+        [ -d /run/netconfig/try/old-net ] && cp -pR /run/netconfig/try/old-net /run/netconfig/net
+    fi
     for f in firewall.nft sum; do
         rm -f "/run/netconfig/$f"
         [ -e "/run/netconfig/try/old-$f" ] && cp -p "/run/netconfig/try/old-$f" "/run/netconfig/$f"
     done
     touch /run/netconfig/try/undone
 }
-if ! nft -f /run/netconfig/try/new.nft 2>/run/netconfig/try/nft; then
+if [ -n "$(cat /run/netconfig/try/netwait.sh)" ]; then
+    . /run/netconfig/try/netdo.sh
+    if [ -e /run/netconfig/try/netwhy ]; then
+        mv /run/netconfig/try/netwhy /run/netconfig/try/why
+        mkdir /run/netconfig/try/decided
+        back
+        over=1
+        exit 0
+    fi
+    routes_again
+    . /run/netconfig/try/netwait.sh
+fi
+if have nft && ! nft -f /run/netconfig/try/new.nft 2>/run/netconfig/try/nft; then
     echo "nftables does not take it: $(head -n 3 /run/netconfig/try/nft | tr '\n' ' ')" >/run/netconfig/try/why
     mkdir /run/netconfig/try/decided
-    touch /run/netconfig/try/undone
+    back
+    over=1
     exit 0
 fi
 if [ -n "$TEXT" ]; then
@@ -130,12 +278,13 @@ sleep "$SETTLE"
 touch /run/netconfig/try/applied
 n=0
 while [ "$n" -lt "$UNDO" ]; do
-    [ -d /run/netconfig/try/decided ] && exit 0
+    [ -d /run/netconfig/try/decided ] && { over=1; exit 0; }
     [ -e /run/netconfig/try/giveup ] && break
     sleep 1
     n=$((n + 1))
 done
-mkdir /run/netconfig/try/decided 2>/dev/null || exit 0
+mkdir /run/netconfig/try/decided 2>/dev/null || { over=1; exit 0; }
+over=1
 back
 """
 
@@ -221,6 +370,34 @@ WantedBy=sysinit.target
 SAVE = COMMON + r"""
 busy && fail "a change is being tried there, wait two minutes"
 [ -e /run/netconfig/sum ] && [ "$(sum)" != "$(cat /run/netconfig/sum)" ] && fail "the table was changed there by somebody else, deploy first"
+
+# The files with the interfaces: all are looked at before the first is written
+if [ -e /run/netconfig/net/unknown ]; then fail "what sets its network when it starts is not known here, so its interfaces are NOT saved"; fi
+for f in /run/netconfig/net/wait/*.path; do
+    [ -e "$f" ] || continue
+    [ "$(filesum "$(cat "$f")")" = "$(cat "${f%path}sum")" ] || fail "$(cat "$f") was changed there since the deploy, deploy again. It is NOT saved"
+done
+for f in /run/netconfig/net/wait/*.path; do
+    [ -e "$f" ] || continue
+    p=$(cat "$f")
+    if [ -e "$p" ] && [ ! -e "/etc/netconfig/before$p" ]; then
+        # How it was before netconfig wrote it the first time
+        mkdir -p "/etc/netconfig/before${p%/*}" && cp -p "$p" "/etc/netconfig/before$p" || fail "/etc/netconfig could not be written, is the disk full? It is NOT saved"
+    fi
+    if [ -e "${f%path}new" ]; then
+        # The old file gives its owner and mode, and stays until all is written
+        { ( umask 022; mkdir -p "${p%/*}" ) && { [ ! -e "$p" ] || cp -p "$p" "$p.netconfig-new"; } && cat "${f%path}new" >"$p.netconfig-new" && cmp -s "${f%path}new" "$p.netconfig-new"; } || { rm -f "$p.netconfig-new"; fail "$p could not be written, is the disk full? It is NOT saved"; }
+        case "$p" in /etc/systemd/*) chmod 644 "$p.netconfig-new" ;; esac
+        mv "$p.netconfig-new" "$p" || fail "$p could not be written. It is NOT saved"
+    else
+        rm -f "$p"
+    fi
+done
+if [ -e /run/netconfig/net/made ]; then
+    mkdir -p /etc/netconfig && cat /run/netconfig/net/made >/etc/netconfig/made || fail "/etc/netconfig could not be written, is the disk full?"
+fi
+rm -rf /run/netconfig/net
+sync
 if [ -d /run/systemd/system ]; then init=systemd; elif [ -x /sbin/openrc-run ]; then init=openrc; else init=none; fi
 if [ ! -e /run/netconfig/firewall.nft ]; then
     # Nothing is left of it, so nothing has to be loaded
@@ -249,14 +426,33 @@ part kept
 """
 
 BACKUP = COMMON + r"""
-have nft || fail "nftables is not installed there, there is nothing to back up"
-part ruleset; nft -s list ruleset
+part ruleset; have nft && nft -s list ruleset
+netfiles | while read -r f; do part "file $f"; cat "$f"; done
 part end
 """
 
 # A user who is not root needs help, and the scripts want to know from where
 # they are reached
 AS_ROOT = 'if [ "$(id -u)" = 0 ]; then exec sh -s; elif command -v sudo >/dev/null 2>&1; then exec sudo -n sh -s; else exec doas -n sh -s; fi'
+
+
+# So long networkd and NetworkManager get to set addresses
+NET_SETTLE_S = 3
+
+
+def wait_script(change, manager):
+    """Return the script that keeps on the host what a save has to write."""
+    rows = ["rm -rf /run/netconfig/net", "mkdir -p /run/netconfig/net/wait"]
+
+    if manager == "none":
+        rows.append("touch /run/netconfig/net/unknown")
+
+    for number, (path, text) in enumerate(sorted(change.waiting.items()), 1):
+        name = f"/run/netconfig/net/wait/{number}"
+        rows += [f"printf '%s\\n' {shlex.quote(path)} >{name}.path", f"filesum {shlex.quote(path)} >{name}.sum"]
+        rows += [put_file(f"{name}.new", text)] if text is not None else []
+
+    return "\n".join([*rows, f"echo {shlex.quote(' '.join(change.made))} >/run/netconfig/net/made"])
 
 
 def without(text, table):
@@ -279,7 +475,7 @@ class Linux(SshDevice):
     """One host. Every script is a connection of its own."""
 
     TYPE = "linux"
-    LABEL = "Linux host with nftables, its firewall only, over ssh"
+    LABEL = "Linux host: its interfaces, bridges and firewall, over ssh"
 
     # It has no VLANs that netconfig sets
     MAX_VLANS = 4094
@@ -293,6 +489,8 @@ class Linux(SshDevice):
     def __init__(self, switch):
         super().__init__(switch)
         self.sum = ""
+        self.netsum = ""
+        self.manager = "none"
 
         if self.user != "root":
             self.shell = f"sh -c {shlex.quote(AS_ROOT)}"
@@ -352,13 +550,23 @@ class Linux(SshDevice):
             "legacy": parts["legacy"].split(),
             "clock": self.clock(parts),
             "others": without(parts["others"], "inet netconfig"),
+            "net": read_facts(parts),
         }
+        self.netsum = state.facts["net"]["sum"]
+        self.manager = state.facts["net"]["manager"]
+        waits = bool(state.facts["net"]["waiting"]) or parts["unknown"].strip() == "yes"
         saved = parts["saved"] + "\n" if parts["saved"] else ""
         state.saved = saved == state.facts["text"] and (not saved or parts["boot"].strip() == "yes")
         state.unsaved = [] if state.saved else ["firewall"]
+
+        if waits:
+            state.saved = False
+            state.unsaved.append("interfaces")
+
         info = {
             "Kernel": parts["kernel"].strip(),
             "nftables": parts["nft"].strip().removeprefix("nftables ") or "not installed",
+            "Network set by": LABELS[state.facts["net"]["manager"]],
             "Addresses": "; ".join(f"{name} {', '.join(values)}" for name, values in interfaces.items() if values and name != "lo"),
             "Running for": running(int(parts["uptime"])) if parts["uptime"].strip().isdigit() else "",
         }
@@ -383,14 +591,24 @@ class Linux(SshDevice):
 
         Until keep is called the host takes it back by itself.
         """
-        values = {"SUM": self.sum, "UNDO": str(self.undo_s), "SETTLE": str(self.settle_s), "TEXT": plan.text, "COMMON_TEXT": COMMON, "RUN_TEXT": RUN}
+        settle = self.settle_s
+
+        # What makes the change of the interfaces needs a moment after it too
+        if plan.net and settle:
+            settle += NET_SETTLE_S
+
+        values = {"SUM": self.sum, "NETSUM": self.netsum, "NETDO": "", "NETBACK": "", "NETWAIT": "", "UNDO": str(self.undo_s), "SETTLE": str(settle), "TEXT": plan.text, "COMMON_TEXT": COMMON, "RUN_TEXT": RUN}
+
+        if plan.net:
+            # Without a change of the kernel there is still what a save writes
+            values.update({"NETDO": plan.net.do or ":", "NETBACK": plan.net.back or ":", "NETWAIT": wait_script(plan.net, self.manager)})
 
         if "started" not in self.parts("".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + START):
             raise SwitchError("the changes were not started")
 
         self.trying = True
         say(f"made, looking if it is still reached (if not, it undoes them after {self.undo_s} seconds)")
-        self.wait(self.settle_s + self.undo_s)
+        self.wait(settle + self.undo_s)
 
     def save(self):
         """Keep the firewall over a restart."""
@@ -398,13 +616,20 @@ class Linux(SshDevice):
         self.parts("".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + SAVE)
 
     def backup(self):
-        """Return all of nftables, also what others made there."""
+        """Return all of nftables, also of others, and the files of the network."""
         parts = self.parts(BACKUP)
 
         if "end" not in parts:
             raise SwitchError("the answer is not complete")
 
-        return f"# nftables of {self.switch.name}, load it with nft -f after a flush ruleset\n{parts['ruleset']}\n".encode("utf-8")
+        text = f"# nftables of {self.switch.name}, load it with nft -f after a flush ruleset\n{parts['ruleset']}\n"
+
+        # As comments, so that nft takes the file all the same
+        for name, its in parts.items():
+            if name.startswith("file "):
+                text += "".join(f"#| {row}".rstrip() + "\n" for row in ["", f"==== {name[5:]}", *without_secrets(its).splitlines()])
+
+        return text.encode("utf-8")
 
 
 DRIVER = Linux

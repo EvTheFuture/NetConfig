@@ -1,0 +1,3 @@
+#!/bin/sh
+# A stand-in for ifup: it is only looked for
+exit 0
