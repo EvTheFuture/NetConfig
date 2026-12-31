@@ -6,6 +6,7 @@ Nothing here touches the network of this computer, all is a stand-in.
 
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -292,7 +293,7 @@ class OnAHost(Case):
     def test_only_in_the_file(self):
         """The host runs as it should, but would start in another way."""
         self.lines("eth1 address=198.51.100.7/24")
-        self.assertEqual(self.texts("vm"), ["eth1: it runs like that, but is not in /etc/network/interfaces: a save writes it there"])
+        self.assertEqual(self.texts("vm"), ["eth1: it runs like that, but is not in /etc/network/interfaces: a save writes it there (save=no leaves the file as it is)"])
         self.apply("vm")
         self.assertEqual(self.work.saved("vm"), (False, ["interfaces"]))
         self.work.save("vm")
@@ -552,6 +553,75 @@ iface dum0 inet static
         self.assertEqual((sorted(self.net()[0]), self.net()[1:]), (sorted(before[0]), before[1:]))
         self.assertTrue(os.path.exists(self.host.path("sys/class/net/dum1")))
         self.assertFalse(os.path.exists(self.host.path("sys/class/net/dum2")))
+
+    def for_now(self):
+        """Give the host a setup by hand that is not in its file."""
+        os.remove(self.host.path("proc/90/cmdline"))
+        environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
+
+        for words in ("link add link eth0 name eth0.30 type vlan id 30", "link set dev eth0.30 up", "addr add 10.0.30.7/24 dev eth0.30"):
+            subprocess.run(["ip", *words.split()], env=environment, check=True)
+
+    def options(self, name):
+        """Return the options of a line."""
+        return next(line.options for line in self.config.of_kind("interface", "vm") if line.name == name)
+
+    def test_import_of_what_is_there_for_now(self):
+        self.for_now()
+        self.work.import_switch("vm", "")
+        self.assertEqual((self.options("eth0"), self.options("eth0.30")), ({"address": "10.0.20.7/24", "save": "no"}, {"type": "vlan", "parent": "eth0", "vlan": "30", "address": "10.0.30.7/24", "save": "no"}))
+        self.assertTrue(any(note.startswith("eth0, eth0.30: runs in another way") for note in self.work.import_notes))
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
+
+        # It can be changed, and another one saved, with the file as it is
+        self.change("eth0.30", address="10.0.31.7/24")
+        self.change("dum1", address="10.0.101.9/24")
+        self.assertEqual(self.texts("vm"), ["dum1: address 10.0.101.1/24 to 10.0.101.9/24", "eth0.30: address 10.0.30.7/24 to 10.0.31.7/24"])
+        self.apply("vm", save=True)
+        self.assertIn(("eth0.30", "10.0.31.7/24"), self.net()[0])
+        self.assertEqual(self.file_now(), MANY.replace("address 10.0.101.1", "address 10.0.101.9"))
+        self.assertEqual((self.texts("vm"), self.work.states["vm"].saved), ([], True))
+
+        # Without save=no it is written
+        self.change("eth0", save=None)
+        self.assertEqual(len(self.texts("vm")), 1)
+        self.apply("vm", save=True)
+        self.assertIn("iface eth0 inet static\n\taddress 10.0.20.7\n", self.file_now())
+        self.assertNotIn("eth0.30", self.file_now())
+
+    def test_not_to_be_saved_after_all(self):
+        self.for_now()
+        self.work.import_switch("vm", "")
+        self.change("eth0", save=None)
+        self.change("eth0.30", save=None)
+        self.apply("vm")
+        self.assertFalse(self.work.refresh("vm").saved)
+        self.change("eth0", save="no")
+        self.change("eth0.30", save="no")
+        self.assertEqual(self.texts("vm"), [f"{name}: is set up for now only: a save does not write it into /etc/network/interfaces any more" for name in ("eth0", "eth0.30")])
+        before = self.net()
+        self.apply("vm", save=True)
+        there, was = Interfaces({MAIN: self.file_now()}), Interfaces({MAIN: MANY})
+        self.assertEqual((there.names, there.setup("eth0"), self.net(), self.texts("vm")), (was.names, was.setup("eth0"), before, []))
+
+    def test_new_for_now(self):
+        self.work.import_switch("vm", "")
+        self.config.put(read_line("interfaces.conf", "vm/dum2 type=dummy address=none save=no", "test"))
+        self.config.put(read_line("interfaces.conf", "vm/br9 type=bridge ports=dum2 address=none", "test"))
+        self.assertTrue(any("br9: a save writes it" in text and "dum2 has save=no" in text for text in self.plan("vm").warnings))
+        self.config.drop(next(line for line in self.config.of_kind("interface", "vm") if line.name == "br9"))
+        self.apply("vm", save=True)
+        self.assertTrue(os.path.exists(self.host.path("sys/class/net/dum2")))
+        self.assertEqual((self.file_now(), self.texts("vm")), (MANY, []))
+        self.config.drop(next(line for line in self.config.of_kind("interface", "vm") if line.name == "dum2"))
+        self.apply("vm", save=True)
+        self.assertFalse(os.path.exists(self.host.path("sys/class/net/dum2")))
+        self.assertEqual((self.file_now(), self.texts("vm")), (MANY, []))
+
+        for text in ("vm/eth0 address=dhcp save=no start=no", "vm/eth0 address=dhcp save=no dns=10.0.20.1"):
+            with self.assertRaisesRegex(ConfigError, "save=no"):
+                read_line("interfaces.conf", text, "test")
 
     def test_left_alone(self):
         self.work.import_switch("vm", "")

@@ -425,6 +425,7 @@ vm1/br30      type=bridge ports=eth0.30 address=none stp=yes            Guests
 vm1/eth1      address=dhcp mtu=1500
 vm1/dummy0    type=dummy address=10.0.40.1/24                           No cable, only an address
 vm1/usb0      address=dhcp start=no                                     Only at times, with ifup
+vm1/eth2      address=10.0.60.7/24 save=no                              For now, not in the file
 vm1/wlan0     address=other                                             Wireless, set by iwd
 ```
 
@@ -441,8 +442,14 @@ comes up by hand only, `yes` one that comes up with the host. While one with
 changed. So there can be several of them for one card, like one with a fixed
 address and one with DHCP. `remove=yes` takes such a stanza out of the file.
 
+`save=no`, for the same hosts, is an interface that is set up for now only: a
+deploy sets it, and a save leaves the file as it is for that one. Take the line
+away when it is over.
+
 `I` takes the interfaces of a host into the files, `p` should then show
-nothing to change. **Do that first.**
+nothing to change. **Do that first.** An interface that runs in another way than
+`/etc/network/interfaces` says comes in with `save=no`. Take that away to have
+it written there.
 
 What sets the network when a host starts is found out by netconfig, and `i`
 shows it. A deploy changes what the host runs, `s` writes it down for the next

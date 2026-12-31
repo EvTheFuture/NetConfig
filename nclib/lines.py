@@ -363,6 +363,7 @@ KINDS = {
         Field("mtu", "MTU", "empty for the usual one", is_number(576, 65535)),
         Field("stp", "Spanning tree", "of a bridge: STP, so that a loop does no harm", choices=YES),
         Field("start", "Starts", "no: only by hand, with ifup. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
+        Field("save", "Saved", "no: it is set up for now only, a save does not write it into the interfaces file. Empty: it does", choices=("no",)),
     ]),
     "network": Kind("Networks", "network", "networks.conf", "DEVICE/NAME", [
         Field("vlan", "VLAN", "the VLAN of the bridge it is in", is_vid),
@@ -762,6 +763,9 @@ def check_interface(line, where):
 
     if line["address"] == "other" and set(line.options) - {"address", "remove"}:
         raise ConfigError(f"{where}: address=other leaves all of it to another program, so nothing else goes with it")
+
+    if line["save"] and (line["start"] or line["dns"]):
+        raise ConfigError(f"{where}: {'start' if line['start'] else 'dns'}= is only written into the interfaces file, so it does not go with save=no")
 
     if line["type"] == "vlan" and not (line["parent"] and line["vlan"]):
         raise ConfigError(f"{where}: a VLAN needs parent= and vlan=, like parent=eth0 vlan=30")

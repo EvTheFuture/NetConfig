@@ -295,6 +295,11 @@ class LinuxImport(Import):
             except ConfigError as error:
                 self.odd.append(str(error))
 
+        brief = [line.name for line in lines if line["save"] == "no"]
+
+        if brief:
+            self.notes.append(f"{', '.join(brief)}: runs in another way than /etc/network/interfaces says, so the line has save=no and a save leaves that file as it is. Take save=no away to have it written there")
+
         return self
 
     def wireguard(self):

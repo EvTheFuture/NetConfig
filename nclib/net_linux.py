@@ -396,6 +396,9 @@ class NetPlan:
         self.manager = self.net["manager"] if self.net else "none"
         self.want = {}
 
+        # Those that are set up for now only, a save leaves them out
+        self.brief = {name for name, line in self.lines.items() if line["save"] == "no"}
+
         # Those that are not up, so only the file has them
         self.filed = {}
 
@@ -436,7 +439,10 @@ class NetPlan:
 
         differs = {name: self.differs(name, one) for name, one in self.want.items()}
         touched = {name: self.want[name] for name, words in differs.items() if words}
-        new = [name for name in touched if name not in self.now] + [name for name in self.filed if not self.text().setup(name)]
+        text = self.text()
+
+        # One that is there for now only must not take a stanza along when it goes
+        new = [name for name in touched if name not in self.now and not (name in self.brief and text.setup(name))] + [name for name in self.filed if not text.setup(name)]
         made = [name for name in dict.fromkeys(self.net["made"] + new) if (self.want.get(name) or self.filed.get(name)) and (self.want.get(name) or self.filed[name]).kind != "card"]
         target = self.target(touched, made)
 
@@ -491,14 +497,14 @@ class NetPlan:
             if line.removed:
                 if now and now.kind not in MADE:
                     self.wrong(line, f"{name}: only a bridge, a VLAN or a dummy can be removed, address=none takes its addresses away")
-                elif now or there:
+                elif now or (there and name not in self.brief):
                     self.want[name] = None
 
                 continue
 
-            if line["start"] and self.manager != "ifupdown":
-                self.wrong(line, f"{name}: start= is only for hosts with {MAIN}")
-            elif self.manager == "ifupdown" and self.text().odd(name):
+            if (line["start"] or line["save"]) and self.manager != "ifupdown":
+                self.wrong(line, f"{name}: {'start' if line['start'] else 'save'}= is only for hosts with {MAIN}")
+            elif self.manager == "ifupdown" and name not in self.brief and self.text().odd(name):
                 self.wrong(line, f"{name}: {MAIN} has {self.text().odd(name)} for it, that is not handled here")
             elif self.only_filed(name, line, there):
                 self.filed[name] = setup_of(line)
@@ -522,7 +528,7 @@ class NetPlan:
 
     def only_filed(self, name, line, there):
         """Tell whether a line is about the file alone, as it is not up now."""
-        if self.manager != "ifupdown":
+        if self.manager != "ifupdown" or name in self.brief:
             return False
 
         by_hand = line["start"] == "no" or (not line["start"] and there and not self.text().starts(name))
@@ -708,11 +714,14 @@ class NetPlan:
             there = Interfaces(old)
 
             for name, one in self.want.items():
-                if one and name in self.about and not there.same(name, self.of_file(name, one, there.setup(name))):
-                    self.step(name, [f"it runs like that, but {MAIN} says something else: a save writes it there" if there.setup(name) else f"it runs like that, but is not in {MAIN}: a save writes it there"])
+                if name in self.brief:
+                    if there.setup(name) != Interfaces(target).setup(name):
+                        self.step(name, [f"is set up for now only: a save does not write it into {MAIN} any more"])
+                elif one and name in self.about and not there.same(name, self.of_file(name, one, there.setup(name))):
+                    self.step(name, [f"it runs like that, but {MAIN} says something else: a save writes it there (save=no leaves the file as it is)" if there.setup(name) else f"it runs like that, but is not in {MAIN}: a save writes it there (save=no leaves the file as it is)"])
 
             for name in there.names:
-                if name not in Interfaces(target).names and name not in self.tunnels.after:
+                if name not in Interfaces(target).names and name not in self.tunnels.after and name not in self.brief:
                     self.step(name, [f"is still in {MAIN}: a save removes it there"])
 
             if not self.plan.steps:
@@ -730,11 +739,26 @@ class NetPlan:
 
         if self.manager == "ifupdown":
             text = Interfaces(texts)
+            saved = Interfaces({path: one for path, one in self.net["files"].items() if one})
 
             for name in gone:
-                text.remove(name)
+                if name not in self.brief:
+                    text.remove(name)
+
+            for name in self.brief:
+                # What waits for a save from before it was for now only
+                its = saved.setup(name)
+
+                if text.setup(name) != its:
+                    if its:
+                        text.put(name, its)
+                    else:
+                        text.remove(name)
 
             for name, one in {**self.want, **self.filed}.items():
+                if name in self.brief:
+                    continue
+
                 # A port without a line needs none in the file: its bridge does it
                 if one and (name in self.about or text.setup(name)):
                     text.put(name, self.of_file(name, one, text.setup(name)))
@@ -858,6 +882,9 @@ class NetPlan:
         text = Interfaces({path: text for path, text in {**self.texts_now(), **(self.change.waiting if self.change else {})}.items() if text is not None})
 
         for name, one in {**self.want, **self.filed}.items():
+            if name in self.brief:
+                continue
+
             its = text.setup(name)
             before = [*(self.now[name].addresses if name in self.now else ()), *(self.text().setup(name) or Setup()).addresses]
             gone = {address.partition("/")[0] for address in before} - {address.partition("/")[0] for address in (one.addresses if one else ())}
@@ -874,12 +901,18 @@ class NetPlan:
 
         if self.manager == "ifupdown":
             text = self.text()
-            off = [name for name, line in self.lines.items() if not line["start"] and name in self.want and text.setup(name) and not text.starts(name)]
+            off = [name for name, line in self.lines.items() if not line["start"] and name not in self.brief and name in self.want and text.setup(name) and not text.starts(name)]
 
             if off:
                 warnings.append(f"{', '.join(off)}: {MAIN} has no auto line for it, so it does not come up by itself when the host starts (start=yes does that, start=no says it is right)")
 
             self.old_addresses()
+
+            for name, one in self.want.items():
+                under = [other for other in (*one.ports, *([one.parent] if one.parent else [])) if other in self.brief and self.want.get(other) and self.want[other].kind in MADE and not text.setup(other)] if one and name not in self.brief else []
+
+                if under:
+                    warnings.append(f"{name}: a save writes it into {MAIN}, but {', '.join(under)} has save=no, so that is missing when the host starts")
 
             if any(one and one.dns for one in self.want.values()):
                 warnings.append(f"dns= is written into {MAIN} only: the host uses it from its next start, and when it has resolvconf or ifupdown-ng")
@@ -906,6 +939,24 @@ def line_of(key, one, filed, starts):
         "start": "no" if filed and not starts else "",
     }
     return Line("interface", key, {name: value for name, value in options.items() if value}, ABOUT.get(one.kind, ""))
+
+
+def for_now(line, net, text):
+    """Return a line, with save=no when the host runs something else than it saved.
+
+    It may be set up for a moment only, and a save must not write that down
+    without being told to.
+    """
+    want = setup_of(line)
+    filed = text.setup(line.name)
+    tunnel = net.get("tunnels", {}).get(line.name, ())
+    want.addresses = tuple(address for address in want.addresses if address not in tunnel or (filed and address in filed.addresses))
+
+    if text.same(line.name, want):
+        return line
+
+    options = {key: value for key, value in line.options.items() if key not in ("start", "dns")}
+    return Line("interface", line.key, {**options, "save": "no"}, line.text)
 
 
 def import_lines(name, state, known):
@@ -944,7 +995,8 @@ def import_lines(name, state, known):
             one = dataclasses.replace(one, addresses=filed.addresses, dhcp=filed.dhcp, gateways=filed.gateways)
 
         ports = [port for port in one.ports if not is_other(port) or (filed and port in filed.ports)]
-        lines.append(line_of(f"{name}/{its}", dataclasses.replace(one, ports=tuple(ports)), filed, text and text.starts(its)))
+        line = line_of(f"{name}/{its}", dataclasses.replace(one, ports=tuple(ports)), filed, text and text.starts(its))
+        lines.append(for_now(line, net, text) if text else line)
 
     # Those that come up by hand, or whose card is not there now
     for its in text.names if text else ():
