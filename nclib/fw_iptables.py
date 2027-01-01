@@ -191,6 +191,10 @@ class Reader:
         self.family = family
         self.policy = {}
         self.chains = {}
+
+        # Whether the host said what it has. Without that nothing is known, and
+        # that must not look like a host that lets everything through
+        self.failed = any(row.startswith("# netconfig: failed") or "filter' is incompatible" in row for row in text.splitlines())
         self.odd = []
 
         # The programs whose chains are left alone, by where a rule goes there
@@ -207,6 +211,11 @@ class Reader:
             elif row.startswith("-A "):
                 name, _, rest = row[3:].partition(" ")
                 self.chains.setdefault((table, name), []).append(rest)
+
+    @property
+    def known(self):
+        """Tell whether it is sure what happens at the end of its chains."""
+        return not self.failed and bool(self.chains)
 
     def __bool__(self):
         """Tell whether somebody made anything there."""
@@ -525,6 +534,9 @@ class Rules:
 
     def make(self):
         """Make all lines."""
+        if not self.readers[1].known:
+            self.note("It could not be read what the host does with IPv6 (ip6tables), so the rules that were taken stop all of it: to the host, from it and through it. Change them if the host should let IPv6 through.")
+
         self.other_chains()
         nat, marks = self.nat(), self.marks()
         rules = {chain: self.hook(chain) for chain in HOOKS}
@@ -555,7 +567,9 @@ class Rules:
     def policy(self, family, chain):
         """Return what happens at the end of a chain."""
         reader = self.readers[family == 6]
-        return reader.policy.get(("filter", chain), "ACCEPT").lower()
+
+        # What is not known is stopped, it is never let through
+        return reader.policy.get(("filter", chain), "ACCEPT").lower() if reader.known else "drop"
 
     def each(self, family, table, chain, make):
         """Collect what MAKE returns for each rule, and name those that are odd."""
@@ -945,6 +959,49 @@ def texts_of(part_of):
     iptables, and both may have rules at the same time.
     """
     return {kind: {family: part_of(f"iptables {kind} {family}") for family in FAMILIES} for kind in ("nft", "legacy")}
+
+
+def chosen(kinds, ruleset):
+    """Return the text of iptables-save to take by IP version, and what is wrong.
+
+    KINDS is what texts_of returns, RULESET is what nft lists. Each version may
+    be in another kind of iptables.
+    """
+    texts, wrong = {}, []
+
+    for family in FAMILIES:
+        name = "iptables" if family == "4" else "ip6tables"
+        every = {kind: its.get(family, "") for kind, its in kinds.items()}
+        full = [text for text in every.values() if Reader(text, int(family))]
+        failed = [text for text in every.values() if Reader(text, int(family)).failed]
+        best = full or [text for text in every.values() if Reader(text, int(family)).known] or [""]
+
+        # What one kind says is not enough when the other one could not be read
+        texts[family] = "\n".join(best[:1] + [text for text in failed if text != best[0]])
+
+        if len(full) > 1:
+            wrong.append(f"the rules of {name}: the host has some in both kinds of iptables, nf_tables and legacy. Move them all to one kind, then import again")
+        elif (misses := drops_of(ruleset, family) - {chain for (table, chain), policy in Reader(texts[family], int(family)).policy.items() if table == "filter" and policy == "DROP"}) and not failed:
+            # Two programs of the host say different things, so neither is taken
+            texts[family] += f"\n# netconfig: failed nft says that {', '.join(sorted(misses))} drops\n"
+
+    return texts, wrong
+
+
+def drops_of(ruleset, family):
+    """Return the chains of iptables that drop at their end, as nft lists them."""
+    found = set()
+    table = chain = ""
+
+    for row in ruleset.splitlines():
+        if match := re.match(r"table (\S+ \S+) \{", row):
+            table = match.group(1)
+        elif match := re.match(r"\s+chain (\S+) \{", row):
+            chain = match.group(1)
+        elif table == ("ip filter" if family == "4" else "ip6 filter") and chain in HOOKS and re.search(r"type filter hook .*policy drop;", row):
+            found.add(chain)
+
+    return found
 
 
 def others_of(ruleset):

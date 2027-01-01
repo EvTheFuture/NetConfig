@@ -615,6 +615,9 @@ matter which script made them. The host is not changed.
   one thing only, like the interface, become one line.
 - The import tells what it could not say in the files, rule by rule, and what
   is good to know, like IPv6 that nobody looked at. Read that before a deploy.
+- What the host does is never guessed. If `ip6tables-save` gives no answer, all
+  IPv6 is stopped by the rules that are made, and the import says so. Without
+  an answer for IPv4 nothing is taken.
 - Not taken: matches like `set`, `recent` or `iprange`, `REDIRECT`, `CONNMARK`,
   tables of nftables that iptables did not make, and the chains that Docker,
   libvirt, fail2ban and such keep themselves. What the last ones let through

@@ -217,12 +217,28 @@ part connections; runs NetworkManager && have nmcli && nmcli -t -f DEVICE,UUID c
 part here; echo "${SSH_CONNECTION:-}"
 part netsum; netsum
 part legacy; cat /proc/net/ip_tables_names /proc/net/ip6_tables_names 2>/dev/null | sort -u
-# What iptables has. The older kind keeps it out of nftables, and is only asked
-# when it has something: asking is not to load its modules
-part "iptables nft 4"; if have iptables-nft-save; then iptables-nft-save 2>/dev/null; elif ! have iptables-legacy-save && have iptables-save; then iptables-save 2>/dev/null; fi
-part "iptables nft 6"; if have ip6tables-nft-save; then ip6tables-nft-save 2>/dev/null; elif ! have ip6tables-legacy-save && have ip6tables-save; then ip6tables-save 2>/dev/null; fi
-part "iptables legacy 4"; [ -n "$(cat /proc/net/ip_tables_names 2>/dev/null)" ] && have iptables-legacy-save && iptables-legacy-save 2>/dev/null
-part "iptables legacy 6"; [ -n "$(cat /proc/net/ip6_tables_names 2>/dev/null)" ] && have ip6tables-legacy-save && ip6tables-legacy-save 2>/dev/null
+# What iptables has, of both kinds. Each answer ends with whether it could be
+# read: no answer must never look like a host without rules
+saved() {
+    if answer=$("$1" 2>/dev/null); then
+        printf '%s\n# netconfig: read\n' "$answer"
+    else
+        printf '%s\n# netconfig: failed %s\n' "$answer" "$("$1" 2>&1 >/dev/null | head -n 1)"
+    fi
+}
+# The command without a kind in its name may be either of them
+plain() { have "$1-save" && { case "$("$1" --version 2>/dev/null)" in *nf_tables*) echo nft ;; *) echo legacy ;; esac; }; }
+for v in 4 6; do
+    if [ $v = 4 ]; then t=iptables; names=/proc/net/ip_tables_names; else t=ip6tables; names=/proc/net/ip6_tables_names; fi
+    p=$(plain $t)
+    part "iptables nft $v"
+    if have $t-nft-save; then saved $t-nft-save; elif [ "$p" = nft ]; then saved $t-save; fi
+    # The older kind is only asked when it has tables: asking loads its modules
+    part "iptables legacy $v"
+    if [ -n "$(cat $names 2>/dev/null)" ]; then
+        if have $t-legacy-save; then saved $t-legacy-save; elif [ "$p" = legacy ]; then saved $t-save; else echo "# netconfig: failed there is no $t-legacy-save"; fi
+    fi
+done
 part others; have nft && nft -s list ruleset 2>/dev/null
 part end
 """

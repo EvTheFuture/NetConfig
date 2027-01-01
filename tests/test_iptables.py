@@ -13,7 +13,7 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 import test_firewall  # noqa: E402
 
-from nclib.fw_iptables import Rules, others_of, port_list  # noqa: E402
+from nclib.fw_iptables import Rules, chosen, others_of, port_list  # noqa: E402
 from nclib.lines import Line, check_line, read_line  # noqa: E402
 from nclib.pages import import_lines  # noqa: E402
 
@@ -167,9 +167,41 @@ class Taken(unittest.TestCase):
             "rule/in-some do=accept from=any to=router proto=any src=10.0.1.5",
             "rule/in-ping do=accept from=any to=router proto=icmpv6 icmp=echo-request family=ipv6"])
 
-        # What is open for IPv6 stays open, and that is said
-        self.assertIn("rule/in-ipv6 do=accept from=any to=router proto=any family=ipv6", self.take(save(rules), ""))
+        # What the host says is open for IPv6 stays open, and that is told
+        self.assertIn("rule/in-ipv6 do=accept from=any to=router proto=any family=ipv6", self.take(save(rules), CLOSED.replace("DROP", "ACCEPT")))
         self.assertIn("The host lets all IPv6 through", self.rules.notes[0])
+
+    def test_not_known(self):
+        closed = ["rule/in-drop-ipv6 do=drop from=any to=router proto=any family=ipv6", "rule/fwd-drop-ipv6 do=drop from=any to=any proto=any family=ipv6", "rule/out-drop-ipv6 do=drop from=router to=any proto=any family=ipv6"]
+        four = save("-A INPUT -p tcp -j ACCEPT\n-A FORWARD -p tcp -j ACCEPT\n-A OUTPUT -p udp -j DROP\n")
+        opened = CLOSED.replace("DROP", "ACCEPT")
+
+        # No answer, and one that is not whole, are never taken for an open host
+        for six in ("", "# netconfig: read\n", "# netconfig: failed no such table\n", opened + "# netconfig: failed\n", opened + "# Table `filter' is incompatible, use 'nft' tool.\n"):
+            with self.subTest(six):
+                self.assertEqual([line for line in self.take(four, six) if "ipv6" in line], closed)
+                self.assertIn("could not be read what the host does with IPv6", self.rules.notes[0])
+
+        # A host that drops all of IPv6 and has no rules for it
+        self.assertEqual([line for line in self.take(four, CLOSED.replace("ACCEPT", "DROP")) if "ipv6" in line], closed)
+        self.assertEqual(self.rules.notes, [])
+
+    def test_choice(self):
+        listed = "table ip6 filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n"
+        opened = CLOSED.replace("DROP", "ACCEPT")
+
+        # Each IP version may be in another kind of iptables
+        texts, wrong = chosen({"nft": {"4": "", "6": CLOSED}, "legacy": {"4": save(""), "6": ""}}, listed)
+        self.assertEqual((texts, wrong), ({"4": save(""), "6": CLOSED}, []))
+
+        # When nft says that it drops, it is not taken as open
+        for six in ("", opened):
+            texts, wrong = chosen({"nft": {"4": save(""), "6": six}}, listed)
+            self.assertEqual(Rules(texts).policy(6, "INPUT"), "drop")
+
+        # One kind that could not be read makes the other one unsure
+        texts, wrong = chosen({"nft": {"4": save(""), "6": opened}, "legacy": {"4": "", "6": "# netconfig: failed\n"}}, "")
+        self.assertEqual(Rules(texts).policy(6, "OUTPUT"), "drop")
 
     def test_open_forward(self):
         # Between zones only goes what a rule lets through
@@ -267,7 +299,20 @@ class OnHost(test_firewall.LinuxCase):
         self.assertEqual(self.keys("rule", "vm"), [])
         self.host.write("iptables-nft-save", "")
         self.assertEqual(self.work.import_switch("vm", ""), [])
-        self.assertEqual(len(self.keys("rule", "vm")), 8)
+        self.assertEqual(len(self.keys("rule", "vm")), 9)
+
+    def test_not_read(self):
+        # Without IPv6 the rest is taken, and IPv6 is stopped
+        self.host.write("iptables-nft-save", self.RULES)
+        self.work.import_switch("vm", "")
+        self.assertIn("vm/rule/in-drop-ipv6", self.keys("rule", "vm"))
+        self.assertIn("could not be read", self.work.import_notes[0])
+
+    def test_four_not_read(self):
+        self.host.write("iptables-nft-save", "# Table `filter' is incompatible, use 'nft' tool.\n")
+        self.host.write("ip6tables-nft-save", CLOSED)
+        self.assertRegex(self.work.import_switch("vm", "")[0], "IPv4 could not be read, so none were taken")
+        self.assertEqual(self.keys("rule", "vm") + self.keys("zone", "vm"), [])
 
     def test_real(self):
         """Load rules with the real iptables, where there is one."""

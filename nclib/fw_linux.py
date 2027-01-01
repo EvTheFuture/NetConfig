@@ -8,7 +8,7 @@ import dataclasses
 import ipaddress
 
 from .firewall import clock_warnings, places
-from .fw_iptables import Rules, others_of
+from .fw_iptables import Rules, chosen, others_of
 from .ifupdown import MAIN, Interfaces
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
@@ -374,15 +374,18 @@ class LinuxImport(Import):
         what the others let through.
         """
         facts = self.state.facts
-        kinds = {kind: Rules(texts) for kind, texts in facts.get("iptables", {}).items()}
-        found = [rules for rules in kinds.values() if rules]
         self.odd += [f"the table {name} of nftables: only rules of iptables can be taken" for name in others_of(facts.get("others", ""))]
+        texts, wrong = chosen(facts.get("iptables", {}), facts.get("others", ""))
+        rules = Rules(texts)
 
-        if len(found) > 1:
-            self.odd.append("the rules of iptables: the host has some in both kinds of iptables, nf_tables and legacy. Move them all to one kind, then import again")
-            return
-
-        for rules in found:
+        if wrong:
+            self.odd += wrong
+        elif not rules.readers[0].known and (rules or rules.readers[0].failed):
+            # Without the rules for IPv4 nothing could be said that is right
+            self.odd.append("the rules of iptables: those for IPv4 could not be read, so none were taken. On the host, iptables-save has to show them")
+        elif not rules and rules.readers[1].failed:
+            self.odd.append("the rules of ip6tables: they could not be read. On the host, ip6tables-save has to show them")
+        elif rules:
             rules.make()
             self.odd += rules.odd
             self.notes += rules.notes
