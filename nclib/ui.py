@@ -353,6 +353,21 @@ class Screen:
 
         return max(0, min(count - 1, chosen + steps[key]))
 
+    def up_to_date(self, kept, make, *args):
+        """Return what a page shows, as (news, what MAKE(work, *args) gives).
+
+        To compare all devices with the files takes its time, far too much for
+        every line that the cursor moves. So KEPT, from the last time, stays
+        when there is one and no task found out anything since.
+        """
+        # Before the rest: what comes in meanwhile is for the next time
+        news = self.desk.news
+
+        if kept and kept[0] == news:
+            return kept
+
+        return news, make(self.work, *args)
+
     def box(self, title, foot, lines, top=0, chosen=None):
         """Draw a box in the middle; return its place and its inner height."""
         self.redraw()
@@ -1201,10 +1216,12 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         """The page with the ports of a stack."""
         chosen = 0
         marks = set()
+        kept = None
 
         # Another netconfig can take it away meanwhile
         while stack in self.work.config.stacks():
-            head, rows = view.port_rows(self.work, stack)
+            kept = self.up_to_date(kept, view.port_rows, stack)
+            head, rows = kept[1]
             chosen = max(0, min(chosen, len(rows) - 1))
             members = [switch.name for switch in self.work.config.stacks()[stack]]
             unsaved = [name for name in members if self.work.saved(name)[0] is False]
@@ -1215,6 +1232,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.note = ""
             key = self.page_key()
             place = self.move(key, chosen, len(rows))
+
+            # Any other key can change what the rows say
+            kept = kept if place is not None else None
 
             if place is not None:
                 chosen = place
@@ -1445,8 +1465,11 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
 
     def loop(self):
         """Show the overview until the user quits."""
+        kept = None
+
         while True:
-            head, rows = view.overview(self.work)
+            kept = self.up_to_date(kept, view.overview)
+            head, rows = kept[1]
             self.marks &= set(self.work.config.switches)
             self.chosen = max(0, min(self.chosen, len(rows) - 1))
             title = f"netconfig: {len(self.work.config.switches)} switches" + (f", {len(self.marks)} marked" if self.marks else "")
@@ -1458,6 +1481,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None
+
+            # Any other key can change what the rows say, but not a mark
+            kept = kept if place is not None or key == " " else None
 
             if place is not None:
                 self.chosen = place

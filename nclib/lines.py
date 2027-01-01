@@ -589,12 +589,19 @@ class Line:
     @property
     def device(self):
         """The device it is for, empty for a WiFi network or a group."""
-        return {"ssid": "", **dict.fromkeys(NAMES, ""), "tunnel": self.parts[-1]}.get(self.kind, "" if self.group else self.parts[0])
+        # This is asked for very often, so it does no more than it has to
+        if self.kind == "ssid" or self.kind in NAMES:
+            return ""
+
+        if self.kind == "tunnel":
+            return self.key.rpartition("/")[2]
+
+        return "" if self.key.startswith("[") else self.key.partition("/")[0]
 
     @property
     def group(self):
         """The group of rules that it is in, mostly none."""
-        return self.parts[0][1:-1] if self.parts[0].startswith("[") else ""
+        return self.key.partition("/")[0][1:-1] if self.key.startswith("[") else ""
 
     @property
     def place(self):

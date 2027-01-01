@@ -260,6 +260,44 @@ class Tasks(test_move.Quick, unittest.TestCase):
         self.assertIn(90, self.old.vlans)
         self.assertEqual(screen.status()[0], "")
 
+    def test_moving_compares_nothing_again(self):
+        screen = self.screen()
+        self.ready()
+        screen.chosen = 0
+        shown = []
+
+        screen.list_page = lambda title, foot, head, rows, *_: shown.append(rows)
+
+        with mock.patch.object(screen, "may_quit", lambda: True), mock.patch.object(self.work, "plan", wraps=self.work.plan) as plan:
+            screen.keys = ["down", "up", "end", " ", "home", "q"]
+            screen.loop()
+            self.assertEqual(len(shown), 6)
+            once = plan.call_count
+
+            # Every page starts with what is known now
+            screen.keys = ["q"]
+            screen.loop()
+            self.assertEqual(plan.call_count, 2 * once)
+
+            # So does one where another key was pressed
+            screen.keys = ["down", "changed", "q"]
+            screen.loop()
+            self.assertEqual(plan.call_count, 4 * once)
+
+            # What a task found out is there with the next key
+            def finds(key, *_):
+                self.work.failed = {"sw1": "no answer"}
+                self.desk.news += 1
+                return 0 if key == "down" else None
+
+            screen.keys = ["down", "q"]
+
+            with mock.patch.object(screen, "move", finds):
+                screen.loop()
+
+            self.assertIn("no answer", str(shown[-1]))
+            self.assertNotIn("no answer", str(shown[-2]))
+
     def test_quit(self):
         screen = self.screen()
         shown = self.ready()

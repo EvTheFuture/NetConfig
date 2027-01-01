@@ -119,9 +119,15 @@ class Router(Firewall):
         # The networks that WiFi uses, by VLAN
         self.used = {}
 
+        # The lines of each kind, as every rule looks at all of them
+        self.by_kind = {}
+
     def lines(self, kind):
         """Return the lines of a kind that are for this device."""
-        return self.config.of_kind(kind, self.switch.name)
+        if kind not in self.by_kind:
+            self.by_kind[kind] = self.config.of_kind(kind, self.switch.name)
+
+        return list(self.by_kind[kind])
 
     def sections(self, package, kind=None):
         """Return the sections on the device that nothing here removes."""

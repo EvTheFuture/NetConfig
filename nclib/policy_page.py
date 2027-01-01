@@ -99,9 +99,11 @@ class PolicyPage:
 
         # Where the page was, for when that line is gone
         place = 0
+        kept = None
 
         while name in self.work.config.switches:
-            rows = table_rows(self.work, name, table)
+            kept = self.up_to_date(kept, table_rows, name, table)
+            rows = kept[1]
             places = [index for index, row in enumerate(rows) if row.sort != "head"]
             found = next((index for index in places if at and rows[index].line and rows[index].line.key == at), None)
             place = found if found is not None else min(places, key=lambda index: abs(index - place), default=0)
@@ -112,6 +114,9 @@ class PolicyPage:
             key = self.page_key(editing=True)
             step = None if key in ("home", "end") else self.move(key, places.index(place), len(places)) if places else None
             sideways = {"left": column - 1, "right": column + 1, "home": 0, "end": len(columns) - 1}
+
+            # Any other key can change what the rows say
+            kept = kept if step is not None or key in sideways else None
 
             if step is not None:
                 place = places[step]

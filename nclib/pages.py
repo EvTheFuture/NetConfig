@@ -197,9 +197,11 @@ class RouterPages(PolicyPage):
         """The page with the lines of one kind."""
         chosen = 0
         backdrop = self.backdrop
+        kept = None
 
         while name in self.work.config.switches:
-            head, rows = view.line_rows(self.work, name, kind)
+            kept = self.up_to_date(kept, view.line_rows, name, kind)
+            head, rows = kept[1]
             waiting = sum(row[3] == view.WARN and row[0] == "line" for row in rows)
             title = f"{KINDS[kind].title} of {name}" + (f", {waiting} not on the device yet: u deploys" if waiting else "")
             title += ", NOT SAVED: S saves" if self.work.saved(name)[0] is False else ""
@@ -214,6 +216,9 @@ class RouterPages(PolicyPage):
             key = self.page_key()
             row = rows[chosen] if rows else None
             place = self.move(key, chosen, len(rows)) if rows else None
+
+            # Any other key can change what the rows say
+            kept = kept if place is not None else None
 
             if place is not None:
                 chosen = place
