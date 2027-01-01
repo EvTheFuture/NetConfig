@@ -212,6 +212,9 @@ class Reader:
                 name, _, rest = row[3:].partition(" ")
                 self.chains.setdefault((table, name), []).append(rest)
 
+        # An answer without any tables: nobody has used this iptables since the start
+        self.answered = any(row == "# netconfig: read" for row in text.splitlines())
+
     @property
     def known(self):
         """Tell whether it is sure what happens at the end of its chains."""
@@ -534,7 +537,11 @@ class Rules:
 
     def make(self):
         """Make all lines."""
-        if not self.readers[1].known:
+        six = self.readers[1]
+
+        if not six.known and six.answered and not six.failed:
+            self.note("Nothing is set in ip6tables on the host, so it lets all IPv6 through now. The rules that were taken stop all of it: to the host, from it and through it. Change them if the host should let IPv6 through.")
+        elif not six.known:
             self.note("It could not be read what the host does with IPv6 (ip6tables), so the rules that were taken stop all of it: to the host, from it and through it. Change them if the host should let IPv6 through.")
 
         self.other_chains()
@@ -974,7 +981,7 @@ def chosen(kinds, ruleset):
         every = {kind: its.get(family, "") for kind, its in kinds.items()}
         full = [text for text in every.values() if Reader(text, int(family))]
         failed = [text for text in every.values() if Reader(text, int(family)).failed]
-        best = full or [text for text in every.values() if Reader(text, int(family)).known] or [""]
+        best = full or [text for text in every.values() if Reader(text, int(family)).known] or [text for text in every.values() if text] or [""]
 
         # What one kind says is not enough when the other one could not be read
         texts[family] = "\n".join(best[:1] + [text for text in failed if text != best[0]])

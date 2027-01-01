@@ -180,10 +180,10 @@ class Taken(unittest.TestCase):
         for six in ("", "# netconfig: read\n", "# netconfig: failed no such table\n", opened + "# netconfig: failed\n", opened + "# Table `filter' is incompatible, use 'nft' tool.\n"):
             with self.subTest(six):
                 self.assertEqual([line for line in self.take(four, six) if "ipv6" in line], closed)
-                self.assertIn("could not be read what the host does with IPv6", self.rules.notes[0])
+                self.assertIn("Nothing is set in ip6tables" if six == "# netconfig: read\n" else "could not be read what the host does with IPv6", self.rules.notes[0])
 
         # A host that drops all of IPv6 and has no rules for it
-        self.assertEqual([line for line in self.take(four, CLOSED.replace("ACCEPT", "DROP")) if "ipv6" in line], closed)
+        self.assertEqual([line for line in self.take(four, CLOSED.replace("ACCEPT", "DROP").replace("[0:0]", "[246:19152]") + "# netconfig: read\n") if "ipv6" in line], closed)
         self.assertEqual(self.rules.notes, [])
 
     def test_choice(self):
@@ -306,7 +306,7 @@ class OnHost(test_firewall.LinuxCase):
         self.host.write("iptables-nft-save", self.RULES)
         self.work.import_switch("vm", "")
         self.assertIn("vm/rule/in-drop-ipv6", self.keys("rule", "vm"))
-        self.assertIn("could not be read", self.work.import_notes[0])
+        self.assertIn("Nothing is set in ip6tables", self.work.import_notes[0])
 
     def test_four_not_read(self):
         self.host.write("iptables-nft-save", "# Table `filter' is incompatible, use 'nft' tool.\n")
