@@ -842,6 +842,32 @@ a {
     --d: 1;
 }
 
+.row.folder {
+    cursor: pointer;
+}
+
+.row.folder .inside {
+    padding-top: 0.2rem;
+    padding-bottom: 0.2rem;
+}
+
+/* In place of the station. Its colour says how those in it are */
+.fold {
+    flex: none;
+    width: 0.8rem;
+    line-height: 1;
+    text-align: center;
+    color: var(--kelp);
+}
+
+.sev-1 .fold {
+    color: var(--sodium);
+}
+
+.sev-2 .fold {
+    color: var(--flare);
+}
+
 .rails {
     left: calc(0.95rem - 1px);
 }

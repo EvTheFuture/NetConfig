@@ -35,6 +35,8 @@ SWITCHES_HEAD = """\
 #                        certificate goes
 #          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
 #          location="TEXT"   where it is, kept here only
+#          folder="A/B/C"    the folder it is shown in, with as many levels as
+#                        you like. The members of a stack share it
 #
 # The way there, when it is not reached directly or not always:
 #          via=[USER@]JUMP[:PORT]   through this ssh jump host, or several with
@@ -74,7 +76,7 @@ PORTS_HEAD = """\
 """
 
 # What a line of switches.conf can have
-OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location") + WORDS
+OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location", "folder") + WORDS
 
 # The words of a line. A value in quotes may have spaces in it
 WORDS_RE = re.compile(r'[a-z]+="(?:[^"\\]|\\.)*"(?=\s|$)|\S+')
@@ -123,6 +125,11 @@ class Switch:
     def location(self):
         """Where it is, in words of the user."""
         return " ".join(self.options.get("location", "").split())
+
+    @property
+    def folder(self):
+        """The folder on its own line, see Config.folder_of."""
+        return clean_folder(self.options.get("folder", ""))
 
     @property
     def member(self):
@@ -278,6 +285,11 @@ def parse_vids(text, where):
 def natural(name):
     """Return what names are sorted by, so that lan10 comes after lan9."""
     return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.findall(r"[0-9]+|[^0-9]+", str(name))]
+
+
+def clean_folder(text):
+    """Return the path of a folder, without empty levels and extra spaces."""
+    return "/".join(level for level in (" ".join(part.split()) for part in text.split("/")) if level)
 
 
 def split_unique(values):
@@ -722,7 +734,8 @@ class Config:
                 key, equals, value = word.partition("=")
 
                 if not equals or key not in OPTIONS:
-                    raise ConfigError(f"{where}: unknown option {word!r}" + (" (a location with spaces needs quotes: location=\"...\")" if "location" in options else ""))
+                    spaced = next((name for name in reversed(options) if name in ("location", "folder")), "")
+                    raise ConfigError(f"{where}: unknown option {word!r}" + (f" (a {spaced} with spaces needs quotes: {spaced}=\"...\")" if spaced else ""))
 
                 if len(value) > 1 and value[0] == value[-1] == '"':
                     value = re.sub(r"\\(.)", r"\1", value[1:-1])
@@ -750,6 +763,11 @@ class Config:
 
             if len(set(numbers)) != len(numbers):
                 raise ConfigError(f"switches.conf: two switches have the same number in the stack {stack}")
+
+            folders = split_unique(switch.folder for switch in members if switch.folder)
+
+            if len(folders) > 1:
+                raise ConfigError(f"switches.conf: the stack {stack} is in two folders, {folders[0]} and {folders[1]}: its members share one")
 
     def load_vlans(self):
         """Read vlans.conf."""
@@ -818,6 +836,50 @@ class Config:
             members.sort(key=lambda switch: switch.member)
 
         return stacks
+
+    def folder_of(self, stack):
+        """Return the folder of a stack: one of its members has it at least."""
+        return next((switch.folder for switch in self.stacks()[stack] if switch.folder), "")
+
+    def tree(self):
+        """Return the folders and stacks as they are shown, from the top.
+
+        Each is ("folder", its path, level, the switches in it) or ("stack",
+        its name, level, its members). What is in a folder itself comes before
+        the folders in it, so that it cannot be taken for a part of those.
+        """
+        inside = {}
+        below = {"": set()}
+
+        for stack, members in self.stacks().items():
+            folder = next((switch.folder for switch in members if switch.folder), "")
+            inside.setdefault(folder, []).append((stack, members))
+
+            while folder:
+                upper = folder.rpartition("/")[0]
+                below.setdefault(upper, set()).add(folder)
+                folder = upper
+
+        def walk(folder, level):
+            rows = [("stack", stack, level, members) for stack, members in inside.get(folder, [])]
+
+            for path in sorted(below.get(folder, ()), key=lambda path: (natural(path.casefold()), path)):
+                found = walk(path, level + 1)
+                switches = [switch for kind, _, _, members in found if kind == "stack" for switch in members]
+                rows += [("folder", path, level, switches), *found]
+
+            return rows
+
+        return walk("", 0)
+
+    def folders(self):
+        """Return the paths of all folders, also of those with folders only."""
+        return [name for kind, name, _, _ in self.tree() if kind == "folder"]
+
+    def in_folder(self, folder):
+        """Return the names of the switches in a folder and in those below."""
+        inside = {switch.name for kind, name, _, members in self.tree() if (kind, name) == ("folder", folder) for switch in members}
+        return [name for name in self.switches if name in inside]
 
     def groups_of(self, switch):
         """Return the groups of a switch: those of its whole stack."""
@@ -1205,6 +1267,53 @@ class Config:
         """Set where a switch is; an empty text removes it."""
         switch = self.switches[name]
         self.put_switch(name, switch.address, dict(switch.options, location=" ".join(location.split())))
+
+    def put_folder(self, names, folder):
+        """Put switches into a folder, a stack as a whole. Empty for none."""
+        self.put_folders({self.switches[name].stack: folder for name in names})
+
+    def put_folders(self, folders):
+        """Do that with stacks, each with its folder, all at once."""
+        lines = {}
+
+        for stack, folder in folders.items():
+            # A member that still had the old one would be in two of them
+            for switch in self.stacks()[stack]:
+                lines[switch.name] = self.switch_line(switch.name, switch.address, dict(switch.options, folder=clean_folder(folder)))
+
+        self.put_lines("switches.conf", SWITCHES_HEAD, lines)
+
+    def wrong_folder(self, old, new):
+        """Return why a folder cannot become another one, or an empty text."""
+        new = clean_folder(new)
+
+        if not new:
+            return "A folder needs a name"
+
+        if new == old:
+            return ""
+
+        if new.startswith(old + "/"):
+            return f"{old} cannot be moved into itself"
+
+        # The two would be one from then on, and nothing could part them
+        return f"There is a folder {new} already" if new in self.folders() else ""
+
+    def move_folder(self, old, new):
+        """Give a folder another path, with all that is in it."""
+        if old not in self.folders():
+            raise ConfigError(f"there is no folder {old} any more")
+
+        wrong = self.wrong_folder(old, new)
+
+        if wrong:
+            raise ConfigError(wrong)
+
+        new = clean_folder(new)
+
+        if new != old:
+            stacks = split_unique(self.switches[name].stack for name in self.in_folder(old))
+            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks})
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""

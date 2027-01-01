@@ -83,6 +83,7 @@ def switch_data(work, switch):
         "user": user_of(switch),
         "moves": can_move(switch),
         "location": switch.location,
+        "folder": work.config.folder_of(switch.stack),
         "groups": switch.fw if switch.kind == "linux" else work.config.groups_of(switch),
         "asked": work.asked.get(name) if state else None,
         "model": state.model if state else "",
@@ -110,7 +111,7 @@ def state(desk):
         except ConfigError as error:
             # No driver for it, or its groups do not fit together
             switches.append({
-                "name": switch.name, "stack": switch.stack, "member": switch.member, "address": switch.address, "kind": switch.kind, "user": "", "location": switch.location,
+                "name": switch.name, "stack": switch.stack, "member": switch.member, "address": switch.address, "kind": switch.kind, "user": "", "location": switch.location, "folder": config.folder_of(switch.stack),
                 "groups": [], "asked": None, "model": "", "firmware": "", "vlans": None, "ports": None, "saved": None, "differ": [], "way": "", "severity": 2, "failed": True, "note": str(error),
             })
 
@@ -121,6 +122,7 @@ def state(desk):
         "stacks": [{"name": stack, "members": [switch.name for switch in members], "alone": len(members) == 1 and members[0].name == stack} for stack, members in config.stacks().items()],
         "groups": [{"name": group, "vlans": [{"vid": vid, "name": vlan.name, "text": vlan.description} for vid, vlan in sorted(vlans.items())], "users": [name for name, switch in config.switches.items() if group in config.groups_of(switch)]} for group, vlans in config.groups.items()],
         "locations": location_entries(config),
+        "tree": [{"kind": kind, "name": name, "level": level, "members": [switch.name for switch in members]} for kind, name, level, members in config.tree()],
         "jobs": [job_summary(job) for job in desk.jobs],
         "logins": {"usable": work.logins.usable, "exists": work.logins.exists, "open": work.logins.is_open},
         "files": list(config.heads()),

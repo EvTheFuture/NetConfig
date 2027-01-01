@@ -71,7 +71,8 @@
             [["S"], "save on the switch what it runs now"],
             [["i"], "about the switch: its place, model, addresses"],
             [["g"], "its VLAN groups"],
-            [["N"], "another name for it. For a stack: on its row, or picked as a whole"],
+            [["o"], "the folder it is in, like A/B/C. On the row of a folder: move it into another one"],
+            [["N"], "another name for it. For a stack or a folder: on its row, or a stack picked as a whole"],
             [["I"], "take its VLANs and ports into the files"],
             [["C"], "copy the VLANs and ports of another switch to it, in the files"],
             [["m"], "move an Omada switch: another address and management VLAN"],
@@ -98,7 +99,8 @@
             [["D"], "remove it"],
         ]],
         ["In the overview", [
-            [["a"], "add a switch"],
+            [["a"], "add a switch, on the row of a folder into that"],
+            [["←", "→"], "fold the folder, open it"],
             [["n"], "a new VLAN group"],
             [["/"], "find a switch"],
         ]],
@@ -1162,7 +1164,7 @@
     }
 
     function shown(one) {
-        const words = [one.name, one.stack, one.address, one.location, one.model, one.note, ...one.groups].join(" ").toLowerCase();
+        const words = [one.name, one.stack, one.address, one.location, one.folder, one.model, one.note, ...one.groups].join(" ").toLowerCase();
         return FILTERS.find((entry) => entry[0] === state.filter)[2](one) && words.includes(state.query.toLowerCase());
     }
 
@@ -1426,6 +1428,146 @@
         return node;
     }
 
+    // --- folders --------------------------------------------------------------
+
+    // Kept in this browser: the paths of those that are folded
+    const FOLDED = "netconfig-folded";
+
+    function readFolded() {
+        try {
+            const found = JSON.parse(localStorage.getItem(FOLDED));
+            return new Set(Array.isArray(found) ? found : []);
+        } catch (error) {
+            return new Set();
+        }
+    }
+
+    const folded = readFolded();
+
+    function keepFolded() {
+        try {
+            localStorage.setItem(FOLDED, JSON.stringify([...folded]));
+        } catch (error) {
+            // Without a place to keep them they are good until the next load
+        }
+    }
+
+    function fold(path, on) {
+        if (on) {
+            folded.add(path);
+        } else {
+            folded.delete(path);
+        }
+
+        keepFolded();
+        render();
+    }
+
+    const isInside = (path, folder) => `${path}/`.startsWith(`${folder}/`);
+
+    // So that what was just put somewhere is seen
+    function openFolder(folder) {
+        for (const path of [...folded].filter((one) => isInside(folder, one))) {
+            folded.delete(path);
+        }
+
+        keepFolded();
+    }
+
+    const foldersKnown = () => state.data.tree.filter((one) => one.kind === "folder");
+    const folderChoice = (known) => known.map((one) => ({ value: one.name, text: plural(one.members.length, "switch", "switches") }));
+
+    // The same as the server does with it
+    const cleanFolder = (text) => text.split("/").map((one) => one.split(/\s+/).filter(Boolean).join(" ")).filter(Boolean).join("/");
+
+    function editFolder(names) {
+        const now = new Set(names.map((name) => find(name).folder));
+        const input = combo("Folder", now.size === 1 ? [...now][0] : "", folderChoice(foldersKnown()));
+        const self = box(`Folder of ${names.length === 1 ? names[0] : plural(names.length, "switch", "switches")}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: at the top. A stack goes as a whole. Kept here only")], [
+            ["Set", "primary", async () => {
+                const folder = cleanFolder(input.value());
+
+                if (!await send("/api/folder", { names, folder }, self.wrong)) {
+                    return false;
+                }
+
+                openFolder(folder);
+                render();
+                return undefined;
+            }],
+        ]);
+        input.input.focus();
+    }
+
+    // Another path for a folder, here and in what is folded
+    async function sendFolder(old, text, wrong) {
+        const now = cleanFolder(text);
+
+        if (!await send("/api/foldername", { folder: old, new: now }, wrong)) {
+            return false;
+        }
+
+        for (const path of [...folded].filter((one) => isInside(one, old))) {
+            folded.delete(path);
+            folded.add(now + path.slice(old.length));
+        }
+
+        openFolder(now.split("/").slice(0, -1).join("/"));
+        render();
+        return undefined;
+    }
+
+    function renameFolder(old) {
+        const levels = old.split("/");
+        const name = textInput(levels.pop());
+        const self = box(`Rename the folder ${old}`, [field("Its new name", name, "Kept here only. What is in it stays in it")], [
+            ["Rename", "primary", () => {
+                if (!name.value.trim() || name.value.includes("/")) {
+                    self.wrong(name.value.trim() ? "the name has no /, Move puts the folder into another one" : "a folder needs a name");
+                    return false;
+                }
+
+                return sendFolder(old, [...levels, name.value].join("/"), self.wrong);
+            }],
+        ]);
+        name.select();
+    }
+
+    function moveFolder(old) {
+        const levels = old.split("/");
+        const name = levels.pop();
+        const input = combo("Folder", levels.join("/"), folderChoice(foldersKnown().filter((one) => !isInside(one.name, old))));
+        const self = box(`Move the folder ${old}`, [group("The folder it goes into", input, "Empty: at the top. All that is in it goes along")], [
+            ["Move", "primary", () => sendFolder(old, `${input.value()}/${name}`, self.wrong)],
+        ]);
+        input.input.focus();
+    }
+
+    // How deep a row is, for its rails
+    function setLevel(node, level) {
+        node.style.setProperty("--d", String(level));
+        const rails = node.querySelector(".rails");
+
+        if (level) {
+            (rails || node.querySelector(".who").insertBefore(el("span", "rails"), node.querySelector(".who").firstChild)).replaceChildren(...Array.from({ length: level }, () => el("i")));
+        }
+
+        return node;
+    }
+
+    function folderRow(one, members, open) {
+        const count = (severity) => members.filter((other) => other.severity === severity).length;
+        const words = [plural(members.length, "switch", "switches"), count(2) ? `${count(2)} with a problem` : "", count(1) ? `${count(1)} to look at` : ""].filter(Boolean);
+        const node = row("folder:" + one.name, `group folder sev-${Math.max(...members.map((other) => other.severity))}`, () => fold(one.name, !folded.has(one.name)));
+        const name = add(el("div", "who"), el("span", "fold", open ? "▾" : "▸"), el("span", "name", one.name.split("/").pop()));
+        name.title = one.name;
+        node.setAttribute("aria-expanded", String(open));
+        return add(node,
+            pickBox(one.members.every((other) => state.picked.has(other)), `Pick all in ${one.name}`, (event) => setPicked(one.members, event.target.checked)),
+            name,
+            add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o)")));
+    }
+
     function who(name, cls) {
         const node = el("div", "who");
 
@@ -1487,10 +1629,35 @@
             }));
         });
 
-        draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked]], () => {
+        draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked], data.tree, [...folded]], () => {
             const rows = [sizedHead($("fleet"), "fleet", [[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
 
-            for (const stack of data.stacks) {
+            const byName = new Map(data.stacks.map((one) => [one.name, one]));
+            // All that is found is shown, also in a folder that is folded
+            const searching = state.filter !== "all" || Boolean(state.query);
+            let hidden = null;
+
+            for (const one of data.tree) {
+                // What is in a folder comes right after it, on deeper levels
+                if (hidden !== null && one.level > hidden) {
+                    continue;
+                }
+
+                hidden = null;
+
+                if (one.kind === "folder") {
+                    const inside = one.members.map(find);
+
+                    if (inside.some(shown)) {
+                        const open = searching || !folded.has(one.name);
+                        hidden = open ? null : one.level;
+                        rows.push(setLevel(folderRow(one, inside, open), one.level));
+                    }
+
+                    continue;
+                }
+
+                const stack = byName.get(one.name);
                 const members = stack.members.map(find);
                 const visible = members.filter(shown);
 
@@ -1506,10 +1673,10 @@
                         pickBox(all, `Pick all of ${stack.name}`, (event) => setPicked(stack.members, event.target.checked)),
                         who(stack.name),
                         add(el("div", "inside"), el("span", "", `${members.length === 1 ? "a stack of one" : plural(members.length, "switch", "switches") + " shown as one"}, ${plural(ports, "port")}`)));
-                    rows.push(node);
+                    rows.push(setLevel(node, one.level));
                 }
 
-                rows.push(...visible.map((one) => switchRow(one, !stack.alone)));
+                rows.push(...visible.map((other) => setLevel(switchRow(other, !stack.alone), one.level + (stack.alone ? 0 : 1))));
             }
 
             $("fleet").replaceChildren(...rows);
@@ -1549,6 +1716,7 @@
                     button("Changes and deploy", () => act("p", names), "primary", "p"),
                     button("Save", () => act("S", names), "", "S"),
                     button("Back up", () => start("/api/backup", { names }), "", "Make a backup now"),
+                    button("Folder", () => editFolder(names), "", "The folder they are shown in (o)"),
                     button("Location", () => editLocation(names)));
             } else {
                 $("tray-count").textContent = plural(count, "port");
@@ -1616,7 +1784,7 @@
         const notes = all.filter((one) => one.note && one.note !== "ok");
         draw("place", [all, router], () => {
             $("place-name").textContent = state.view.stack;
-            $("place-sub").textContent = [router ? (linux ? "Linux host" : "OpenWrt") : all.length > 1 ? `${all.length} switches shown as one` : all[0].model, ports ? plural(ports, "port") : "", ...notes.map((one) => all.length > 1 ? `${one.name}: ${one.note}` : one.note)].filter(Boolean).join(" · ");
+            $("place-sub").textContent = [all[0].folder, router ? (linux ? "Linux host" : "OpenWrt") : all.length > 1 ? `${all.length} switches shown as one` : all[0].model, ports ? plural(ports, "port") : "", ...notes.map((one) => all.length > 1 ? `${one.name}: ${one.note}` : one.note)].filter(Boolean).join(" · ");
             $("place-actions").replaceChildren(
                 button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
@@ -1624,6 +1792,7 @@
                 button("Save", () => act("S", names), "", "Save on the switch what it runs now (S)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
                 button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a switch: under its name below" : "Another name for it (N)"),
+                button("Folder", () => act("o", names), "", "The folder it is shown in (o)"),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
                 ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
@@ -2782,6 +2951,8 @@
             toast("S saves. A shell, s, is only in the full screen of netconfig in a terminal");
         } else if (key === "g") {
             editGroups(one.stack);
+        } else if (key === "o") {
+            editFolder(names);
         } else if (key === "N") {
             const { stack } = one;
             const all = state.data.stacks.find((entry) => entry.name === stack);
@@ -2992,7 +3163,7 @@
         return null;
     }
 
-    async function addSwitch() {
+    async function addSwitch(folder) {
         const found = await get("/api/ways");
 
         if (!found) {
@@ -3036,12 +3207,14 @@
         let looked = {};
         const tell = (lines) => seen.replaceChildren(...lines.map((text) => el("p", "dim", text)));
         const place = combo("Location", "", state.data.locations.map((value) => ({ value, text: "" })));
+        const shelf = combo("Folder", folder || "", folderChoice(foldersKnown()));
         const self = box("Add a switch", [
             add(el("div", "pair"), field("Name", name), field("Address", address)),
             field("Kind", kind, "It is looked at without a login: no password is sent for that"),
             seen,
             add(el("div", "pair"), group("Stack and number", stack, "Like st1/2, empty when it is alone"), field("User", user, "Empty: admin, on OpenWrt and Linux root")),
             add(el("div", "pair"), group("Through a jump host", via, "Empty: directly"), group("Location", place)),
+            group("Folder", shelf, "Where it is shown, like A/B/C. Empty: at the top, or where its stack is"),
         ], [
             ["Add and ask it", "primary", async () => {
                 const where = { address: address.value.trim(), via: via.value() };
@@ -3080,7 +3253,7 @@
                     more.https = answer.https;
                 }
 
-                const body = { ...more, kind: kind.value, name: name.value.trim(), address: where.address, stack: stack.value(), user: user.value.trim(), via: where.via, location: place.value() };
+                const body = { ...more, kind: kind.value, name: name.value.trim(), address: where.address, stack: stack.value(), user: user.value.trim(), via: where.via, location: place.value(), folder: shelf.value() };
 
                 if (!await send("/api/add", body, self.wrong)) {
                     return false;
@@ -3827,6 +4000,10 @@
             return state.data.stacks.find((one) => one.name === name).members;
         }
 
+        if (kind === "folder") {
+            return foldersKnown().find((one) => one.name === name).members;
+        }
+
         return kind === "switch" ? [name] : [];
     }
 
@@ -3858,6 +4035,7 @@
         const current = event.target.closest(".row[data-key]");
         const onButton = event.target.closest("button, a");
         const fleet = state.view.type === "fleet";
+        const folder = current && current.dataset.key.startsWith("folder:") ? current.dataset.key.slice("folder:".length) : "";
         let { key } = event;
 
         // Enter and Space press the button that has the focus
@@ -3869,6 +4047,12 @@
 
         if (key === "down" || key === "up") {
             step(current, key === "down" ? 1 : -1);
+        } else if (folder && (key === "ArrowLeft" || key === "ArrowRight")) {
+            fold(folder, key === "ArrowLeft");
+        } else if (folder && !state.picked.size && key === "N") {
+            renameFolder(folder);
+        } else if (folder && !state.picked.size && key === "o") {
+            moveFolder(folder);
         } else if (key === "Enter" && current) {
             current.open();
         } else if (key === " " && current) {
@@ -3901,12 +4085,12 @@
         } else if (key === "?") {
             showKeys();
         } else if (fleet && key === "a") {
-            addSwitch();
+            addSwitch(folder);
         } else if (fleet && key === "n") {
             newGroup();
         } else if (fleet && key === "/") {
             $("search").focus();
-        } else if ("rpfusSgNiICwtb".includes(key)) {
+        } else if ("rpfusSgoNiICwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {
@@ -3990,7 +4174,7 @@
     $("btn-account").addEventListener("click", openAccount);
     $("btn-jobs").addEventListener("click", () => openPanel({ type: "jobs" }));
     $("btn-keys").addEventListener("click", showKeys);
-    $("btn-add").addEventListener("click", addSwitch);
+    $("btn-add").addEventListener("click", () => addSwitch(""));
     $("btn-group").addEventListener("click", newGroup);
     $("place-back").addEventListener("click", () => go(""));
     $("panel-close").addEventListener("click", closePanel);

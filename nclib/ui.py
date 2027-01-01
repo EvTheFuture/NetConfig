@@ -3,6 +3,7 @@
 import contextlib
 import curses
 import ipaddress
+import json
 import os
 import shlex
 import subprocess
@@ -12,13 +13,13 @@ import time
 from . import view
 from .backup_pages import BackupPages
 from .busy import BusyBox
-from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, number_list, parse_vid, write_private
+from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, clean_folder, number_list, parse_vid, state_dir, write_private
 from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
 from .grid import first_untagged
 from .grid_page import GridPage
-from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
+from .known import ALONE, folder_entries, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
 from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
 from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
 from .move import Move, place_now, read_target, stopped
@@ -36,8 +37,12 @@ Up Down PgUp PgDn Home End   move
 Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
         device: its ports, networks, WiFi, WireGuard and firewall; a Linux
         host: its interfaces, bridges and firewall
-Space   mark a switch, or all of a stack; the commands are for the marked
-        ones, or for the row when none is marked
+Space   mark a switch, or all of a stack or a folder; the commands are for
+        the marked ones, or for the row when none is marked
+o       the folder of the switch, the stack or the marked ones, like A/B/C
+        with as many levels as you like. On a folder: move it into another
+        one, N gives it another name
+        Enter folds a folder and opens it, Left folds the one the row is in
 r  R    ask the switch how it is configured; R every switch. It goes on in
         the background, Esc stops it
 v       the tasks: what goes on in the background, how far it is, and how it
@@ -265,9 +270,12 @@ class Screen:
         self.put(height - 4, 2, words[:width], self.colours[rows[chosen][3]] if rows and not self.note else 0)
 
     def is_marked(self, kind, key, marks):
-        """Tell whether a row, or all of a stack, is marked."""
+        """Tell whether a row, or all of a stack or a folder, is marked."""
         if kind == "stack":
             return all(switch.name in marks for switch in self.work.config.stacks()[key])
+
+        if kind == "folder":
+            return all(name in marks for name in self.inside.get(key, ()))
 
         return key in marks
 
@@ -687,22 +695,32 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         self.marks = set()
         self.chosen = 0
 
+        # The switches in each folder, those that are folded, and the row to
+        # go to when the rows are others after a command
+        self.inside = {}
+        self.folded = read_folded()
+        self.seek = None
+
     def targets(self, row):
         """Return the switches a command is for."""
         if self.marks:
             return [name for name in self.work.config.switches if name in self.marks]
 
+        return self.members_of(row)
+
+    def members_of(self, row):
+        """Return the switches of a row, none for a VLAN group."""
         if row and row[0] == "switch":
             return [row[1]]
 
         if row and row[0] == "stack":
             return [switch.name for switch in self.work.config.stacks()[row[1]]]
 
-        return []
+        return self.work.config.in_folder(row[1]) if row and row[0] == "folder" else []
 
     def one_of(self, row):
         """Return the switch of a row, also of a stack with only one."""
-        members = [] if row[0] == "group" else [row[1]] if row[0] == "switch" else [switch.name for switch in self.work.config.stacks()[row[1]]]
+        members = self.members_of(row)
 
         if len(members) != 1:
             raise ConfigError("a shell is for one device, choose its row first")
@@ -710,8 +728,8 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         return members[0]
 
     def stack_of(self, row):
-        """Return the stack of a row, None for a group."""
-        if not row or row[0] == "group":
+        """Return the stack of a row, None for a folder or a group."""
+        if not row or row[0] in ("folder", "group"):
             return None
 
         return row[1] if row[0] == "stack" else self.work.config.switches[row[1]].stack
@@ -845,6 +863,80 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         good = all(NAME_RE.match(name) for name in text.split(","))
         return "" if good else "The name of a group has letters, digits and _ . - only"
 
+    def set_folder(self, names, row):
+        """Ask for the folder of switches, or where a folder goes."""
+        config = self.work.config
+
+        # Of a folder itself, not of all in it: the folders below it stay
+        moved = row[1] if row and row[0] == "folder" and not self.marks else ""
+        what = moved or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} switches")
+        now = {moved.rpartition("/")[0]} if moved else {config.folder_of(config.switches[name].stack) for name in names}
+        known = [entry for entry in folder_entries(config) if not moved or not f"{value_of(entry)}/".startswith(moved + "/")]
+        question = f"The folder that {what} goes into" if known or moved else "Its name. Levels have a / between them, like A/B/C"
+        folder = self.pick(f"Folder of {what}", question, known, now.pop() if len(now) == 1 else "", empty=True, other="A new folder, like A/B/C", none="(none, at the top)")
+
+        if folder is None:
+            return
+
+        if moved:
+            self.move_folder(moved, f"{folder}/{moved.rpartition('/')[2]}")
+        else:
+            config.put_folder(names, folder)
+            self.open_folder(clean_folder(folder))
+
+    def rename_folder(self, old):
+        """Ask for another name of a folder, until it is right."""
+        upper, _, name = old.rpartition("/")
+        wrong = ""
+
+        while True:
+            name = self.prompt(f"Rename the folder {old}", wrong or "Its new name, kept here only", name)
+
+            if name is None:
+                return
+
+            new = f"{upper}/{name}"
+            wrong = "The name has no /, o moves the folder into another one" if "/" in name else self.work.config.wrong_folder(old, new) if name.strip() else "A folder needs a name"
+
+            if not wrong:
+                break
+
+        self.move_folder(old, new)
+
+    def move_folder(self, old, new):
+        """Give a folder another path, and keep it chosen and folded."""
+        new = clean_folder(new)
+        self.work.config.move_folder(old, new)
+        self.folded = {new + folder[len(old):] if f"{folder}/".startswith(old + "/") else folder for folder in self.folded}
+        self.open_folder(new.rpartition("/")[0])
+        self.seek = ("folder", new)
+
+        if new != old:
+            self.note = f"the folder {old} is {new} now"
+
+    def open_folder(self, folder):
+        """Open a folder and those it is in, so that what is in it is seen."""
+        self.keep_folded({one for one in self.folded if not f"{folder}/".startswith(one + "/")})
+
+    def keep_folded(self, folded):
+        """Remember which folders are folded, also for the next start."""
+        self.folded = folded
+
+        # Without a place to keep them they are good until the end
+        with contextlib.suppress(OSError):
+            write_private(folded_path(), json.dumps(sorted(folded)))
+
+    def fold(self, row):
+        """Fold the folder of a row; a folded one goes to the one around it."""
+        if row[0] == "folder" and row[1] not in self.folded:
+            self.keep_folded(self.folded | {row[1]})
+            return
+
+        folder = row[1].rpartition("/")[0] if row[0] == "folder" else self.work.config.folder_of(self.stack_of(row))
+
+        if folder:
+            self.seek = ("folder", folder)
+
     def rename_stack(self, stack):
         """Ask for another name of a stack, until it is right."""
         config = self.work.config
@@ -926,8 +1018,8 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         text = self.prompt("Add a switch", "The stack and its number there, like st1/2")
         return f"{text.strip()}{'' if '/' in text else '/1'}" if text and text.strip() else None
 
-    def add_switch(self):
-        """Ask for a new switch, and find out what kind it is."""
+    def add_switch(self, folder=""):
+        """Ask for a new switch in a folder, and find out what kind it is."""
         name = self.prompt("Add a switch", "Its name")
         address = (self.prompt("Add a switch", f"The address of {name}") or "").strip() if name else ""
         via = self.jump_hosts(name, "") if address else None
@@ -943,7 +1035,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         kind, options = found
 
         if kind in ROUTERS:
-            self.work.config.put_switch(name, address, {"type": kind, "via": via})
+            self.work.config.put_switch(name, address, {"type": kind, "via": via, "folder": folder})
 
             # A key of ssh may be enough, else the password is asked for
             self.open_task(self.desk.refresh([name]))
@@ -952,7 +1044,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         stack = self.ask_stack(name)
 
         if stack is not None:
-            self.work.config.put_switch(name, address, {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": via, **options})
+            # A stack that is there already has its own folder
+            folder = "" if stack.partition("/")[0] in self.work.config.stacks() else folder
+            self.work.config.put_switch(name, address, {"type": "" if kind == "omada-es" else kind, "stack": stack, "via": via, **options, "folder": folder})
             self.login(name)
 
     def find_kind(self, name, address, via):
@@ -1424,6 +1518,12 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.grid(stack)
         elif key == "g" and stack:
             self.groups(stack)
+        elif key == "o" and names:
+            self.set_folder(names, row)
+        elif key == "left" and row and row[0] != "group":
+            self.fold(row)
+        elif key == "N" and row and row[0] == "folder":
+            self.rename_folder(row[1])
         elif key == "N" and row and row[0] == "switch":
             self.rename_switch(row[1])
         elif key == "N" and stack:
@@ -1438,7 +1538,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "C" and row and row[0] == "switch":
             self.copy_from(row[1])
         elif key == "a":
-            self.add_switch()
+            self.add_switch(row[1] if row and row[0] == "folder" else "")
         elif key == "i" and names:
             self.about(names)
         elif key == "m" and row and row[0] == "switch":
@@ -1454,12 +1554,14 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "enter" and row:
             if row[0] == "group":
                 self.vlans(row[1])
+            elif row[0] == "folder":
+                self.keep_folded(self.folded ^ {row[1]})
             elif row[0] == "switch" and self.work.config.switches[row[1]].kind in ROUTERS:
                 self.device(row[1])
             else:
                 self.ports(stack)
         elif key == " " and row and row[0] != "group":
-            found = {switch.name for switch in self.work.config.stacks()[stack]} if row[0] == "stack" else {row[1]}
+            found = set(self.members_of(row))
             self.marks = self.marks - found if found <= self.marks else self.marks | found
             self.chosen += 1
 
@@ -1468,8 +1570,15 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         kept = None
 
         while True:
-            kept = self.up_to_date(kept, view.overview)
+            before, kept = kept, self.up_to_date(kept, view.overview)
             head, rows = kept[1]
+            rows = view.without_folded(rows, self.folded)
+
+            if kept is not before:
+                self.inside = {name: [switch.name for switch in members] for kind, name, _, members in self.work.config.tree() if kind == "folder"}
+
+            self.chosen = next((index for index, row in enumerate(rows) if row[:2] == self.seek), self.chosen)
+            self.seek = None
             self.marks &= set(self.work.config.switches)
             self.chosen = max(0, min(self.chosen, len(rows) - 1))
             title = f"netconfig: {len(self.work.config.switches)} switches" + (f", {len(self.marks)} marked" if self.marks else "")
@@ -1477,13 +1586,16 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None
 
-            # Any other key can change what the rows say, but not a mark
-            kept = kept if place is not None or key == " " else None
+            # Any other key can change what the rows say, but not a mark, nor
+            # what is folded
+            row = rows[self.chosen] if rows else None
+            folds = key == "left" or (key == "enter" and row and row[0] == "folder")
+            kept = kept if place is not None or key == " " or folds else None
 
             if place is not None:
                 self.chosen = place
@@ -1492,7 +1604,25 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
                     self.busy("Quit", "ending what goes on at the switches...", finish, self.desk)
                     return 0
             else:
-                self.guard(self.command, key, rows[self.chosen] if rows else None)
+                # A switch that got into another folder is on another row
+                self.seek = row[:2] if row and key == "o" else None
+                self.guard(self.command, key, row)
+
+
+def folded_path():
+    """Return the path of the file with the folders that are folded."""
+    return os.path.join(state_dir(), "folded.json")
+
+
+def read_folded():
+    """Return the folders that were folded the last time."""
+    try:
+        with open(folded_path(), encoding="utf-8") as handle:
+            found = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+
+    return {folder for folder in found if isinstance(folder, str)} if isinstance(found, list) else set()
 
 
 def run(work):

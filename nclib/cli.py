@@ -9,7 +9,7 @@ import signal
 import sys
 
 from . import view
-from .config import Config, config_dir, move_old_files
+from .config import Config, clean_folder, config_dir, move_old_files
 from .files import file_lines
 from .imports import kinds_text
 from .lines import ROUTERS
@@ -21,7 +21,8 @@ COLOURS = {view.GOOD: "\033[32m", view.WARN: "\033[33m", view.BAD: "\033[31m"}
 
 HELP = """\
 Without an option: the switches on a full screen, ? there shows the keys.
-NAME is a switch or a stack; without one a command is for all of them.
+NAME is a switch, a stack or a folder like A/B (A/ when a switch has the name
+A too); without one a command is for all of them.
 """
 
 
@@ -39,15 +40,21 @@ def paint(text, colour):
 
 
 def names_of(config, wanted):
-    """Return the switches meant by names of switches and stacks."""
+    """Return the switches meant by names of switches, stacks and folders."""
     stacks = config.stacks()
     names = []
 
     for name in wanted or config.switches:
-        if name not in config.switches and name not in stacks:
-            raise ConfigError(f"there is no switch or stack {name!r} in switches.conf")
+        if name in config.switches:
+            found = [name]
+        elif name in stacks:
+            found = [switch.name for switch in stacks[name]]
+        else:
+            found = config.in_folder(clean_folder(name))
 
-        found = [name] if name in config.switches else [switch.name for switch in stacks[name]]
+        if not found:
+            raise ConfigError(f"there is no switch, stack or folder {name!r} in switches.conf")
+
         names += [one for one in found if one not in names]
 
     return names
@@ -277,7 +284,7 @@ def command(work, options):
 def main():
     """Read the command line."""
     parser = argparse.ArgumentParser(prog="netconfig", description="Switches, routers and access points, configured from one place.", epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("name", nargs="*", metavar="NAME", help="a switch or a stack")
+    parser.add_argument("name", nargs="*", metavar="NAME", help="a switch, a stack or a folder")
     what = parser.add_mutually_exclusive_group()
     what.add_argument("--status", action="store_true", help="the overview as last known, asks no switch")
     what.add_argument("--info", action="store_true", help="where the switches are, their model, addresses and more as last known, asks no switch")

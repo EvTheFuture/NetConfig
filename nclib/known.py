@@ -119,6 +119,11 @@ def location_entries(config):
     return sorted({switch.location for switch in config.switches.values()} - {""})
 
 
+def folder_entries(config):
+    """Return the folders, each with how many switches are in it."""
+    return [f"{folder}  {len(members)} switch{'' if len(members) == 1 else 'es'}" for kind, folder, _, members in config.tree() if kind == "folder"]
+
+
 def jump_entries(config, name):
     """Return the ways to reach a device through others, with their names.
 

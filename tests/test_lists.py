@@ -43,6 +43,10 @@ class Script(Overview):
         self.news = 0
         self.note = self.noted = ""
         self.marks = set()
+        self.inside = {}
+        self.folded = set()
+        self.chosen = 0
+        self.seek = None
         self.keys = []
         self.boxes = []
 

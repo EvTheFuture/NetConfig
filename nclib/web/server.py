@@ -25,7 +25,7 @@ import urllib.parse
 from collections import Counter
 
 from .. import policy, qr, view
-from ..config import NAME_RE, GroupVlan, Port, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
+from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
 from ..grid import Grid
@@ -1144,7 +1144,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         user, stack = word_of(body, "user", False), word_of(body, "stack", False)
         web = {key: "yes" for key in ("https", "insecure") if body.get(key) is True and kind not in ROUTERS}
-        options = {"type": "" if kind == "omada-es" else kind, **web, "stack": stack, "via": word_of(body, "via", False), "user": user, "location": text_of(body, "location")}
+        options = {"type": "" if kind == "omada-es" else kind, **web, "stack": stack, "via": word_of(body, "via", False), "user": user, "location": text_of(body, "location"), "folder": clean_folder(text_of(body, "folder"))}
         config.put_switch(name, address, options)
         self.audit(session, f"added {name} {address}")
 
@@ -1154,6 +1154,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         for name in self.names(session, body):
             session.desk.work.config.put_location(name, location)
+
+    def post_folder(self, session, body):
+        """Put switches into a folder, an empty one takes them out."""
+        session.desk.work.config.put_folder(self.names(session, body), text_of(body, "folder"))
+
+    def post_foldername(self, session, body):
+        """Give a folder another path: another name, or a place elsewhere."""
+        old, new = clean_folder(text_of(body, "folder")), clean_folder(text_of(body, "new"))
+        session.desk.work.config.move_folder(old, new)
+        self.audit(session, f"the folder {old} is {new} now")
 
     def post_ways(self, session, body):
         """Set the ways to a switch."""

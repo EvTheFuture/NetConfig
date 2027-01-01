@@ -33,8 +33,9 @@ cd NetConfig
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
-| `N` | [another name](#another-name) for the switch, or on the row of a stack for the stack; kept here only |
-| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device |
+| `o` | the [folder](#folders) of the switch, the stack or the marked ones; on a folder: move it into another one |
+| `N` | [another name](#another-name) for the switch, or on the row of a stack or a folder for that; kept here only |
+| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device; on a folder: fold or open it |
 | `r`, `R` | ask the switch how it is configured; every switch. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
 | `v` | the [tasks](#tasks-in-the-background): what goes on in the background, and how it ended |
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
@@ -53,7 +54,7 @@ marks more than one. Anything else can still be typed, in the last row.
 Without the full screen: `netconfig --plan`, `--diff`, `--files`, `--apply` (with
 `--save` to save it on the switch too), `--save`, `--table`,
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
-each for the switches or stacks named, or for all. For one backup:
+each for the switches, stacks or [folders](#folders) named, or for all. For one backup:
 `--compare`, `--restore`, `--export`.
 
 ## Tasks in the background
@@ -260,6 +261,33 @@ In `switches.conf`:
 ```
 sw1          10.0.0.1           stack=st1/1 location="Attic, rack 2"
 ```
+
+## Folders
+
+Devices can be grouped in folders, and folders in folders, with as many levels
+as you like and any names: country, data center and type, or customer and
+building. `o` sets the folder of a device, a stack or all marked ones, a new one
+is made by typing it. In `switches.conf`:
+
+```
+sw1          10.0.0.1           stack=st1/1 folder="Sweden/Stockholm/Switches"
+fw1          10.0.0.6           type=linux folder="Sweden/Stockholm/Firewalls"
+```
+
+- The row of a folder says how many devices are in it, and how many of them have
+  a problem or something to look at.
+- **Commands on that row are for all in it**, and in the folders below: `r` asks
+  them, `p` shows what would change, Space marks them. `u` shows the changes
+  and asks before it deploys, as always.
+- Enter folds a folder and opens it, Left folds the one that the row is in. What
+  is folded stays so the next time.
+- `o` on a folder moves it into another one, `N` gives it another name. `a` adds
+  a device to it. A folder without devices is gone.
+- The members of a stack share a folder, one of them has to have it.
+- Without the full screen: `netconfig --plan Sweden/Stockholm`. When a device
+  has the same name, a `/` at the end is for the folder: `Sweden/`.
+- Folders only sort the overview. They have nothing to do with VLAN groups or
+  with the location, and nothing goes to a device.
 
 ## The way to a device
 

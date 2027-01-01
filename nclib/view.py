@@ -17,6 +17,10 @@ PLAIN = ""
 SAVED = {True: "yes", False: "NO", None: "?"}
 
 
+# What is in front of the name of a folder
+OPEN, FOLDED = "-", "+"
+
+
 def text_width(text):
     """Return the columns a text takes: marks over a letter take none."""
     return sum(0 if unicodedata.category(char) in ("Mn", "Me") else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
@@ -83,7 +87,14 @@ def switch_status(work, name):
 
 def overview(work):
     """Return the rows (kind, key, text, colour, reason) and the heading."""
-    head = f"{'SWITCH':<16} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
+    config = work.config
+    tree = config.tree()
+    statuses = {name: switch_status(work, name) for name in config.switches}
+
+    # If the setup uses folders, we need to have room for how deep a name is
+    wide = max([16, *(2 * level + 2 + text_width(name.rpartition("/")[2]) for kind, name, level, _ in tree if kind == "folder"),
+                *(2 * level + (4 if len(members) > 1 or switch.name != name else 0) + len(switch.name) for kind, name, level, members in tree if kind == "stack" and level for switch in members)])
+    head = f"{cell('SWITCH', wide)} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
     rows = []
 
     # The column is only there when it is used
@@ -91,22 +102,31 @@ def overview(work):
     width = min(20, max([8, *places])) if places else 0
     head += (cell("LOCATION", width) + "  " if width else "") + "NOTES"
 
-    for stack, members in work.config.stacks().items():
+    for kind, stack, level, members in tree:
+        indent = "  " * level
+
+        if kind == "folder":
+            colours = [statuses[switch.name][0] for switch in members]
+            failed, waiting = colours.count(BAD), colours.count(WARN)
+            words = [f"{len(members)} switch{'' if len(members) == 1 else 'es'}"] + [f"{count} {what}" for count, what in ((failed, "with a problem"), (waiting, "to look at")) if count]
+            text = f"{cell(f'{indent}{OPEN} ' + stack.rpartition('/')[2], wide)} {', '.join(words)}"
+            rows.append(("folder", stack, text, BAD if failed else WARN if waiting else GOOD, f"{stack}: the commands on this row are for all in it, Enter folds it"))
+            continue
+
         alone = members[0].name == stack and len(members) == 1
 
         if not alone:
-            statuses = [switch_status(work, switch.name) for switch in members]
-            colour = next((c for c in (BAD, WARN) if c in [status[0] for status in statuses]), GOOD)
+            colour = next((c for c in (BAD, WARN) if c in [statuses[switch.name][0] for switch in members]), GOOD)
             ports = sum(len(work.states[switch.name].sockets) for switch in members if switch.name in work.states)
-            text = f"{stack:<16} {f'stack of {len(members)}, {ports} ports':<21}"
+            text = f"{cell(indent + stack, max(wide, len(indent + stack)))} {f'stack of {len(members)}, {ports} ports':<21}"
             rows.append(("stack", stack, text, colour, f"{len(members)} switches shown as one"))
 
         for switch in members:
             state = work.states.get(switch.name)
-            colour, why = switch_status(work, switch.name)
-            label = switch.name if alone else f"  {switch.member} {switch.name}"
+            colour, why = statuses[switch.name]
+            label = indent + (switch.name if alone else f"  {switch.member} {switch.name}")
             cells = [
-                f"{label:<16}",
+                f"{label:<{wide}}",
                 f"{switch.address:<21}",
                 f"{(state.model if state else '-'):<14.14}",
                 f"{(state.firmware.split(' ')[0] if state else '') or '-':<8.8}",
@@ -135,6 +155,31 @@ def overview(work):
     return head, rows
 
 
+def without_folded(rows, folded):
+    """Return the rows of the overview without what is in FOLDED folders."""
+    found = []
+    level = None
+
+    for row in rows:
+        kind, key, text, colour, why = row
+        depth = len(text) - len(text.lstrip(" "))
+
+        # What is in a folder is further to the right, up to the next one
+        # that is not. The VLAN groups come after all of them
+        if level is not None and kind != "group" and depth > level:
+            continue
+
+        level = None
+
+        if kind == "folder" and key in folded:
+            level = depth
+            row = (kind, key, text.replace(OPEN, FOLDED, 1), colour, why.replace("folds it", "opens it"))
+
+        found.append(row)
+
+    return found
+
+
 def info_facts(work, name):
     """Return all that is known of a switch itself, as (label, text, colour)."""
     switch = work.config.switches[name]
@@ -142,6 +187,7 @@ def info_facts(work, name):
     way = work.other_way(name)
     about = {
         "Location": switch.location or "not set (l sets it)",
+        "Folder": work.config.folder_of(switch.stack),
         "Kind": switch.kind,
         "Stack": f"{switch.stack}, number {switch.member}" if switch.options.get("stack") else "",
         "Reached at": (way or switch.routes[0]).text,
