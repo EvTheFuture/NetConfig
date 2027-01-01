@@ -250,7 +250,7 @@ class Case(unittest.TestCase):
         self.assertEqual(self.work.import_switch("gs1", "old"), [6])
         self.assertEqual(self.config.ports["gs1", 2].text, "access=20+1")
         self.assertEqual(self.work.import_notes[0], "port 5: access=20, its PVID is 1, it becomes 20")
-        self.assertEqual(self.work.import_notes[-1], "port 6: NOT in the files, it is in no VLAN")
+        self.assertEqual(self.work.import_notes[-1], "port 6: not taken, it is in no VLAN")
 
         # One that was imported before these were taken
         for port in (2, 3, 5):

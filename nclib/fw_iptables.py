@@ -548,7 +548,7 @@ class Rules:
             self.odd += reader.odd
 
             for program, ways in reader.programs.items():
-                self.note(f"the rules that {program} makes itself (from {', '.join(sorted(ways))}) are not taken, they stay there. What they let through needs a rule here too, else it is stopped here")
+                self.note(f"{program} makes rules itself (from {', '.join(sorted(ways))}). They stay on the host and are not taken. What they let through needs a rule in netconfig too, or it is stopped.")
 
         return self
 
@@ -605,7 +605,7 @@ class Rules:
         for index, name in enumerate(("ipv4", "ipv6")):
             if not lists[index] and (policies[index] != usual or any(not {"src", "dst", "nsrc", "ndst"} & set(rule) for rule in lists[1 - index])):
                 if policies[index] == "accept" and chain != "OUTPUT":
-                    self.note(f"{name.replace('ipv', 'IPv')} is let through there without a look (iptables {chain}), and the first rule for it here does the same")
+                    self.note(f"The host lets all {name.replace('ipv', 'IPv')} through (iptables {chain}). The first rule that was taken does the same, change it if you do not want that.")
 
                 return [{**self.last(chain, policies[index]), "family": name, "base": name}] + lists[1 - index]
 
@@ -662,7 +662,7 @@ class Rules:
             burst = when.pop("burst", "5")
 
             if burst != "5":
-                self.note("--limit-burst is not kept: 5 packets may come at once before a limit= holds")
+                self.note("Rules with a limit let 5 packets through at once before the limit holds. The host has another number there (--limit-burst), which is not taken.")
 
             allowed("rule", when)
             do = rule.target.lower()
@@ -679,13 +679,13 @@ class Rules:
         label = f"ip{'6' if family == 6 else ''}tables {chain}"
 
         if early and opened:
-            self.note(f"{early} rule{'s' if early > 1 else ''} that stop packets stand before the one for open connections there ({label}). Here open connections go on, these rules are for new ones")
+            self.note(f"{f'{early} rules stop' if early > 1 else '1 rule stops'} packets of connections that are open already ({label}). In netconfig such {'rules are' if early > 1 else 'a rule is'} for new connections only, open ones go on.")
 
         if rules and not opened and self.policy(family, chain) == "drop":
-            self.note(f"no rule lets all open connections go on there ({label}). Here they always do")
+            self.note(f"The host has no rule that lets open connections go on ({label}). With netconfig they always go on.")
 
         if rules and chain != "FORWARD" and not lo and self.policy(family, chain) == "drop":
-            self.note(f"no rule lets all of lo through there ({label}). Here it always is")
+            self.note(f"The host does not let all traffic with itself through, on lo ({label}). Netconfig always does.")
 
         return found
 

@@ -9,11 +9,11 @@ import ipaddress
 
 from .firewall import clock_warnings, places
 from .fw_iptables import Rules, others_of
-from .ifupdown import Interfaces
+from .ifupdown import MAIN, Interfaces
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
-from .net_linux import NetPlan, import_lines, refreshed, unlike
+from .net_linux import NetPlan, import_lines, listed, refreshed, unlike
 from .nft import Table, chains_that_drop
 from .plan import Plan, Step
 from .router import tunnel_interface
@@ -295,38 +295,39 @@ class LinuxImport(Import):
             except ConfigError as error:
                 self.odd.append(str(error))
 
-        brief = [line.name for line in lines if line["save"] == "no"]
-
-        if brief:
-            self.notes.append(f"{len(brief)} {'runs' if len(brief) == 1 else 'run'} in another way than /etc/network/interfaces says, so {'the line has' if len(brief) == 1 else 'their lines have'} save=no and a save leaves that file as it is. Take save=no away to have it written there:")
-            self.notes += [f"  {one}" for one in unlike([line for line in lines if line.name in brief], self.state.facts["net"])]
+        # Those that were in the files before are looked at with them
+        self.temporary = [line for line in lines if line["save"] == "no"]
 
         if self.whole and self.state.facts.get("net"):
             self.refresh()
+
+        if self.temporary:
+            self.notes.append(f"Seen as temporary, because the host runs them in another way than {MAIN} says. Saving on the host leaves that file as it is for them. To keep one after a restart, empty its field Saved:")
+            self.notes += [f"  {one}" for one in unlike(self.temporary, self.state.facts["net"])]
 
         return self
 
     def refresh(self):
         """Look at the lines of interfaces that are in the files already."""
         net = self.state.facts["net"]
-        still = []
+        guests, kept = [], []
 
         for line in self.config.of_kind("interface", self.switch.name):
             new = refreshed(line, net)
-            still += [new] if new["save"] and not new.ignored and net["manager"] == "ifupdown" else []
+            self.temporary += [new] if new["save"] and not new.ignored and net["manager"] == "ifupdown" else []
 
             if new.write() == line.write():
                 continue
 
             self.changed[line.key] = new
-            gone = [port for port in line.list("ports") if port not in new.list("ports")]
-            words = [f"{', '.join(gone)} out of ports=, a virtual machine or container brings that"] if gone else []
-            words += ["save=no away, /etc/network/interfaces has it like that"] if line["save"] and not new["save"] else []
-            self.notes.append(f"{line.name}: {' and '.join(words)}")
+            guests += [line.name] if line["ports"] != new["ports"] else []
+            kept += [line.name] if line["save"] and not new["save"] else []
 
-        if still:
-            self.notes.append("These keep their save=no, /etc/network/interfaces has something else:")
-            self.notes += [f"  {one}" for one in unlike(still, net)]
+        if guests:
+            self.notes.append(f"Virtual machines and containers stay connected to {listed(guests)}. Netconfig leaves their ports to the host from now on, so nothing has to be changed when one starts or stops.")
+
+        if kept:
+            self.notes.append(f"No longer seen as temporary, because {MAIN} has them as they run now: {listed(kept)}. Changes that you make to them are saved like all others.")
 
     def wireguard(self):
         """Take the tunnels, and return the names of all that have a line."""
@@ -362,7 +363,7 @@ class LinuxImport(Import):
                 self.dropped.append(before)
 
         if left:
-            self.odd.append(f"{len(left)} in /etc/wireguard that nothing starts: {', '.join(left[:8])}{' ...' if len(left) > 8 else ''}")
+            self.odd.append(f"{len(left)} WireGuard tunnels in /etc/wireguard that are not up and that nothing starts: {', '.join(left[:8])}{' ...' if len(left) > 8 else ''}")
 
         return {tunnel_interface(line) for line in self.known("tunnel") if line.device == name and not line["key"]}
 
@@ -378,7 +379,7 @@ class LinuxImport(Import):
         self.odd += [f"the table {name} of nftables: only rules of iptables can be taken" for name in others_of(facts.get("others", ""))]
 
         if len(found) > 1:
-            self.odd.append("the rules of iptables: both kinds of it, nf_tables and legacy, have some there. Move them to one of them first")
+            self.odd.append("the rules of iptables: the host has some in both kinds of iptables, nf_tables and legacy. Move them all to one kind, then import again")
             return
 
         for rules in found:
@@ -389,7 +390,7 @@ class LinuxImport(Import):
             for kind, name, options, words in rules.lines:
                 self.add(kind, f"{self.switch.name}/{kind}/{name}", options, words)
 
-            self.notes.append("the rules of iptables stay on the host as they are. With a deploy both hold, and a packet has to pass both. When all works, take them out of the script or service that loads them")
+            self.notes.append("The iptables rules of the host stay there too. After a deploy a packet has to pass both those and the ones of netconfig. When all works, take the old ones out of the script or service that loads them.")
 
     def labels(self, kind):
         """Return the names of the rules of a kind in their order there."""

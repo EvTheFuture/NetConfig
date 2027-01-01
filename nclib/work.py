@@ -1544,7 +1544,7 @@ class Work:
             self.config.put_switch(name, switch.address, options)
 
         wanted = set(self.config.vlans_of(self.config.switches[name]))
-        odd = []
+        odd, notes = [], {}
 
         for port in state.ports:
             if (name, port) in self.config.ports:
@@ -1565,7 +1565,10 @@ class Work:
                 odd.append(port)
 
             if why:
-                self.import_notes.append(f"port {port}: {use or 'NOT in the files'}, {why}")
+                notes.setdefault(f"{use or 'not taken'}, {why}", []).append(port)
+
+        # Ports with the same are told in one line
+        self.import_notes += [f"port{'s' if len(ports) > 1 else ''} {', '.join(map(str, ports))}: {text}" for text, ports in notes.items()]
 
         return odd
 

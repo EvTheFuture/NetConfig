@@ -170,6 +170,26 @@ def setup_of(line):
     return Setup(line["type"] or "card", tuple(dict.fromkeys(line.list("ports"))), line["parent"], int(line["vlan"] or 0), addresses, line["address"] == "dhcp", tuple(line.list("gateway")), tuple(line.list("dns")), line["mtu"], bool(line["stp"]))
 
 
+def listed(names):
+    """Return names in one text, those with numbers that follow each other in short."""
+    rows = []
+
+    # 10 comes after 9
+    for name in sorted(names, key=lambda name: [(part.isdigit(), int(part) if part.isdigit() else 0, part) for part in re.split(r"(\d+)", name)]):
+        number = re.search(r"\d*$", name)[0]
+
+        # One with a zero in front would not be seen in "a8 to a10"
+        number = int(number) if number and str(int(number)) == number else None
+        base = name[:len(name) - len(str(number))] if number is not None else name
+
+        if rows and number is not None and rows[-1][0] == base and rows[-1][1] is not None and rows[-1][1] + len(rows[-1][2]) == number:
+            rows[-1][2].append(name)
+        else:
+            rows.append((base, number, [name]))
+
+    return ", ".join(f"{its[0]} to {its[-1]}" if len(its) > 2 else ", ".join(its) for _, _, its in rows)
+
+
 def words_of(one):
     """Return how an interface is, in words."""
     words = []
@@ -996,9 +1016,9 @@ def unlike(lines, net):
         want = in_file(line, net, text)
         runs, has = (words_of(one) + ["nothing that makes it"] * (one.kind == "card" != other.kind) for one, other in ((want, filed), (filed, want)))
         runs, has = [word for word in runs if word not in has], [word for word in has if word not in runs]
-        notes.append(f"{line.name}: {', '.join(runs) or 'nothing more'} here, {MAIN} has {', '.join(has) or 'nothing of that'}")
+        notes.append(f"{line.name}: {', '.join(runs) or 'nothing more'} now, {', '.join(has) or 'nothing of that'} in the file")
 
-    return ([f"{', '.join(new)}: not in {MAIN}"] if new else []) + notes
+    return ([f"{listed(new)}: not in the file"] if new else []) + notes
 
 
 def refreshed(line, net):

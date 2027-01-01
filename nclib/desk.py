@@ -720,7 +720,7 @@ def import_one(work, job, name, group):
     else:
         lines = [f"Its VLANs are in the group {group}, its ports in the files."]
         lines += work.import_notes
-        lines += ["", "The files have these ports in another way than the switch, which stays as it is until they are deployed."] if work.import_notes else []
+        lines += ["", "The switch stays as it is until you deploy these ports."] if work.import_notes else []
 
     # What was asked for is not of interest any more
     job.lines = []

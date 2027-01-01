@@ -103,7 +103,7 @@ def import_lines(work, odd, notes=()):
     lines = [f"In the files now: {kinds_text(work.imported)}" if work.imported else "Nothing new was found."]
 
     if odd:
-        lines += ["", "Left alone, they are used in a way that the files cannot say:"] + [f"  {one}" for one in odd]
+        lines += ["", "Not taken, netconfig cannot handle these. They stay on the device as they are:"] + [f"  {one}" for one in odd]
 
     if notes:
         lines += ["", "Good to know:"] + [f"  {one}" for one in notes]

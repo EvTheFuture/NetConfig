@@ -25,6 +25,7 @@ from nclib.ifupdown import MAIN, Interfaces, Setup  # noqa: E402
 from nclib.known import free_cards, suggest  # noqa: E402
 from nclib.lines import KINDS, Line, read_line  # noqa: E402
 from nclib.model import ConfigError, State, SwitchError  # noqa: E402
+from nclib.net_linux import listed  # noqa: E402
 
 FILE = """\
 # Written by hand
@@ -573,9 +574,9 @@ iface dum0 inet static
         self.for_now()
         self.work.import_switch("vm", "")
         self.assertEqual((self.options("eth0"), self.options("eth0.30")), ({"address": "10.0.20.7/24", "save": "no"}, {"type": "vlan", "parent": "eth0", "vlan": "30", "address": "10.0.30.7/24", "save": "no"}))
-        self.assertTrue(any(note.startswith("2 run in another way") for note in self.work.import_notes))
-        self.assertIn("  eth0.30: not in /etc/network/interfaces", self.work.import_notes)
-        self.assertIn("  eth0: address 10.0.20.7/24 here, /etc/network/interfaces has address by DHCP", self.work.import_notes)
+        self.assertTrue(any(note.startswith("Seen as temporary") for note in self.work.import_notes))
+        self.assertIn("  eth0.30: not in the file", self.work.import_notes)
+        self.assertIn("  eth0: address 10.0.20.7/24 now, address by DHCP in the file", self.work.import_notes)
         plan = self.plan("vm")
         self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
 
@@ -831,13 +832,18 @@ class Guests(Case):
         lines = self.lines_now()
         self.assertEqual(lines["br_lab"], {"type": "bridge", "ports": "eth1.30", "address": "none"})
         self.assertEqual([name for name, options in lines.items() if "save" in options], ["dummy1"])
-        self.assertIn("br_lab: vif3.0 out of ports=, a virtual machine or container brings that and save=no away, /etc/network/interfaces has it like that", self.work.import_notes)
-        self.assertEqual(self.work.import_notes[-1], "  dummy1: address 10.0.41.1/24 here, /etc/network/interfaces has no address")
+        self.assertIn("Virtual machines and containers stay connected to br_lab. Netconfig leaves their ports to the host from now on, so nothing has to be changed when one starts or stops.", self.work.import_notes)
+        self.assertTrue(any("as they run now: br_lab, dummy0, eth1.30." in note for note in self.work.import_notes), self.work.import_notes)
+        self.assertEqual(self.work.import_notes[-1], "  dummy1: address 10.0.41.1/24 now, no address in the file")
         self.assertEqual(next(line.text for line in self.config.of_kind("interface", "vm") if line.name == "br_lab"), "My words")
 
     def test_a_port_that_is_not_there(self):
         self.lines("br_lab type=bridge ports=eth1.30,web address=none")
         self.assertIn("there is no interface web (if a virtual machine brought it", self.plan("vm").errors[0])
+
+    def test_names_in_short(self):
+        self.assertEqual(listed([]), "")
+        self.assertEqual(listed(["br0", "br_a", *sorted(f"dummy{number}" for number in range(11)), "eth0.20", "eth0.21", "eth0.30", "wg01", "wg02", "wg03", "x"]), "br0, br_a, dummy0 to dummy10, eth0.20, eth0.21, eth0.30, wg01, wg02, wg03, x")
 
     def test_made_by_another_stanza(self):
         there = Interfaces({MAIN: "iface br0 inet manual\n\tpre-up vconfig add eth0 20\n\tpre-up ip link add link eth0 name lab type vlan id 40 || true\n\tpre-up brctl addbr br1\n\tpre-up modprobe dummy\n\niface dummy0 inet static\n\taddress 10.0.40.1/24\n"})

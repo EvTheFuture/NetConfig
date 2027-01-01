@@ -120,7 +120,7 @@ class Taken(unittest.TestCase):
     def test_programs(self):
         found = self.lines("rule", save("-A FORWARD -j DOCKER-USER\n-A FORWARD -o docker0 -j DOCKER\n-A FORWARD -i eth0 -j ACCEPT\n-A DOCKER -j ACCEPT\n", ":DOCKER - [0:0]\n:DOCKER-USER - [0:0]\n"))
         self.assertEqual(found, ["rule/fwd-eth0 do=accept from=eth0 to=any proto=any"])
-        self.assertIn("Docker makes itself (from filter FORWARD)", self.rules.notes[0])
+        self.assertIn("Docker makes rules itself (from filter FORWARD)", self.rules.notes[0])
 
     def test_one_of_many(self):
         same = "-A INPUT -i eth0 -p udp -m udp --dport 53 -j ACCEPT\n-A INPUT -i eth1 -p udp -m udp --dport 53 -j ACCEPT\n"
@@ -149,9 +149,9 @@ class Taken(unittest.TestCase):
         four = BEGIN + "-A INPUT -s 10.0.1.5/32 -j DROP\n-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\nCOMMIT\n"
         self.take(four)
         self.assertRegex(self.rules.notes[0], "^1 rule that stop packets stand before|^1 rule")
-        self.assertRegex(self.rules.notes[1], "no rule lets all of lo through")
+        self.assertRegex(self.rules.notes[1], "does not let all traffic with itself through")
         self.take(BEGIN + "-A INPUT -i lo -j ACCEPT\n-A INPUT -p tcp -j ACCEPT\nCOMMIT\n")
-        self.assertRegex(self.rules.notes[0], "no rule lets all open connections go on")
+        self.assertRegex(self.rules.notes[0], "no rule that lets open connections go on")
 
     def test_both_versions(self):
         rules = "-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n"
@@ -169,7 +169,7 @@ class Taken(unittest.TestCase):
 
         # What is open for IPv6 stays open, and that is said
         self.assertIn("rule/in-ipv6 do=accept from=any to=router proto=any family=ipv6", self.take(save(rules), ""))
-        self.assertIn("IPv6 is let through there without a look", self.rules.notes[0])
+        self.assertIn("The host lets all IPv6 through", self.rules.notes[0])
 
     def test_open_forward(self):
         # Between zones only goes what a rule lets through
@@ -263,7 +263,7 @@ class OnHost(test_firewall.LinuxCase):
 
         # The older one is only asked when it has tables
         self.host.write("proc/net/ip_tables_names", "filter\n")
-        self.assertRegex(self.work.import_switch("vm", "")[0], "both kinds of it")
+        self.assertRegex(self.work.import_switch("vm", "")[0], "both kinds of iptables")
         self.assertEqual(self.keys("rule", "vm"), [])
         self.host.write("iptables-nft-save", "")
         self.assertEqual(self.work.import_switch("vm", ""), [])
