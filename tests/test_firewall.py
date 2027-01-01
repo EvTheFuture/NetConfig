@@ -569,7 +569,7 @@ class OnLinux(LinuxCase):
         self.assertEqual(self.texts("vm"), [])
         kept = {file: dict(self.config.lines_of[file]) for file in ("addresses.conf", "services.conf", "times.conf")}
 
-        for file in ("firewall.conf", *kept):
+        for file in ("firewall/vm.conf", *kept):
             self.write(file, "")
 
         # One line alone has its names with it, and those in them

@@ -326,7 +326,12 @@ def main():
         for path in move_old_files():
             print(f"netconfig: the files of switchctl are in {path} now", file=sys.stderr)
 
-        work = Work(Config(), ask)
+        config = Config()
+
+        for text in config.told:
+            print(f"netconfig: {text}", file=sys.stderr)
+
+        work = Work(config, ask)
         work.route = options.route
         work.tell = lambda text: print(text, file=sys.stderr)
 

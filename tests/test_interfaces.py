@@ -178,8 +178,11 @@ class Case(test_openwrt.Case):
 
     def lines(self, *texts):
         """Let the host have these lines and no others."""
-        with open(self.config.path("interfaces.conf"), "w", encoding="utf-8") as out:
-            out.write("".join(f"vm/{text}\n" for text in texts))
+        path = self.config.path("interfaces/vm.conf")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("".join(f"{text}\n" for text in texts))
 
         self.config.load()
 
@@ -632,10 +635,10 @@ iface dum0 inet static
         # Whatever it is now, nothing has to do with it, the import neither
         environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
         subprocess.run(["ip", "addr", "add", "10.0.31.7/24", "dev", "eth0.30"], env=environment, check=True)
-        lines = self.config.lines("interfaces.conf")
+        lines = self.config.lines("interfaces/vm.conf")
         self.work.import_switch("vm", "")
         plan = self.plan("vm")
-        self.assertEqual((self.config.lines("interfaces.conf"), plan.steps, plan.errors, plan.warnings), (lines, [], [], []))
+        self.assertEqual((self.config.lines("interfaces/vm.conf"), plan.steps, plan.errors, plan.warnings), (lines, [], [], []))
 
         # And it is taken care of again
         line = next(line for line in self.config.of_kind("interface", "vm") if line.name == "eth0.30")

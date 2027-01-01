@@ -609,13 +609,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def get_file(self, session, words):
         """One of the files as a text."""
+        config = session.desk.work.config
         name = words.get("name")
+        heads = config.heads()
 
-        if name not in data.FILE_HEADS:
+        if name not in heads:
             raise Refused(404, "no such file")
 
-        found = session.desk.work.config.lines(name)
-        return {"name": name, "text": "\n".join(found) + "\n" if found else data.FILE_HEADS[name], "was": self.sum(found)}
+        found = config.lines(name)
+        return {"name": name, "text": "\n".join(found) + "\n" if found else heads[name], "was": self.sum(found)}
 
     @staticmethod
     def sum(lines):
@@ -1519,7 +1521,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         config = session.desk.work.config
         name, text = body.get("name"), body.get("text")
 
-        if name not in data.FILE_HEADS or not isinstance(text, str):
+        if not isinstance(name, str) or name not in config.heads() or not isinstance(text, str):
             raise Refused(400, "no such file")
 
         if self.sum(config.lines(name)) != body.get("was"):

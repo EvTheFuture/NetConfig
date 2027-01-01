@@ -165,6 +165,26 @@ sw1/1         access=30    Desk
 
 The members of a stack share their groups.
 
+The firewall and the interfaces are in a file for each device:
+
+| | |
+|---|---|
+| `firewall/gw.conf` | the zones, rules and NAT of `gw`, nothing else |
+| `firewall.conf` | the rules that several devices share, in groups like `[servers]` |
+| `interfaces/vm1.conf` | the interfaces of the Linux host `vm1` |
+| `addresses.conf`, `services.conf`, `times.conf` | the objects, for all devices |
+
+- **Start over with one device**: delete its file, then `I` takes in again what
+  the device has. The others, the groups and the objects stay. To keep the old
+  one, give it a name that does not end in `.conf`.
+- **Files of an earlier version**, with all devices in `firewall.conf` and
+  `interfaces.conf`, are split by themselves at the first start. The order of
+  the rules and the comments stay, and nothing changes on a device. The file as
+  it was is kept as `firewall.conf.before-split`.
+- After an update from such a version, restart netconfig and the web page
+  everywhere before the next deploy: one that still runs the old version does
+  not find the lines any more.
+
 | USE of a port | |
 |---|---|
 | `tagged` | every VLAN of the groups tagged, none untagged |
@@ -305,11 +325,11 @@ vpn/gw        address=10.0.99.1/24 port=51820 endpoint=vpn.example.org routes=10
 vpn/office    address=10.0.99.2/24 routes=10.0.50.0/24 keepalive=25
 vpn/phone     address=10.0.99.10/32 key=PUBLICKEY via=gw
 
-# firewall.conf: the rules are in the order of the file
-gw/zone/guest        networks=guest input=reject output=accept forward=reject
-gw/forward/guest-wan from=guest to=wan
-gw/rule/guest-dns    do=accept from=guest to=router port=53
-gw/redirect/web      from=wan proto=tcp port=443 to=lan host=10.0.20.5
+# firewall/gw.conf: the rules of gw, in the order of the file
+zone/guest           networks=guest input=reject output=accept forward=reject
+forward/guest-wan    from=guest to=wan
+rule/guest-dns       do=accept from=guest to=router port=53
+redirect/web         from=wan proto=tcp port=443 to=lan host=10.0.20.5
 ```
 
 - **VLANs** are those of the bridge (`bridge-vlan`). When it had none, every
@@ -342,15 +362,17 @@ The same lines are for OpenWrt and for Linux hosts:
 admins        is=10.0.20.5,10.0.99.0/24
 web           is=10.0.20.10
 
-# firewall.conf
-gw/zone/lan          networks=lan input=accept output=accept forward=accept
-gw/zone/wan          networks=wan input=drop output=accept forward=drop masq=yes mss=yes
-gw/rule/ssh          do=accept from=lan to=router proto=tcp port=22 src=@admins
-gw/redirect/web      from=wan proto=tcp port=443 to=lan host=@web
-gw/nat/office        do=keep to=wan dst=10.0.50.0/24
-gw/nat/mail          do=snat to=wan src=10.0.20.25 address=198.51.100.25
-gw/mark/vpn          set=0x10/0xff from=lan src=10.0.20.40
-vm1/zone/lan         interfaces=eth0,wg* input=reject output=accept forward=reject
+# firewall/gw.conf
+zone/lan             networks=lan input=accept output=accept forward=accept
+zone/wan             networks=wan input=drop output=accept forward=drop masq=yes mss=yes
+rule/ssh             do=accept from=lan to=router proto=tcp port=22 src=@admins
+redirect/web         from=wan proto=tcp port=443 to=lan host=@web
+nat/office           do=keep to=wan dst=10.0.50.0/24
+nat/mail             do=snat to=wan src=10.0.20.25 address=198.51.100.25
+mark/vpn             set=0x10/0xff from=lan src=10.0.20.40
+
+# firewall/vm1.conf
+zone/lan             interfaces=eth0,wg* input=reject output=accept forward=reject
 
 # addresses.conf: a name may have other names in it
 staff         is=@admins,10.0.30.0/24
@@ -363,10 +385,11 @@ basics        is=@web,udp/53,icmp/echo-request
 worktime      is=mon-fri/08:00-17:00
 schoolnights  is=sun-thu/21:00-06:00
 
-# firewall.conf
-gw/rule/kids         do=reject from=kids to=wan service=@web time=@schoolnights
-gw/rule/office       do=accept from=guest to=lan service=@basics time=@worktime
+# firewall/gw.conf
+rule/kids            do=reject from=kids to=wan service=@web time=@schoolnights
+rule/office          do=accept from=guest to=lan service=@basics time=@worktime
 
+# firewall.conf: for several devices
 [servers]
 rule/web             do=accept from=any to=router proto=tcp port=80,443
 rule/ping            do=accept from=any to=router proto=icmp icmp=echo-request
@@ -398,13 +421,13 @@ After the rules ------------------------------------------------------------
   it in every rule that uses it.
 - **After the rules** is what decides when no rule fits: the forwards, the port
   forwards and what the zones say.
-- It is another way to look at `firewall.conf`, nothing else: the lines are as
+- It is another way to look at the files, nothing else: the lines are as
   described here, and OpenWrt gets the same settings, seen in LuCI, as before.
 
 ### What the lines say
 
-- **Groups**: the lines under `[servers]` go to every device with `fw=servers`
-  in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
+- **Groups**: the lines under `[servers]` in `firewall.conf` go to every device
+  with `fw=servers` in `switches.conf` (`Firewall: groups` in its menu). Its own lines come
   first, and one with the same name takes the place of that of the group.
 - **Names** stand for addresses, services or times, and are the same for all
   devices. `service=` takes the place of `proto=`, `port=` and `icmp=`. Without
@@ -471,16 +494,16 @@ lines here is left alone.
 #### Interfaces and bridges
 
 ```
-# interfaces.conf: cards, VLANs on them, and bridges
-vm1/eth0      address=none                                              The cable
-vm1/br0       type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1
-vm1/eth0.30   type=vlan parent=eth0 vlan=30 address=none
-vm1/br30      type=bridge ports=eth0.30 address=none stp=yes            Guests
-vm1/eth1      address=dhcp mtu=1500
-vm1/dummy0    type=dummy address=10.0.40.1/24                           No cable, only an address
-vm1/usb0      address=dhcp start=no                                     Only at times, with ifup
-vm1/eth2      address=10.0.60.7/24 save=no                              For now, not in the file
-vm1/wlan0     address=other                                             Wireless, set by iwd
+# interfaces/vm1.conf: cards, VLANs on them, and bridges
+eth0          address=none                                              The cable
+br0           type=bridge ports=eth0 address=10.0.20.7/24 gateway=10.0.20.1
+eth0.30       type=vlan parent=eth0 vlan=30 address=none
+br30          type=bridge ports=eth0.30 address=none stp=yes            Guests
+eth1          address=dhcp mtu=1500
+dummy0        type=dummy address=10.0.40.1/24                           No cable, only an address
+usb0          address=dhcp start=no                                     Only at times, with ifup
+eth2          address=10.0.60.7/24 save=no                              For now, not in the file
+wlan0         address=other                                             Wireless, set by iwd
 ```
 
 `address=` is always there: one or more with the length of the network, `dhcp`
@@ -1101,6 +1124,7 @@ python3 tests/test_move.py
 python3 tests/test_policy.py
 python3 tests/test_routes.py
 python3 tests/test_shared.py
+python3 tests/test_split.py
 python3 tests/test_strong.py
 python3 tests/test_tasks.py
 python3 tests/test_tls.py

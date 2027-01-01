@@ -11,9 +11,10 @@ import ipaddress
 import os
 import re
 
-from .lines import FILES, FIREWALL, KINDS, NAMES, ROUTERS, Line, check_line, head_of, heading, key_of, quote, read_line, split_list
+from .lines import FILES, FIREWALL, KINDS, NAMES, OWN_INTRO, ROUTERS, Line, check_line, head_of, heading, key_of, owner_of, place_of, quote, read_line, split_list
 from .model import ConfigError, port_key
 from .routes import ROUTES, WORDS, read_routes, split_address
+from .split import added, has_devices, split_lines
 from .times import WEEK, week_of
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -365,6 +366,9 @@ class Config:
         # Why the files, as another one wrote them, could not be read
         self.broken = ""
 
+        # What was done to the files of an earlier version, in words
+        self.told = []
+
         try:
             self.load()
         except ConfigError as error:
@@ -378,7 +382,42 @@ class Config:
 
     def stamps_now(self):
         """Return the stamps of all files as they are now."""
-        return [stamp_of(self.path(name)) for name in ALL_FILES]
+        own = [place for file in OWN_INTRO for place in self.own_places(file)]
+        return {name: stamp_of(self.path(name)) for name in (*ALL_FILES, *own)}
+
+    def own_places(self, file):
+        """Return the files that single devices have instead of this one."""
+        directory = file.removesuffix(".conf")
+
+        try:
+            names = os.listdir(self.path(directory))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+        # Editors have files of their own there, they begin with a dot
+        names = [name.removesuffix(".conf") for name in names if name.endswith(".conf") and not name.startswith(".")]
+        order = list(self.switches)
+        return [place_of(file, name) for name in sorted(names, key=lambda name: (order.index(name) if name in order else len(order), name))]
+
+    def places(self, file):
+        """Return the files that lines of a kind of file are in."""
+        return [*(self.own_places(file) if file in OWN_INTRO else ()), file]
+
+    def heads(self):
+        """Return all files there can be, with what a new one starts with."""
+        found = {"switches.conf": SWITCHES_HEAD, "vlans.conf": VLANS_HEAD, "ports.conf": PORTS_HEAD}
+
+        for file in FILES:
+            # All interfaces are those of one host
+            if file != "interfaces.conf":
+                found[file] = head_of(file)
+
+            if file in OWN_INTRO:
+                kinds = ("linux",) if file == "interfaces.conf" else ROUTERS
+                names = [place_of(file, switch.name) for switch in self.switches.values() if switch.kind in kinds]
+                found.update({place: head_of(place) for place in split_unique(names + self.own_places(file))})
+
+        return found
 
     def sync(self):
         """Read the files when another one changed them; tell if so.
@@ -411,7 +450,73 @@ class Config:
             return []
 
     def load(self):
-        """Read the files again."""
+        """Read the files again, those of an earlier version are split first."""
+        self.stamps = self.stamps_now()
+        self.split_shared()
+        self.read_files()
+
+    def split_shared(self):
+        """Give every device its lines out of the files that all shared.
+
+        A copy of such a file is kept. It is the last one to be written: when
+        this is interrupted it is still whole, and the next time does the
+        rest.
+        """
+        if not any(has_devices(self.lines(file)) for file in OWN_INTRO):
+            return
+
+        try:
+            with locked("files"):
+                for file in OWN_INTRO:
+                    lines = self.lines(file)
+
+                    # Another netconfig may have been first
+                    if has_devices(lines):
+                        self.split_file(file, lines)
+        except OSError as error:
+            raise ConfigError(f"the files could not be split, one for each device. Nothing is lost, it is tried again the next time: {error}") from error
+
+    def split_file(self, file, lines):
+        """Do that with one file."""
+        shared, found = split_lines(file, lines)
+        files = {place_of(file, name): added(file, name, self.lines(place_of(file, name)), new) for name, new in found.items()}
+        copy = self.keep_copy(file)
+
+        # A full disk is noticed before the first of them is another one
+        staged = {place: stage_private(self.path(place), "\n".join(new) + "\n") for place, new in files.items()}
+
+        for place, new in staged.items():
+            os.replace(new, self.path(place))
+
+        if shared or file == "firewall.conf":
+            write_private(self.path(file), "\n".join(shared or head_of(file).splitlines()) + "\n")
+        else:
+            os.unlink(self.path(file))
+
+        self.told.append(f"every device has a file of its own now, {', '.join(files)}. {file} as it was is in {copy}")
+
+    def keep_copy(self, file):
+        """Keep a file as it is under another name; return that name."""
+        with open(self.path(file), "rb") as handle:
+            content = handle.read()
+
+        number = 1
+
+        while True:
+            name = f"{file}.before-split" + (f"-{number}" if number > 1 else "")
+
+            if not os.path.exists(self.path(name)):
+                write_private(self.path(name), content)
+                return name
+
+            with open(self.path(name), "rb") as handle:
+                if handle.read() == content:
+                    return name
+
+            number += 1
+
+    def read_files(self):
+        """Read all files as they are."""
         self.stamps = self.stamps_now()
         self.broken = ""
         self.switches = {}
@@ -512,12 +617,24 @@ class Config:
         return found
 
     def load_lines(self, file):
-        """Read one of the files about routers and access points."""
+        """Read one of the files about routers and access points.
+
+        When every device has one of its own, all of them are read.
+        """
         found = {}
+
+        for place in self.places(file):
+            self.load_place(place, found)
+
+        return found
+
+    def load_place(self, place, found):
+        """Read one file, and add its lines to those that were FOUND."""
+        file, owner = owner_of(place)
         group = ""
 
-        for number, text in enumerate(self.lines(file), 1):
-            where = f"{file} line {number}"
+        for number, text in enumerate(self.lines(place), 1):
+            where = f"{place} line {number}"
 
             if not text.strip() or text.strip().startswith("#"):
                 continue
@@ -525,16 +642,22 @@ class Config:
             if file == "firewall.conf" and heading(text):
                 group = heading(text)
 
+                if owner:
+                    raise ConfigError(f"{where}: this file is for {owner} only, groups like [{group}] are in {file}")
+
                 if group in self.fw_groups:
                     raise ConfigError(f"{where}: the group {group} is there twice")
 
                 self.fw_groups.append(group)
                 continue
 
-            line = read_line(file, text, where, group)
+            line = read_line(place, text, where, group)
 
             if line.key in found:
                 raise ConfigError(f"{where}: {line.key} is there twice")
+
+            if line.place != place:
+                raise ConfigError(f"{where}: {line.key} is for {line.device}, so it belongs in {line.place}")
 
             # A member of a tunnel with a public key is no device here
             devices = [line.device] if line.device and not line["key"] else []
@@ -547,8 +670,6 @@ class Config:
                     raise ConfigError(f"{where}: {name} is no device with type={' or type='.join(kinds)} in switches.conf")
 
             found[line.key] = line
-
-        return found
 
     def of_kind(self, kind, device=None):
         """Return the lines of a kind, or those that are for one device."""
@@ -727,24 +848,30 @@ class Config:
     def store_all(self, files):
         """Do that with several files, by their name: all of them or none."""
         with locked("files"):
-            if self.stamps_now() != self.stamps:
-                self.sync()
-                raise ConfigError("the files were changed meanwhile, by another netconfig or an editor. They are read again now, NOTHING was written: look, and do it once more")
+            if self.stamps_now() == self.stamps:
+                self.write_files(files)
+                return
 
-            self.write_files(files)
+        # Not while the files are locked: this may have to write some itself
+        self.sync()
+        raise ConfigError("the files were changed meanwhile, by another netconfig or an editor. They are read again now, NOTHING was written: look, and do it once more")
 
     def write_files(self, files):
-        """Write files that nobody else is writing."""
+        """Write files that nobody else is writing, None removes one."""
         old = {name: self.lines(name) if os.path.exists(self.path(name)) else None for name in files}
 
         # A full disk is noticed before the first of them is another one
-        staged = {name: stage_private(self.path(name), "\n".join(lines) + "\n") for name, lines in files.items()}
+        staged = {name: stage_private(self.path(name), "\n".join(lines) + "\n") for name, lines in files.items() if lines is not None}
 
         try:
             for name, new in staged.items():
                 os.replace(new, self.path(name))
 
-            self.load()
+            for name in files:
+                if name not in staged and old[name] is not None:
+                    os.unlink(self.path(name))
+
+            self.read_files()
         except (ConfigError, OSError):
             for name, lines in old.items():
                 if lines is not None:
@@ -752,7 +879,11 @@ class Config:
                 elif os.path.exists(self.path(name)):
                     os.unlink(self.path(name))
 
-            self.load()
+            for new in staged.values():
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(new)
+
+            self.read_files()
             raise
 
     def put_line(self, name, head, key, text):
@@ -773,17 +904,17 @@ class Config:
         self.store(name, lines + list(left.values()))
 
     @staticmethod
-    def keys(file, lines):
+    def keys(place, lines):
         """Return the full name of every line, empty for one that has none."""
         found = []
         group = ""
 
         for text in lines:
-            if file == "firewall.conf" and heading(text):
+            if place == "firewall.conf" and heading(text):
                 group = heading(text)
                 found.append("")
             else:
-                found.append("" if text.strip().startswith("#") else key_of(text, group))
+                found.append("" if text.strip().startswith("#") else key_of(text, group, place))
 
         return found
 
@@ -793,12 +924,12 @@ class Config:
             self.rename_object(line, old)
             return
 
-        file = KINDS[line.kind].file
+        place = line.place
         check_line(line, line.key)
-        lines = self.lines(file) or head_of(file).splitlines()
-        keys = self.keys(file, lines)
+        lines = self.lines(place) or head_of(place).splitlines()
+        keys = self.keys(place, lines)
 
-        if old and old != line.key and line.key in self.lines_of[file]:
+        if old and old != line.key and line.key in self.lines_of[KINDS[line.kind].file]:
             raise ConfigError(f"{line.key} is there already")
 
         if (old or line.key) in keys:
@@ -806,7 +937,7 @@ class Config:
         else:
             lines.insert(self.end_of(lines, line.group), line.write())
 
-        self.store(file, lines)
+        self.store(place, lines)
 
     @staticmethod
     def end_of(lines, group):
@@ -829,21 +960,21 @@ class Config:
 
     def drop(self, line):
         """Remove a line about a router."""
-        file = KINDS[line.kind].file
-        lines = self.lines(file)
-        self.store(file, [text for text, key in zip(lines, self.keys(file, lines)) if key != line.key])
+        place = line.place
+        lines = self.lines(place)
+        self.store(place, [text for text, key in zip(lines, self.keys(place, lines)) if key != line.key])
 
     def swap(self, one, other):
         """Let two lines of a file change places."""
         if one.group != other.group:
             raise ConfigError("the rules of a device come before those of its groups")
 
-        file = KINDS[one.kind].file
-        lines = self.lines(file)
-        keys = self.keys(file, lines)
+        place = one.place
+        lines = self.lines(place)
+        keys = self.keys(place, lines)
         places = [keys.index(line.key) for line in (one, other)]
         lines[places[0]], lines[places[1]] = lines[places[1]], lines[places[0]]
-        self.store(file, lines)
+        self.store(place, lines)
 
     def put_beside(self, line, other, below=True):
         """Put a line next to another one; one that is there already moves.
@@ -854,19 +985,19 @@ class Config:
             raise ConfigError("the rules of a device come before those of its groups")
 
         check_line(line, line.key)
-        file = KINDS[line.kind].file
-        lines = self.lines(file)
-        keys = self.keys(file, lines)
+        place = line.place
+        lines = self.lines(place)
+        keys = self.keys(place, lines)
 
         if line.key == other.key or other.key not in keys:
             raise ConfigError(f"{other.key} is no place for it")
 
         if line.key in keys:
-            place = keys.index(line.key)
-            del lines[place], keys[place]
+            index = keys.index(line.key)
+            del lines[index], keys[index]
 
         lines.insert(keys.index(other.key) + bool(below), line.write())
-        self.store(file, lines)
+        self.store(place, lines)
 
     def rename_object(self, line, old):
         """Write a name for addresses, services or times that was OLD before.
@@ -880,10 +1011,11 @@ class Config:
 
         files = {}
 
-        for file in (KINDS[line.kind].file, "firewall.conf"):
-            lines = self.lines(file)
+        for place in (KINDS[line.kind].file, *self.places("firewall.conf")):
+            file = owner_of(place)[0]
+            lines = self.lines(place)
 
-            for index, key in enumerate(self.keys(file, lines)):
+            for index, key in enumerate(self.keys(place, lines)):
                 one = line if file != "firewall.conf" and key == old else self.lines_of[file].get(key)
 
                 if not one:
@@ -898,9 +1030,9 @@ class Config:
                 if one is line or options != one.options:
                     lines[index] = Line(one.kind, one.key, options, one.text).write()
 
-            files[file] = lines
+            files[place] = lines
 
-        self.store_all({file: lines for file, lines in files.items() if lines != self.lines(file)})
+        self.store_all({place: lines for place, lines in files.items() if lines != self.lines(place)})
 
     def put_fw(self, name, groups):
         """Set the groups of firewall rules of a device; new ones are made."""
@@ -1048,20 +1180,26 @@ class Config:
 
         files["ports.conf"] = ports
 
-        for file in FILES:
-            lines = self.lines(file)
+        for place in [place for file in FILES for place in self.places(file)]:
+            file, owner = owner_of(place)
+            lines = self.lines(place)
 
-            for index, key in enumerate(self.keys(file, lines)):
+            for index, key in enumerate(self.keys(place, lines)):
                 line = self.lines_of[file].get(key)
                 changed = self.with_device(line, old, new) if line else None
 
-                if changed != line:
+                # In the file of a device its name is mostly not on the line
+                if changed != line and (changed.write() != line.write() or lines[index].split()[0] == key):
                     lines[index] = changed.write()
 
-            files[file] = lines
+            if owner == old:
+                files[place] = None
+                place = place_of(file, new)
+
+            files[place] = lines
 
         # Those that do not have it stay as they are
-        self.store_all({name: lines for name, lines in files.items() if lines != self.lines(name)})
+        self.store_all({name: lines for name, lines in files.items() if lines is None or lines != self.lines(name)})
 
     def put_location(self, name, location):
         """Set where a switch is; an empty text removes it."""

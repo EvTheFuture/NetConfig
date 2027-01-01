@@ -1,7 +1,7 @@
 """The rules of a firewall as a table: one rule in a row, one thing in a cell.
 
 A cell has objects in it: zones, names for addresses, services and times, or
-plain values. The table is another way to look at firewall.conf, nothing more:
+plain values. The table is another way to look at the files, nothing more:
 what a cell gets is written as the usual fields of the line.
 """
 

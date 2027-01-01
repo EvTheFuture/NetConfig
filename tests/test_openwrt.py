@@ -190,9 +190,9 @@ class Devices(Case):
         self.assertEqual((plan.errors, plan.steps), ([], []))
 
         # Once more takes nothing twice
-        before = self.config.lines("firewall.conf")
+        before = self.config.lines("firewall/gw.conf")
         self.work.import_switch("gw", "")
-        self.assertEqual(self.config.lines("firewall.conf"), before)
+        self.assertEqual(self.config.lines("firewall/gw.conf"), before)
 
     def test_import_of_all(self):
         self.vlans()
@@ -205,7 +205,7 @@ class Devices(Case):
         self.work.put_secret("wifi:guest", "correct horse")
         self.apply()
 
-        for file in ("networks.conf", "wifi.conf", "wireguard.conf", "firewall.conf", "ports.conf", "vlans.conf"):
+        for file in ("networks.conf", "wifi.conf", "wireguard.conf", "firewall/gw.conf", "ports.conf", "vlans.conf"):
             os.unlink(self.config.path(file)) if os.path.exists(self.config.path(file)) and file != "vlans.conf" else None
 
         self.config.load()

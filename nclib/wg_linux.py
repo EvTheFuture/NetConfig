@@ -302,7 +302,7 @@ class Tunnels:
         elif now and now.kind != "wireguard":
             self.wrong(line, f"there is an interface {name} already that is no tunnel, interface= gives it another name")
         elif other and other["address"] != "other":
-            self.wrong(line, f"{name} has a line in interfaces.conf too. One is enough: remove that one (Only forget it here), its address is set by this one")
+            self.wrong(line, f"{name} has a line in {other.place} too. One is enough: remove that one (Only forget it here), its address is set by this one")
         elif not self.facts["tools"]:
             self.wrong(line, "WireGuard is not installed there (apk add wireguard-tools, or apt install wireguard-tools)")
         elif now and conf is None:

@@ -250,7 +250,7 @@ class OnAHost(test_interfaces.Case):
 
         for text, wrong in (
             ("eth1/vm address=10.0.96.1/24", "that is no tunnel"),
-            ("wg0/vm address=10.0.90.2/24", "a line in interfaces.conf too"),
+            ("wg0/vm address=10.0.90.2/24", "a line in interfaces/vm.conf too"),
         ):
             with self.subTest(text=text):
                 self.tunnel(text)

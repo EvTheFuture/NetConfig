@@ -423,6 +423,9 @@ class Switches(Web, unittest.TestCase):
         self.bad(409, "vlans.conf line 2", "/api/file", {**file, "text": "[home]\nfoo\n"})
         self.assertEqual(self.good("/api/file?name=vlans.conf"), file)
 
+        # No way out of the directory
+        self.bad(404, "no such", "/api/file?name=firewall/../web-users")
+
         # A mistake made in an editor is told, and can be put right here
         self.write("vlans.conf", "[home]\nfoo\n")
         self.assertIn("vlans.conf line 2", self.good("/api/state")["broken"])

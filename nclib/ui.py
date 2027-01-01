@@ -19,7 +19,7 @@ from .drivers import driver_of, labels, user_of
 from .grid import first_untagged
 from .grid_page import GridPage
 from .known import ALONE, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
-from .lines import ROUTERS, head_of
+from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
 from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
 from .move import Move, place_now, read_target, stopped
 from .pages import RouterPages
@@ -657,8 +657,10 @@ class Screen:
             except OSError as error:
                 self.note = f"the editor did not start: {error}"
 
+        told = len(self.work.config.told)
         self.work.config.load()
         self.work.load_cache()
+        self.note = "; ".join(self.work.config.told[told:]) or self.note
 
 
 class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
@@ -666,6 +668,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
 
     def __init__(self, window, desk):
         super().__init__(window, desk)
+        self.note = "; ".join(self.work.config.told)
         self.marks = set()
         self.chosen = 0
 
@@ -1151,25 +1154,48 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.work.copy_ports(source, name, several)
             self.note = f"{name} has the ports of {source} in the files: Enter or t changes them, u deploys them" + (f". {missed}" if missed else "")
 
-    def edit(self):
-        """Ask which file to edit."""
+    def edit(self, name=None):
+        """Ask which file to edit; NAME is the device that is chosen now."""
         files = [
             ("s  the switches", "switches.conf", SWITCHES_HEAD),
             ("v  the VLAN groups", "vlans.conf", VLANS_HEAD),
             ("p  the ports", "ports.conf", PORTS_HEAD),
             ("n  the networks", "networks.conf", head_of("networks.conf")),
-            ("i  the interfaces of Linux hosts", "interfaces.conf", head_of("interfaces.conf")),
+            ("i  the interfaces of Linux hosts", "interfaces.conf", ""),
             ("w  the WiFi networks and radios", "wifi.conf", head_of("wifi.conf")),
             ("g  WireGuard", "wireguard.conf", head_of("wireguard.conf")),
-            ("f  the firewall", "firewall.conf", head_of("firewall.conf")),
+            ("f  the firewall", "firewall.conf", ""),
             ("a  the names for addresses", "addresses.conf", head_of("addresses.conf")),
             ("r  the names for services", "services.conf", head_of("services.conf")),
             ("t  the names for times", "times.conf", head_of("times.conf")),
         ]
         chosen = self.choose("Edit", [text for text, _, _ in files], keys="".join(text[0] for text, _, _ in files))
 
+        if chosen is None:
+            return
+
+        file, head = files[chosen][1:]
+
+        if file in OWN_INTRO:
+            self.edit_own(file, name)
+        else:
+            self.edit_file(file, head)
+
+    def edit_own(self, file, name):
+        """Ask whose file to edit, where every device has one of its own."""
+        heads = {place: head for place, head in self.work.config.heads().items() if owner_of(place)[0] == file}
+        places = list(heads)
+
+        if not places:
+            self.note = "there is no Linux host yet: a adds one"
+            return
+
+        rows = [owner_of(place)[1] or "The groups, for several devices" for place in places]
+        now = place_of(file, name) if name else ""
+        chosen = self.choose("Edit the file of", rows, places.index(now) if now in places else 0)
+
         if chosen is not None:
-            self.edit_file(*files[chosen][1:])
+            self.edit_file(places[chosen], heads[places[chosen]])
 
     def ports(self, stack):
         """The page with the ports of a stack."""
@@ -1402,7 +1428,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "l":
             self.logins(row[1] if row and row[0] == "switch" else None)
         elif key == "e":
-            self.edit()
+            self.edit(row[1] if row and row[0] == "switch" else None)
         elif key == "?":
             self.show("Keys", KEYS.splitlines())
         elif key == "enter" and row:

@@ -356,7 +356,7 @@ REMOVE = Field("remove", "Remove it", "it goes from the device", choices=YES)
 IGNORED = ("interface", "tunnel")
 
 KINDS = {
-    "interface": Kind("Interfaces", "interface", "interfaces.conf", "DEVICE/NAME", [
+    "interface": Kind("Interfaces", "interface", "interfaces.conf", "NAME", [
         Field("type", "Type", "empty for one that is there, like a card; a bridge, a VLAN or a dummy is made", choices=("bridge", "vlan", "dummy")),
         Field("ports", "Ports", "of a bridge: the interfaces in it, like eth1,eth0.30. They have no address of their own", is_words),
         Field("parent", "On interface", "of a VLAN: the interface its tagged frames are on, like eth0", is_word),
@@ -414,7 +414,7 @@ KINDS = {
         Field("start", "Starts", "on a Linux host. no: only by hand. yes: when the host starts. Empty: as the host has it", choices=("yes", "no")),
         IGNORE,
     ]),
-    "zone": Kind("Zones", "zone", "firewall.conf", "DEVICE/zone/NAME", [
+    "zone": Kind("Zones", "zone", "firewall.conf", "zone/NAME", [
         Field("networks", "Networks", "of OpenWrt that are in it, with commas", is_words),
         Field("interfaces", "Interfaces", "that are in it, like eth0 or wg*; on a Linux host * is all that are in no other zone", is_interfaces),
         Field("input", "To the router", "what is not in a rule", choices=POLICIES, needed=True),
@@ -423,11 +423,11 @@ KINDS = {
         Field("masq", "NAT", "for the way to the internet", choices=YES),
         Field("mss", "Fit the MSS", "for the internet and tunnels", choices=YES),
     ]),
-    "forward": Kind("Forwards", "forward between zones", "firewall.conf", "DEVICE/forward/NAME", [
+    "forward": Kind("Forwards", "forward between zones", "firewall.conf", "forward/NAME", [
         Field("from", "From zone", "it may open connections", is_word, needed=True),
         Field("to", "To zone", "", is_word, needed=True),
     ]),
-    "rule": Kind("Rules", "rule", "firewall.conf", "DEVICE/rule/NAME", [
+    "rule": Kind("Rules", "rule", "firewall.conf", "rule/NAME", [
         Field("do", "Do", "", choices=POLICIES, needed=True),
         Field("from", "From zone", "any for every zone, router for the device itself", is_words, needed=True),
         Field("to", "To zone", "router for the device itself, any for every zone", is_words, needed=True),
@@ -449,7 +449,7 @@ KINDS = {
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
-    "redirect": Kind("Port forwards", "port forward", "firewall.conf", "DEVICE/redirect/NAME", [
+    "redirect": Kind("Port forwards", "port forward", "firewall.conf", "redirect/NAME", [
         Field("from", "From zone", "mostly wan; on a Linux host router is for what it asks itself", is_word, needed=True),
         Field("proto", "Protocol", "empty for tcp,udp", is_protocols),
         Field("port", "Port", "outside, like 443 or 8000-8010", is_ports),
@@ -464,7 +464,7 @@ KINDS = {
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
-    "nat": Kind("NAT rules", "NAT rule", "firewall.conf", "DEVICE/nat/NAME", [
+    "nat": Kind("NAT rules", "NAT rule", "firewall.conf", "nat/NAME", [
         Field("do", "Do", "masquerade: the address of the interface it leaves by; snat: that of address=; keep: no NAT", choices=NATS, needed=True),
         Field("to", "To zone", "that the packets leave to", is_word, needed=True),
         Field("address", "New address", "for snat: what the others see it come from", is_ip),
@@ -479,7 +479,7 @@ KINDS = {
         Field("name", "Name there", "when it is not NAME", is_label),
         Field("off", "Switched off", "it stays there, but does nothing", choices=YES),
     ]),
-    "mark": Kind("Marks", "mark", "firewall.conf", "DEVICE/mark/NAME", [
+    "mark": Kind("Marks", "mark", "firewall.conf", "mark/NAME", [
         Field("set", "Set the mark", "a number like 11 or 0x10; 0x10/0xff changes only the bits of 0xff", is_mark, needed=True),
         Field("from", "From zone", "any for every zone, router for what the device sends itself", is_words, needed=True),
         Field("to", "To zone", "empty: before the way is chosen, so that a route can depend on it. With a zone it is after that", is_words),
@@ -513,19 +513,41 @@ INTRO = {
     "networks.conf": "The networks of routers: the address in a VLAN, and what DHCP gives there.",
     "wifi.conf": "The WiFi networks, and the radios of the access points. Passwords are not here,\n# they are kept encrypted.",
     "wireguard.conf": "The members of WireGuard tunnels: devices of switches.conf, and others by their\n# public key. The devices of a tunnel are peers of each other.",
-    "addresses.conf": "Names for hosts and networks: @NAME in src=, dst= and host= of firewall.conf.\n# The name of a device of switches.conf is one too.",
-    "services.conf": "Names for services: @NAME in service= of firewall.conf.",
-    "times.conf": "Names for times: @NAME in time= of firewall.conf. A time over midnight, like\n# fri/22:00-06:00, belongs to the day it begins on.",
-    "firewall.conf": "The firewalls. The first rule that fits decides, from the top to the bottom.\n# Of the marks all that fit are set, the last one stays.\n#\n# Lines under a heading [GROUP] have no DEVICE/ in front, like rule/ssh. Every\n# device with fw=GROUP in switches.conf gets them, after its own lines. Its own\n# line with the same name takes the place of that of the group.",
+    "addresses.conf": "Names for hosts and networks: @NAME in src=, dst= and host= of the firewall.\n# The name of a device of switches.conf is one too.",
+    "services.conf": "Names for services: @NAME in service= of the firewall.",
+    "times.conf": "Names for times: @NAME in time= of the firewall. A time over midnight, like\n# fri/22:00-06:00, belongs to the day it begins on.",
+    "firewall.conf": "The firewall rules that several devices share. Those of one device are in\n# firewall/DEVICE.conf.\n#\n# Lines stand under a heading [GROUP]. Every device with fw=GROUP in\n# switches.conf gets them, after its own lines. Its own line with the same name\n# takes the place of that of the group.\n#\n# The first rule that fits decides, from the top to the bottom. Of the marks\n# all that fit are set, the last one stays.",
 }
 
+# The files of which every device has one of its own, FILE/DEVICE.conf, and what
+# that one starts with. Only the firewall has lines for several devices too,
+# those are in the file itself
+OWN_INTRO = {
+    "interfaces.conf": "The interfaces of the Linux host that this file is called after: cards, VLANs\n# on them, bridges and others.",
+    "firewall.conf": "The firewall of the device that this file is called after. The first rule that\n# fits decides, from the top to the bottom. Of the marks all that fit are set,\n# the last one stays.\n#\n# The rules of its groups, those of fw= in switches.conf, come after these. They\n# are in firewall.conf.",
+}
+
+# How such a file began when all devices were in it
+OPENING = {"interfaces.conf": "# The interfaces of Linux hosts", "firewall.conf": "# The firewalls."}
 
 NAME_FILES = {KINDS[kind].file: kind for kind in NAMES}
 
 
-def head_of(file):
+def place_of(file, device=""):
+    """Return the name of the file that has the lines of a device."""
+    return f"{file.removesuffix('.conf')}/{device}.conf" if device and file in OWN_INTRO else file
+
+
+def owner_of(place):
+    """Return the file that a place stands for, and the device it is for."""
+    directory, slash, name = place.partition("/")
+    return (f"{directory}.conf", name.removesuffix(".conf")) if slash else (place, "")
+
+
+def head_of(place):
     """Return the comment that a new file starts with."""
-    text = f"# {INTRO[file]}\n" + ("" if file in NAME_FILES else "# What is on a device and not here is left alone.\n") + "#\n"
+    file, device = owner_of(place)
+    text = f"# {OWN_INTRO[file] if device else INTRO[file]}\n" + ("" if file in NAME_FILES else "#\n# What is on a device and not here is left alone.\n" if file in OWN_INTRO else "# What is on a device and not here is left alone.\n") + "#\n"
 
     for kind in KINDS.values():
         if kind.file == file:
@@ -575,6 +597,11 @@ class Line:
         return self.parts[0][1:-1] if self.parts[0].startswith("[") else ""
 
     @property
+    def place(self):
+        """The name of the file that it is in."""
+        return place_of(KINDS[self.kind].file, self.device)
+
+    @property
     def front(self):
         """What its name starts with, the same for lines that can be sorted."""
         return self.key[:len(self.key) - len(self.name)]
@@ -601,7 +628,8 @@ class Line:
 
     def write(self):
         """Return the line as it is written."""
-        words = [f"{self.key.removeprefix(f'[{self.group}]/'):<20}"]
+        front = f"[{self.group}]/" if self.group else f"{self.device}/" if KINDS[self.kind].file in OWN_INTRO else ""
+        words = [f"{self.key.removeprefix(front):<20}"]
 
         for name, value in self.options.items():
             if value:
@@ -651,9 +679,15 @@ def kind_of(file, key):
     return None
 
 
-def key_of(text, group=""):
-    """Return the full name of a line, with the group it stands in."""
+def key_of(text, group="", place=""):
+    """Return the full name of a line, with the group or device it is for."""
     key = next(iter(text.split()), "")
+    file, device = owner_of(place)
+
+    # With the device in front it is good too
+    if device and key and not kind_of(file, key):
+        return f"{device}/{key}"
+
     return f"[{group}]/{key}" if group and key else key
 
 
@@ -663,15 +697,16 @@ def heading(text):
     return match.group(1) if match else None
 
 
-def read_line(file, text, where, group=""):
+def read_line(place, text, where, group=""):
     """Return a line of a file; GROUP is the heading it stands under."""
-    key, _, rest = text.strip().partition(" ")
-    key = key_of(key, group)
+    short, _, rest = text.strip().partition(" ")
+    file, device = owner_of(place)
+    key = key_of(short, group, place)
     kind = kind_of(file, key)
 
     if not kind:
         names = " or ".join(one.name for one in KINDS.values() if one.file == file)
-        raise ConfigError(f"{where}: {key!r} is not {names}")
+        raise ConfigError(f"{where}: {short!r} is not {names}")
 
     options = {}
 

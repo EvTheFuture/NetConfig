@@ -3,11 +3,11 @@
 import re
 
 from .. import policy, view
-from ..config import PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan
+from ..config import GroupVlan
 from ..drivers import labels, user_of
 from ..grid import Grid, first_untagged
 from ..known import closed, free_cards, gateway_entries, group_entries, jump_entries, location_entries, management_entries, radios, suggest, takes_many, value_of
-from ..lines import FILES, FIREWALL, KINDS, YES, Line, can_ignore, head_of
+from ..lines import FIREWALL, KINDS, YES, Line, can_ignore
 from ..model import TAGGED, UNTAGGED, ConfigError
 from ..move import can_move, place_now
 from ..pages import FRESH, front_of, fw_entries, menu_of
@@ -17,8 +17,6 @@ SEVERITY = {view.PLAIN: 0, view.GOOD: 0, view.WARN: 1, view.BAD: 2}
 
 # Words that name a key of the full screen, the page has buttons for them
 HINTS_RE = re.compile(r" \([a-zA-Z] [^()]*\)")
-
-FILE_HEADS = {"switches.conf": SWITCHES_HEAD, "vlans.conf": VLANS_HEAD, "ports.conf": PORTS_HEAD, **{file: head_of(file) for file in FILES}}
 
 
 def without_keys(text):
@@ -125,7 +123,7 @@ def state(desk):
         "locations": location_entries(config),
         "jobs": [job_summary(job) for job in desk.jobs],
         "logins": {"usable": work.logins.usable, "exists": work.logins.exists, "open": work.logins.is_open},
-        "files": list(FILE_HEADS),
+        "files": list(config.heads()),
         "kinds": [{"kind": kind, "text": text} for kind, text in labels().items()],
     }
 

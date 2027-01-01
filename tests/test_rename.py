@@ -31,7 +31,9 @@ FILES = {
     "wifi.conf": "ap1       ssid=ap1 vlan=20 security=open on=ap10,ap1\nguest     ssid=Guest vlan=20 security=open on=all\nap1/5g    channel=36\n",
     "wireguard.conf": "wg0/ap1    address=10.0.99.1/24 port=51820\nwg0/phone  key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= via=ap1,ap10 address=10.0.99.3/32\nwg1/ap1    key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= address=10.0.98.3/32\nwg0/ap10   address=10.0.99.2/24\n",
     "addresses.conf": "aps    is=@ap1,@ap10,10.0.0.9\n",
-    "firewall.conf": "ap1/rule/ap1     do=accept from=any to=router src=!@ap1,@ap10 name=ap1\nap10/rule/x      do=accept from=any to=router src=@ap1\n\n[base]\nrule/ap1         do=accept from=any to=router dst=@aps\n",
+    "firewall/ap1.conf": "# ap1 itself\nrule/ap1     do=accept from=any to=router src=!@ap1,@ap10 name=ap1\nrule/y       do=drop   from=any to=router\nap1/rule/z   do=drop from=any to=any\n",
+    "firewall/ap10.conf": "rule/x      do=accept from=any to=router src=@ap1\n",
+    "firewall.conf": "[base]\nrule/ap1         do=accept from=any to=router dst=@aps\n",
 }
 
 # What is right after the rename. The alignment of lines that changed is that
@@ -44,7 +46,9 @@ AFTER = {
     "wifi.conf": "ap1 ssid=ap1 vlan=20 security=open on=ap10,attic\nguest ssid=Guest vlan=20 security=open on=all\nattic/5g channel=36\n",
     "wireguard.conf": FILES["wireguard.conf"].replace("wg0/ap1 ", "wg0/attic ").replace("via=ap1,", "via=attic,"),
     "addresses.conf": "aps is=@attic,@ap10,10.0.0.9\n",
-    "firewall.conf": "attic/rule/ap1 do=accept from=any to=router src=!@attic,@ap10 name=ap1\nap10/rule/x do=accept from=any to=router src=@attic\n\n[base]\nrule/ap1 do=accept from=any to=router dst=@aps\n",
+    "firewall/attic.conf": "# ap1 itself\nrule/ap1 do=accept from=any to=router src=!@attic,@ap10 name=ap1\nrule/y       do=drop   from=any to=router\nrule/z do=drop from=any to=any\n",
+    "firewall/ap10.conf": "rule/x do=accept from=any to=router src=@attic\n",
+    "firewall.conf": "[base]\nrule/ap1 do=accept from=any to=router dst=@aps\n",
 }
 
 
@@ -67,6 +71,8 @@ class Files(unittest.TestCase):
     def fill(self, files):
         """Write files."""
         for name, text in files.items():
+            os.makedirs(os.path.dirname(self.config.path(name)), exist_ok=True)
+
             with open(self.config.path(name), "w", encoding="utf-8") as handle:
                 handle.write(text)
 
@@ -74,15 +80,19 @@ class Files(unittest.TestCase):
         """Return all files as they are."""
         found = {}
 
-        for name in FILES:
-            with open(self.config.path(name), encoding="utf-8") as handle:
-                found[name] = handle.read()
+        for top, _, files in os.walk(self.config.directory):
+            for file in files:
+                path = os.path.join(top, file)
+
+                with open(path, encoding="utf-8") as handle:
+                    found[os.path.relpath(path, self.config.directory)] = handle.read()
 
         return found
 
     def test_every_file(self):
         self.config.rename_switch("ap1", "attic")
         texts = self.texts()
+        self.assertEqual(sorted(texts), sorted(AFTER))
 
         for name, text in AFTER.items():
             self.assertEqual(plain(texts[name]), plain(text), name)
@@ -91,9 +101,9 @@ class Files(unittest.TestCase):
         self.assertIn("ap10  10.0.0.6  type=openwrt via=root@ap1\n", texts["switches.conf"])
         self.assertEqual(list(Config().switches), ["attic", "ap10", "sw1"])
 
-        # And back again
+        # And back again, without the name that its own file did not need
         self.config.rename_switch("attic", "ap1")
-        self.assertEqual({name: plain(text) for name, text in self.texts().items()}, {name: plain(text) for name, text in FILES.items()})
+        self.assertEqual({name: plain(text) for name, text in self.texts().items()}, {name: plain(text.replace("ap1/rule/z", "rule/z")) for name, text in FILES.items()})
 
     def test_refused(self):
         for name, words in (("my ap", "letters"), ("", "letters"), ("a\n", "letters"), ("sw1", "switch sw1"), ("st1", "stack"), ("all", "every device"), ("aps", "addresses.conf")):
@@ -116,7 +126,7 @@ class Files(unittest.TestCase):
         self.config.rename_switch("ap1", "attic")
         texts = self.texts()
         self.assertEqual(texts["addresses.conf"], "ap1  is=10.0.0.77\naps  is=@ap1\n")
-        self.assertIn("src=!@ap1,@ap10", texts["firewall.conf"])
+        self.assertIn("src=!@ap1,@ap10", texts["firewall/attic.conf"])
 
     def test_disk_full_halfway(self):
         real, done = os.replace, []
