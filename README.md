@@ -40,8 +40,9 @@ cd NetConfig
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
 | `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
-| `u` | the same, then `d` deploys it, or `s` deploys it and saves it on the switch |
-| `s` | save on the switch what it runs now |
+| `u` | the same, then `d` deploys it, or `S` deploys it and saves it on the switch |
+| `S` | save on the switch what it runs now |
+| `s` | a [shell](#a-shell) on the OpenWrt device or Linux host |
 | `e` | edit the files |
 | `?` | every key |
 
@@ -78,6 +79,20 @@ progress and its time. `r` and `R` go there at once.
   for its turn is not started.
 
 The web page has the same: the button at the top, or `v`.
+
+## A shell
+
+`s` opens a shell on the OpenWrt device or the Linux host of the row, in the
+terminal that netconfig is in. `exit` or Ctrl-D comes back to the page.
+
+- It goes the same way as all the rest: the user of `user=`, a key of ssh or the
+  saved password, through the jump hosts of `via=`, and by another address when
+  the usual one does not answer.
+- It is the shell of that user. A Linux host with another user than root is not
+  made root by it.
+- Tasks go on meanwhile. One that needs a password waits until you are back.
+- netconfig does not know what you change there: `r` asks the device again.
+- A switch with only a web page has no shell, and says so.
 
 ## Another name
 
@@ -396,7 +411,7 @@ the other time.
   # OpenWrt: System, Scheduled Tasks
   0 4 * * * service system reload; service firewall reload
 
-  # Linux host: crontab of root, after s. It loads what was saved
+  # Linux host: crontab of root, after S. It loads what was saved
   0 4 * * * sh /etc/netconfig.d/load
   ```
 
@@ -459,15 +474,15 @@ nothing to change. **Do that first.** An interface that runs in another way than
 it written there.
 
 What sets the network when a host starts is found out by netconfig, and `i`
-shows it. A deploy changes what the host runs, `s` writes it down for the next
+shows it. A deploy changes what the host runs, `S` writes it down for the next
 start:
 
-| The host has | `s` writes |
+| The host has | `S` writes |
 |---|---|
 | `/etc/network/interfaces`, as Alpine, Debian and Proxmox have it | that file and those it names with `source`. Only the stanzas that have to be different; the rest stays letter by letter |
 | systemd-networkd | `/etc/systemd/network/05-netconfig-*` |
 | NetworkManager | `/etc/NetworkManager/system-connections/netconfig-*` |
-| something else | nothing, `s` refuses: a change is gone after a restart |
+| something else | nothing, `S` refuses: a change is gone after a restart |
 
 - **The host takes a change back by itself** when netconfig does not get there
   again, just like a change of the firewall below. Both are made together and
@@ -511,7 +526,7 @@ vpn/office    address=10.0.99.2/24 key=PUBLICKEY routes=10.0.50.0/24 keepalive=2
 vpn/phone     address=10.0.99.10/24 key=PUBLICKEY via=vm1
 ```
 
-- `s` writes `/etc/wireguard/NAME.conf`, as wg-quick has it, NAME being that of
+- `S` writes `/etc/wireguard/NAME.conf`, as wg-quick has it, NAME being that of
   `interface=`. Only the rows that have to be different are written: `PostUp`,
   `Table`, `DNS`, preshared keys and comments stay.
 - **Private and preshared keys never leave the host.** netconfig only sees where
@@ -539,7 +554,7 @@ vpn/phone     address=10.0.99.10/24 key=PUBLICKEY via=vm1
 - The table is replaced as a whole or not at all. When netconfig does not get
   to the host again with a new connection, **the host takes the change back by
   itself** after two minutes. Connections that are open stay open.
-- `s` saves: `/etc/netconfig.d/firewall.nft`, and a service `netconfig-fw` that
+- `S` saves: `/etc/netconfig.d/firewall.nft`, and a service `netconfig-fw` that
   loads it when the host starts (OpenRC or systemd). Until then a restart
   leaves the host without these rules.
 - Only here: `from=router` for port forwards, marks by `user=` or `cgroup=` of
@@ -572,7 +587,7 @@ After that:
 
 1. `p` shows the lines, `u` loads them next to the rules of iptables. A packet
    has to pass both, so nothing opens that was closed.
-2. When all works, `s` saves them.
+2. When all works, `S` saves them.
 3. Take the rules out of the script that loads them, and out of iptables. If
    the script also sets routes, `ip rule` or other things, those have to stay in
    it: netconfig has no words for them.
@@ -608,7 +623,7 @@ that is mounted over `/etc/config`:
    takes the change back by itself**.
 
 Without saving, the flash still has the old settings: a restart goes back to
-them. `s` writes the copy to the flash. Until then LuCI and `uci` work on the
+them. `S` writes the copy to the flash. Until then LuCI and `uci` work on the
 copy too, so **what you change there is lost with a restart as well**, and an
 upgrade should wait. SAVED is always known: it is compared on the device.
 
@@ -967,7 +982,7 @@ where that is still to do, also after a change on the web page of the switch:
 | `?` | it was never saved from here, so it is not known |
 
 Omada and Netgear switches do not tell this themselves: netconfig compares. A change that was
-made and saved on the web page shows `NO` too, until `s` here. Compared are
+made and saved on the web page shows `NO` too, until `S` here. Compared are
 VLANs, PVIDs, the management VLAN, LAGs, port settings, IGMP snooping,
 mirroring, loop prevention and the description of the device, each time the
 switch is asked. The address, QoS and the other settings are not.

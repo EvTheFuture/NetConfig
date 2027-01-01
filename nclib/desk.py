@@ -37,7 +37,7 @@ KEPT = 30
 SHARED = ("passwords", "secrets", "states", "asked", "failed", "taken", "seen")
 
 # These only look, so they can be stopped at any time
-LOOKING = ("changes", "compare", "refresh")
+LOOKING = ("changes", "compare", "refresh", "shell")
 
 # Stands for no value, where None is one
 NOTHING = object()
@@ -98,6 +98,9 @@ class Job:
 
         # Of the file for a phone: its QR code, as rows of 0 and 1
         self.picture = []
+
+        # Of a shell: the driver that is logged in, for who opens the shell
+        self.way = None
 
         # The devices with something that can be ignored, among the changes
         self.ignorable = []
@@ -500,6 +503,14 @@ class Desk:
         """Let switches save what they run."""
         return self.start("save", f"Save on {', '.join(names)}", names, save_all, names)
 
+    def shell(self, name):
+        """Find the way to a device, for a shell there."""
+        # Before the task: this is known without asking it
+        self.work.check_terminal(name)
+
+        # It needs the device not for itself, so it waits for nobody
+        return self.start("shell", f"Shell on {name}", [], find_way, name)
+
     def back_up(self, names):
         """Make a backup of switches now."""
         return self.start("backup", f"Back up {names[0] if len(names) == 1 else f'{len(names)} switches'}", names, back_up, names)
@@ -691,6 +702,12 @@ def save_all(work, job, names):
 
         job.say(f"{name}: saved", view.GOOD)
         job.done_with(name)
+
+
+def find_way(work, job, name):
+    """Log in to a device, the shell itself is opened by the full screen."""
+    job.say(f"connecting to {name}...")
+    job.way = work.way_in(name)
 
 
 def import_one(work, job, name, group):

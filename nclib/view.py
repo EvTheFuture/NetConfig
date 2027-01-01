@@ -65,7 +65,7 @@ def switch_status(work, name):
         return BAD, plan.errors[0]
 
     _, differ = work.saved(name)
-    unsaved = f"NOT SAVED on the switch: {', '.join(differ)} (s saves)" if differ else ""
+    unsaved = f"NOT SAVED on the switch: {', '.join(differ)} (S saves)" if differ else ""
 
     if plan.steps:
         words = f"{unsaved}; " if unsaved else ""
@@ -123,7 +123,7 @@ def overview(work):
                 why += f"; reached by {other.text}"
 
             if state and work.saved(switch.name)[0] is None:
-                why += "; it is not known if the switch saved its settings (s saves)"
+                why += "; it is not known if the switch saved its settings (S saves)"
 
             rows.append(("switch", switch.name, text, colour, why))
 

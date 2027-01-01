@@ -12,7 +12,7 @@ import time
 from . import uci
 from .backups import KEEP, Backups, Locked, compare, file_name
 from .config import GroupVlan, Port, locked, number_list, parse_use, split_unique, stamp_of, state_dir, write_private
-from .drivers import driver_of, port_of, user_of
+from .drivers import driver_of, label_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line, can_ignore
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
@@ -155,8 +155,11 @@ class Work:
         """Return the route a switch was last reached by, not the usual one."""
         return next((route for route in self.config.switches[name].routes[1:] if route.name == self.taken.get(name)), None)
 
-    def reach(self, name):
+    def reach(self, name, terminal=False):
         """Find a way to a switch, and return its driver before the login.
+
+        With TERMINAL it is for a shell of the user only, which needs no more
+        rights there than the user has.
 
         With more than one route the first that answers is taken: the one that
         worked last, then the others in the order of the line.
@@ -185,6 +188,9 @@ class Work:
 
                 driver = driver_of(switch)(there)
                 driver.through = tunnel
+
+                if terminal:
+                    driver.shell = driver.PLAIN
 
                 # Only reading can be stopped at any place
                 if self.reading and self.patience:
@@ -275,9 +281,30 @@ class Work:
         driver.held = held
         return driver
 
-    def enter(self, name):
-        """Reach a switch and log in to it."""
-        driver = self.reach(name)
+    def check_terminal(self, name):
+        """Refuse a device that has no shell."""
+        switch = self.config.switches[name]
+
+        if not hasattr(driver_of(switch), "terminal"):
+            raise ConfigError(f"{name} has no shell, netconfig reaches it by its web page only ({label_of(switch.kind)})")
+
+    def way_in(self, name):
+        """Return a driver whose terminal() gives the user a shell.
+
+        Nobody else is kept away from the device for it. Whoever takes the
+        driver closes its way with leave().
+        """
+        self.check_terminal(name)
+        self.reading = True
+
+        try:
+            return self.enter(name, True)
+        finally:
+            self.reading = False
+
+    def enter(self, name, terminal=False):
+        """Reach a switch and log in to it, TERMINAL is that of reach()."""
+        driver = self.reach(name, terminal)
 
         try:
             self.log_in(name, driver)
@@ -824,7 +851,7 @@ class Work:
                 self.keep_saved(name, state)
                 say(f"{name}: checked and saved")
             else:
-                say(f"{name}: checked, NOT saved on the switch (s saves)")
+                say(f"{name}: checked, NOT saved on the switch (S saves)")
 
             self.forget_removed(name)
         except SwitchError as error:

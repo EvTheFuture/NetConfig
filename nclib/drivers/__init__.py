@@ -32,6 +32,11 @@ use. When its through is set it connects to 127.0.0.1 and the port
 through.port instead, and calls through.ensure() before that. PORT is the port
 of the switch when the address has none, a number or a function of the switch.
 
+    terminal()         give the user a shell there, on the terminal of netconfig,
+                       and return when it is over; False when it did not work.
+                       Without this method there is no shell. PLAIN is then what
+                       shell is set to, as in ssh.SshDevice
+
 And these, for when a device is added:
 
     LABEL              what it is called in the list of kinds

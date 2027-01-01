@@ -3,7 +3,9 @@
 Every script is a connection of its own. Nothing is installed there.
 """
 
+import contextlib
 import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -13,6 +15,9 @@ from .patience import patiently
 from .routes import ANSWER_S, split_address
 
 TIMEOUT_S = 60
+
+# What ssh itself ends with when it failed, and not what ran there
+SSH_FAILED = 255
 
 
 def running(seconds):
@@ -61,8 +66,9 @@ class SshDevice:
     tick = None
     doing = ""
 
-    # What runs a script of its input there
-    shell = "sh -s"
+    # What runs a script of its input there, and the same without more rights
+    PLAIN = "sh -s"
+    shell = PLAIN
 
     # How long the device gets for a change, and waits to be reached
     settle_s = 6
@@ -78,8 +84,11 @@ class SshDevice:
 
     # The connection
 
-    def command(self, wait=10):
-        """Return the command that runs a script of its input there."""
+    def command(self, wait=10, terminal=False):
+        """Return the command that runs a script of its input there.
+
+        With TERMINAL it is for a user who types.
+        """
         host, port = split_address(self.switch.address)
 
         # A new host key is taken, a changed one is refused
@@ -99,7 +108,7 @@ class SshDevice:
         else:
             options += ["PreferredAuthentications=password,keyboard-interactive", "PubkeyAuthentication=no", "NumberOfPasswordPrompts=1"]
 
-        words = [os.environ.get("NETCONFIG_SSH") or "ssh", "-T"]
+        words = [os.environ.get("NETCONFIG_SSH") or "ssh", "-t" if terminal else "-T"]
 
         for option in options:
             words += ["-o", option]
@@ -114,11 +123,32 @@ class SshDevice:
         if self.switch.through:
             self.switch.through.ensure()
 
-        environment = dict(os.environ)
-
         # Read as a whole first: a program in it could take the rest of it
         if script:
             script = "main() {\n" + script + "\n}\nmain </dev/null\n"
+
+        with self.environment() as environment:
+            try:
+                words = [*self.command(wait), command or self.shell]
+                done = patiently(lambda: subprocess.run(words, input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True), timeout + 1, self.tick)
+            except FileNotFoundError as error:
+                raise SwitchError("ssh is not installed (apk add openssh-client)") from error
+            except (TimeoutError, subprocess.TimeoutExpired) as error:
+                raise SwitchError("no answer in time") from error
+
+        if done.returncode == SSH_FAILED:
+            raise self.refused(done.stderr.decode("utf-8", "replace"))
+
+        if done.returncode:
+            words = done.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise SwitchError(f"a script failed there: {words[-1] if words else done.returncode}")
+
+        return done.stdout
+
+    @contextlib.contextmanager
+    def environment(self):
+        """Give the environment for ssh, which has the password for it."""
+        environment = dict(os.environ)
 
         with tempfile.TemporaryDirectory(prefix="netconfig-") as directory:
             if self.password is not None:
@@ -131,22 +161,25 @@ class SshDevice:
 
                 environment.update({"SSH_ASKPASS": helper, "SSH_ASKPASS_REQUIRE": "force", "NETCONFIG_ASKPASS": self.password})
 
-            try:
-                words = [*self.command(wait), command or self.shell]
-                done = patiently(lambda: subprocess.run(words, input=script.encode("utf-8") or data, capture_output=True, timeout=timeout, check=False, env=environment, start_new_session=True), timeout + 1, self.tick)
-            except FileNotFoundError as error:
-                raise SwitchError("ssh is not installed (apk add openssh-client)") from error
-            except (TimeoutError, subprocess.TimeoutExpired) as error:
-                raise SwitchError("no answer in time") from error
+            yield environment
 
-        if done.returncode == 255:
-            raise self.refused(done.stderr.decode("utf-8", "replace"))
+    def terminal(self):
+        """Give the user a shell there, on the terminal of this program.
 
-        if done.returncode:
-            words = done.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise SwitchError(f"a script failed there: {words[-1] if words else done.returncode}")
+        Returns when it is over: False when ssh itself failed, which it told
+        on the terminal.
+        """
+        # Ctrl-C is for what runs there. A function is not inherited by ssh,
+        # as ignoring it would be
+        before = signal.signal(signal.SIGINT, lambda *_: None)
 
-        return done.stdout
+        try:
+            with self.environment() as environment:
+                return subprocess.run(self.command(terminal=True), check=False, env=environment).returncode != SSH_FAILED
+        except FileNotFoundError as error:
+            raise SwitchError("ssh is not installed (apk add openssh-client)") from error
+        finally:
+            signal.signal(signal.SIGINT, before)
 
     def refused(self, text):
         """Return the error for what ssh said."""

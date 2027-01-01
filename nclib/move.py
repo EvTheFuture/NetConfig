@@ -329,7 +329,7 @@ class Move:
             lines += ["", f"NOTE: no port with VLAN {target.vid} has a link now"]
 
         if changes and self.work.saved(self.name)[0] is not True:
-            lines += ["", "NOTE: not known to be saved. A power cycle would forget the VLANs too,", "s saves them before (Esc, then s)"]
+            lines += ["", "NOTE: not known to be saved. A power cycle would forget the VLANs too,", "S saves them before (Esc, then S)"]
 
         return lines, []
 
@@ -442,7 +442,7 @@ class Move:
                 work.keep_saved(name, state)
 
             self.step()
-            say(f"{name}: is at {self.target.host} in VLAN {self.target.vid}, checked" + (" and saved" if save else ", NOT saved on the switch (s saves)"))
+            say(f"{name}: is at {self.target.host} in VLAN {self.target.vid}, checked" + (" and saved" if save else ", NOT saved on the switch (S saves)"))
         except SwitchError as error:
             work.failed[name] = str(error)
             raise
@@ -507,7 +507,7 @@ class Move:
         found = self.find(driver, state, self.plug_s, lambda left: say(f"{words}, waiting {left} s"))
 
         if not found:
-            raise SwitchError(f"the switch is not reached at {target.host} in VLAN {target.vid}{self.why}. It should be there: go into that VLAN, then r asks it and s saves. NOTHING WAS SAVED, so a restart of the switch should bring back VLAN {state.management_vlan}")
+            raise SwitchError(f"the switch is not reached at {target.host} in VLAN {target.vid}{self.why}. It should be there: go into that VLAN, then r asks it and S saves. NOTHING WAS SAVED, so a restart of the switch should bring back VLAN {state.management_vlan}")
 
         return found
 

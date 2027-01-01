@@ -202,8 +202,8 @@ class RouterPages(PolicyPage):
             head, rows = view.line_rows(self.work, name, kind)
             waiting = sum(row[3] == view.WARN and row[0] == "line" for row in rows)
             title = f"{KINDS[kind].title} of {name}" + (f", {waiting} not on the device yet: u deploys" if waiting else "")
-            title += ", NOT SAVED: s saves" if self.work.saved(name)[0] is False else ""
-            foot = f"Enter change, a add, d description, D remove{FEET.get(kind, '')}, p show changes, u deploy, s save, Esc back"
+            title += ", NOT SAVED: S saves" if self.work.saved(name)[0] is False else ""
+            foot = f"Enter change, a add, d description, D remove{FEET.get(kind, '')}, p show changes, u deploy, S save, s shell, Esc back"
             chosen = max(0, min(chosen, len(rows) - 1))
             self.list_page(title, foot, head, rows, chosen, None)
 
@@ -222,8 +222,10 @@ class RouterPages(PolicyPage):
                 return
             elif key in ("p", "u"):
                 self.guard(self.changes, [name], key == "u")
-            elif key == "s":
+            elif key == "S":
                 self.guard(self.save, [name])
+            elif key == "s":
+                self.guard(self.shell, name)
             elif key == "a":
                 self.guard(self.add_line, name, kind)
             elif row and key == "i" and kind in IGNORED:

@@ -44,7 +44,9 @@ v       the tasks: what goes on in the background, how far it is, and how it
 p       show what would change, change nothing
 u       show what would change, then deploy it: with or without saving it on
         the switch
-s       save on the switch what it runs now. SAVED is NO when that is not
+s       a shell on the OpenWrt device or Linux host of the row, with the login
+        and the way that netconfig has for it. exit or Ctrl-D comes back
+S       save on the switch what it runs now. SAVED is NO when that is not
         what it was last saved with from here, ? when that is not known
 b  B    the backups of the switch: make one, compare, restore, export; on a
         VLAN group those of all. B makes a backup of every switch now
@@ -613,6 +615,19 @@ class Screen:
         self.redraw()
         self.window.refresh()
 
+    @contextlib.contextmanager
+    def aside(self):
+        """Leave the terminal to another program for a while."""
+        curses.def_prog_mode()
+        curses.endwin()
+
+        try:
+            yield
+        finally:
+            curses.reset_prog_mode()
+            self.window.clear()
+            self.window.refresh()
+
     def edit_file(self, name, head):
         """Open a file in the editor of the user."""
         path = self.work.config.path(name)
@@ -620,17 +635,12 @@ class Screen:
         if not os.path.exists(path):
             write_private(path, head)
 
-        curses.def_prog_mode()
-        curses.endwin()
+        with self.aside():
+            try:
+                subprocess.run([*shlex.split(os.environ.get("EDITOR") or "vi"), path], check=False)
+            except OSError as error:
+                self.note = f"the editor did not start: {error}"
 
-        try:
-            subprocess.run([*shlex.split(os.environ.get("EDITOR") or "vi"), path], check=False)
-        except OSError as error:
-            self.note = f"the editor did not start: {error}"
-
-        curses.reset_prog_mode()
-        self.window.clear()
-        self.window.refresh()
         self.work.config.load()
         self.work.load_cache()
 
@@ -655,6 +665,15 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             return [switch.name for switch in self.work.config.stacks()[row[1]]]
 
         return []
+
+    def one_of(self, row):
+        """Return the switch of a row, also of a stack with only one."""
+        members = [] if row[0] == "group" else [row[1]] if row[0] == "switch" else [switch.name for switch in self.work.config.stacks()[row[1]]]
+
+        if len(members) != 1:
+            raise ConfigError("a shell is for one device, choose its row first")
+
+        return members[0]
 
     def stack_of(self, row):
         """Return the stack of a row, None for a group."""
@@ -719,12 +738,12 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             self.show(f"{name} is NOT moved", shown)
             return
 
-        answer = self.show(f"{title}?", shown, answers="m move, s move and save on the switch")
+        answer = self.show(f"{title}?", shown, answers="m move, S move and save on the switch")
 
         if not answer:
             return
 
-        self.open_task(self.desk.move_now(name, move.target, answer == "s"))
+        self.open_task(self.desk.move_now(name, move.target, answer == "S"))
 
     def save(self, names):
         """Save the settings on switches, on a yes."""
@@ -733,6 +752,32 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
 
         if self.show("Save on the switch?", lines, confirm=True):
             self.open_task(self.desk.save(names))
+
+    def shell(self, name):
+        """Open a shell on a device, and come back when it is over."""
+        job = self.desk.shell(name)
+        good = self.open_task(job, back=False)
+        driver, job.way = job.way, None
+
+        # It can be there in time although the user wanted to stop it
+        if not driver or not good:
+            self.work.leave(driver)
+            return
+
+        try:
+            with self.aside():
+                print(f"Shell on {name}, exit or Ctrl-D goes back to netconfig", flush=True)
+
+                if not driver.terminal():
+                    # What ssh said would be gone with the next page
+                    print("\nThe shell ended with an error. Enter goes back to netconfig", flush=True)
+
+                    with contextlib.suppress(EOFError, KeyboardInterrupt):
+                        input()
+        finally:
+            self.work.leave(driver)
+
+        self.note = f"back from {name}. r asks it, when something was changed there"
 
     def groups(self, stack):
         """Ask for the groups of a stack and write them on every member."""
@@ -1125,8 +1170,8 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             unsaved = [name for name in members if self.work.saved(name)[0] is False]
             waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
             title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u deploys" if waiting else "")
-            title += f", NOT SAVED: {', '.join(unsaved)}, s saves" if unsaved else ""
-            self.list_page(title, "Enter choose VLANs, Space mark, t grid, d description, p show changes, u deploy, s save, Esc back", head, rows, chosen, marks)
+            title += f", NOT SAVED: {', '.join(unsaved)}, S saves" if unsaved else ""
+            self.list_page(title, "Enter choose VLANs, Space mark, t grid, d description, p show changes, u deploy, S save, s shell, Esc back", head, rows, chosen, marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, chosen, len(rows))
@@ -1137,8 +1182,12 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
                 return
             elif key in ("p", "u"):
                 self.guard(self.changes, members, key == "u")
-            elif key == "s":
+            elif key == "S":
                 self.guard(self.save, members)
+            elif key == "s" and rows:
+                # A row without a port has the name of its switch alone
+                one = rows[chosen][1]
+                self.guard(self.shell, one[0] if rows[chosen][0] == "port" else one)
             elif key == "t":
                 self.guard(self.grid, stack)
             elif rows[chosen][0] != "port":
@@ -1301,8 +1350,10 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             self.stop_asking()
         elif key in ("p", "u") and names:
             self.changes(names, key == "u")
-        elif key == "s" and names:
+        elif key == "S" and names:
             self.save(names)
+        elif key == "s" and row:
+            self.shell(self.one_of(row))
         elif key == "b":
             self.backups(names or None)
         elif key == "B":
@@ -1361,7 +1412,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u deploy, s save, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, u deploy, S save, s shell, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

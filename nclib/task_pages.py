@@ -241,7 +241,7 @@ class TaskPages:
             self.show_changes(job)
             return
 
-        if job.kind in ("refresh", "login") and not box:
+        if job.kind in ("refresh", "login", "shell") and not box:
             self.note = job.last[0] if failed else ""
             return
 
@@ -263,7 +263,7 @@ class TaskPages:
         if not job.ready or not job.offer:
             answer = self.show("What would change", lines, answers=more, leave="back")
         else:
-            answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "s deploy and save on the switch", *([more] if more else [])]))
+            answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "S deploy and save on the switch", *([more] if more else [])]))
 
         if answer == "i":
             if self.ignore_some(job.ignorable):
@@ -271,7 +271,7 @@ class TaskPages:
             else:
                 self.show_changes(job)
         elif answer:
-            self.open_task(self.desk.deploy(job.number, answer == "s"))
+            self.open_task(self.desk.deploy(job.number, answer == "S"))
 
     def whole(self, lines):
         """Return lines cut into more of them, where they are too long."""

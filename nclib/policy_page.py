@@ -30,7 +30,8 @@ f       all fields of the rule in one box
 D       remove it
 o       the objects: addresses, services and times
 p  u    show the changes, deploy them
-s       save on the device what it runs now
+s       a shell on the device, exit comes back
+S       save on the device what it runs now
 
 The first rule that fits decides, from the top to the bottom. Yellow is not on
 the device yet. What is under "After the rules" holds for what no rule fits: it
@@ -134,8 +135,10 @@ class PolicyPage:
 
         if key in ("p", "u"):
             self.guard(self.changes, [name], key == "u")
-        elif key == "s":
+        elif key == "S":
             self.guard(self.save, [name])
+        elif key == "s":
+            self.guard(self.shell, name)
         elif key == "?":
             self.show("Keys", KEYS.splitlines())
         elif key == "o":
@@ -355,7 +358,7 @@ class PolicyPage:
         columns = COLUMNS[table]
         waiting = sum(row.sort == "rule" and row.colour == view.WARN for row in rows)
         title = f"{TITLES[table]} of {name}" + (f", {waiting} not on the device yet: u deploys" if waiting else "")
-        self.frame(title + (", NOT SAVED: s saves" if self.work.saved(name)[0] is False else ""), FOOT)
+        self.frame(title + (", NOT SAVED: S saves" if self.work.saved(name)[0] is False else ""), FOOT)
         height, width = self.window.getmaxyx()
         widths = widths_of(columns, rows)
         room = max(1, height - 6)

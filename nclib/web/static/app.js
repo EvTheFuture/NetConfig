@@ -67,7 +67,7 @@
         ["For the switches picked, or the row", [
             [["r"], "ask how they are configured"],
             [["p", "u"], "show what would change, and deploy it"],
-            [["s"], "save on the switch what it runs now"],
+            [["S"], "save on the switch what it runs now"],
             [["i"], "about the switch: its place, model, addresses"],
             [["g"], "its VLAN groups"],
             [["N"], "another name for it. For a stack: on its row, or picked as a whole"],
@@ -1535,7 +1535,7 @@
                 $("tray-actions").replaceChildren(
                     button("Ask", () => act("r", names), "", "r"),
                     button("Changes and deploy", () => act("p", names), "primary", "p"),
-                    button("Save", () => act("s", names), "", "s"),
+                    button("Save", () => act("S", names), "", "S"),
                     button("Back up", () => start("/api/backup", { names }), "", "Make a backup now"),
                     button("Location", () => editLocation(names)));
             } else {
@@ -1608,7 +1608,7 @@
             $("place-actions").replaceChildren(
                 button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
-                button("Save", () => act("s", names), "", "Save on the switch what it runs now (s)"),
+                button("Save", () => act("S", names), "", "Save on the switch what it runs now (S)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
                 button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a switch: under its name below" : "Another name for it (N)"),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
@@ -2760,8 +2760,11 @@
             start("/api/refresh", { names });
         } else if (key === "p" || key === "u") {
             start("/api/changes", { names }, true);
-        } else if (key === "s") {
+        } else if (key === "S") {
             saveSwitches(names);
+        } else if (key === "s") {
+            // The same keys as on the full screen, which has a terminal
+            toast("S saves. A shell, s, is only in the full screen of netconfig in a terminal");
         } else if (key === "g") {
             editGroups(one.stack);
         } else if (key === "N") {
@@ -3888,7 +3891,7 @@
             newGroup();
         } else if (fleet && key === "/") {
             $("search").focus();
-        } else if ("rpusgNiICwtb".includes(key)) {
+        } else if ("rpusSgNiICwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {
