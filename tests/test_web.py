@@ -292,6 +292,10 @@ class Switches(Web, unittest.TestCase):
         other, self.page = self.page, Browser(self.page.port)
         self.page.login()
         self.assertFalse(self.good("/api/state")["logins"]["open"])
+
+        # A wrong one never leads to the password of the switch
+        self.answers = {"Wrong": None, "Master password": "wrong horse"}
+        self.assertIn("master password", self.text(self.job("/api/refresh", {"names": ["sw1"]}, "failed")))
         self.answers = {"Master password": "correct horse"}
         self.job("/api/refresh", {"names": ["sw1"]})
         self.answers = {"Master password": None, "Wrong": None}

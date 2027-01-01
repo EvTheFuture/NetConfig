@@ -614,8 +614,12 @@ upgrade should wait. SAVED is always known: it is compared on the device.
 
 The first time a switch is asked you choose a master password. Logins that
 worked are saved in `logins.enc`, next to the files above, and the master
-password is asked for once each time netconfig needs them. Leave it empty to
-go on without: then a password is kept in memory only.
+password is asked for once each time netconfig is started. Leave it empty when
+you choose it to do without: then a password is kept in memory only.
+
+Once there are saved logins they have to be opened. A wrong master password is
+asked for again, and when it is left empty, what needed it stops and nothing is
+changed. The passwords of the switches are not asked for instead.
 
 - The file is encrypted with AES-256-GCM, the key is made from the master
   password with scrypt. The master password is not saved anywhere: when it is

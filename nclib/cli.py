@@ -12,7 +12,7 @@ from . import view
 from .config import Config, config_dir, move_old_files
 from .imports import kinds_text
 from .lines import ROUTERS
-from .model import ConfigError, SwitchError
+from .model import ConfigError, NoMaster, SwitchError
 from .move import Move, place_now, read_target, stopped
 from .work import Work
 
@@ -69,6 +69,9 @@ def refresh(work, names):
         try:
             work.refresh(name)
             good.append(name)
+        except NoMaster:
+            # The others need it too, it is not asked for at each of them
+            raise
         except SwitchError as error:
             print(paint(f"{name}: {error}", view.BAD), file=sys.stderr)
 
