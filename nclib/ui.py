@@ -11,6 +11,7 @@ import time
 
 from . import view
 from .backup_pages import BackupPages
+from .busy import BusyBox
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, number_list, parse_vid, write_private
 from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
@@ -194,10 +195,13 @@ class Screen:
 
         work.tell = self.say
         work.ask = self.ask
-        work.meanwhile = self.answer_tasks
+        work.meanwhile = self.let_ask
 
     def ask(self, title, question):
         """Ask for a password, and take the box away before it goes on."""
+        if self.is_doing():
+            return self.doing.ask(title, question)
+
         try:
             return self.prompt(title, question, hidden=True)
         finally:
@@ -610,10 +614,19 @@ class Screen:
             value, place = edit_line(value, place, key)
 
     def say(self, text):
-        """Show at once what goes on, in the line under the rows."""
-        self.note = text
-        self.redraw()
-        self.window.refresh()
+        """Show what goes on, in the box that is there for it."""
+        if self.is_doing():
+            self.doing.say(text)
+        else:
+            self.note = text
+
+    def let_ask(self):
+        """Let another task ask, while its answer is waited for."""
+        if self.is_doing():
+            # The screen does that as long as it waits
+            self.doing.check()
+        else:
+            self.answer_tasks()
 
     @contextlib.contextmanager
     def aside(self):
@@ -645,7 +658,7 @@ class Screen:
         self.work.load_cache()
 
 
-class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
+class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
     """The first page and the pages behind it."""
 
     def __init__(self, window, desk):
@@ -862,7 +875,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
 
         said = []
         self.desk.need_idle()
-        self.work.rename(old, name, said.append)
+        self.busy(f"Rename {old} to {name}", "taking along all that is kept of it...", self.work.rename, old, name, said.append)
         self.desk.renamed(old)
         self.marks = {name if one == old else one for one in self.marks}
         self.note = ". ".join(said)
@@ -926,13 +939,11 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
 
         Return its kind and what else its line needs, None for Esc.
         """
-        self.say(f"looking what {name} is...")
-        found = detect(name, address, via)
+        found = self.busy("Add a switch", f"looking what {name} is...", detect, name, address, via, stops=True)
         kinds = labels()
 
         if not found.sure:
             chosen = self.choose(f"What is {name}?", list(kinds.values()), list(kinds).index(found.kind) if found.kind else 0, notes=found.notes)
-            self.note = ""
 
             if chosen is None:
                 return None
@@ -942,7 +953,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
             # What was seen fits the kind that was offered only
             return kind, found.options if kind == found.kind else {}
 
-        self.say(f"{name}: {kinds[found.kind]}")
+        self.note = f"{name}: {kinds[found.kind]}"
 
         if found.odd_certificate:
             if not self.show(f"Trust the certificate of {name}?", ODD_CERTIFICATE, confirm=True):
@@ -1071,19 +1082,19 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
         if key == "s":
             self.login(name)
         elif key == "c":
-            found = self.work.forget([name])
+            found = self.busy("Logins", f"clearing the password for {name}...", self.work.forget, [name])
             self.note = f"{name}: the password is cleared" if found else f"{name}: no password was saved"
         elif key == "m":
-            left = self.work.change_master()
+            left = self.busy("Logins", "changing the master password...", self.work.change_master)
             self.note = "the master password is changed" + (f", but {len(left)} backups still have the old one" if left else ", for the backups too")
         elif self.show("Clear the master password?", ["All saved switch logins are removed with it.", "They have to be typed again.", "", "The encrypted backups stay, and still need this password to be opened."], confirm=True):
-            self.work.clear_master()
+            self.busy("Logins", "clearing the saved logins...", self.work.clear_master)
             self.note = "the master password and all saved logins are cleared"
 
     def login(self, name):
         """Ask for the login of a switch, and try it."""
         # First, so that the user and the password come after each other
-        self.work.unlock()
+        self.unlock()
         switch = self.work.config.switches[name]
         user = user_of(switch)
 
@@ -1421,6 +1432,7 @@ class Overview(BackupPages, GridPage, RouterPages, TaskPages, Screen):
                 self.chosen = place
             elif key in ("q", "Q"):
                 if self.may_quit():
+                    self.busy("Quit", "ending what goes on at the switches...", finish, self.desk)
                     return 0
             else:
                 self.guard(self.command, key, rows[self.chosen] if rows else None)
@@ -1434,12 +1446,17 @@ def run(work):
     # A question for a password waits for as long as it takes
     desk = Desk(work=work, answer_s=float("inf"))
     trouble = []
+    patience = GOODBYE_S
     desk.trouble = trouble.append
 
     try:
-        return curses.wrapper(lambda window: Overview(window, desk).loop())
+        result = curses.wrapper(lambda window: Overview(window, desk).loop())
+
+        # That was waited for already, with a box
+        patience = 0
+        return result
     finally:
-        finish(desk)
+        finish(desk, patience)
 
         # Not before the screen is gone, it would be drawn over
         for text in trouble:
@@ -1454,13 +1471,14 @@ def tell(text):
         pass
 
 
-def finish(desk):
+def finish(desk, patience=GOODBYE_S):
     """Let what goes on at the switches come to its end.
 
     That is for when the terminal was closed, or Ctrl-C was pressed: a switch
-    shall not be left in the middle of a change. Another Ctrl-C ends it.
+    shall not be left in the middle of a change. Another Ctrl-C ends it. What
+    only looks gets PATIENCE in seconds to end.
     """
-    until = time.monotonic() + GOODBYE_S
+    until = time.monotonic() + patience
     told = None
 
     while desk.live:

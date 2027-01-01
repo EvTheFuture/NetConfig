@@ -60,7 +60,8 @@ class BackupPages:
         lines = ["All backups that are not encrypted, of every device, are encrypted with the", "master password. The open files are deleted then.", "", "Without that password nobody can open them any more."]
 
         if self.show("Encrypt the backups?", lines, confirm=True):
-            self.note = f"{self.work.encrypt_backups()} backups encrypted"
+            count = self.busy("Encrypt the backups", "encrypting all that are not yet...", self.work.encrypt_backups)
+            self.note = f"{count} backups encrypted"
 
     def backup_action(self, key, backup, found):
         """Do what a key says with a backup; Enter asks what."""
@@ -98,7 +99,7 @@ class BackupPages:
 
         # What came later is always the new one
         old, new = sorted((backup, others[place - 1]), key=lambda one: one.when)
-        lines = self.work.compare_backups(old, new)
+        lines = self.busy(f"From {old.id} to {new.id}", "comparing them...", self.work.compare_backups, old, new)
         self.show(f"From {old.id} to {new.id}", view.compare_lines(lines))
 
     def restore_backup(self, backup):
@@ -113,4 +114,5 @@ class BackupPages:
         path = self.prompt(f"Export {backup.id}", "The directory or the file, NOT encrypted", "~")
 
         if path:
-            self.note = f"exported, not encrypted: {self.work.export_backup(backup, path.strip())}"
+            written = self.busy(f"Export {backup.id}", "writing the file...", self.work.export_backup, backup, path.strip())
+            self.note = f"exported, not encrypted: {written}"

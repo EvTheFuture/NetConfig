@@ -276,7 +276,7 @@ class RouterPages(PolicyPage):
 
     def take(self, name, line):
         """Take one thing of a device into the files."""
-        self.work.import_router(name, self.work.states[name], line.key)
+        self.busy(f"Import {line.key}", "taking it into the files...", self.work.import_router, name, self.work.states[name], line.key)
 
         # What was read last has no passwords in it
         self.note = f"{line.key} is in the files" + (", its password stays that of the device (P sets another)" if line["security"].startswith("wpa") else "")
@@ -392,7 +392,7 @@ class RouterPages(PolicyPage):
         full = self.choose(line.key, ["Only what is for the networks behind the tunnel goes through it", "Everything goes through it, the internet as well"]) if address else None
 
         if full is not None:
-            line = self.work.add_client(tunnel, other.strip(), {"via": name, "address": address.strip(), "full": "yes" if full else ""})
+            line = self.busy("WireGuard", f"making a key for {line.key}...", self.work.add_client, tunnel, other.strip(), {"via": name, "address": address.strip(), "full": "yes" if full else ""})
             self.note = f"{line.key} is made: u deploys it, then c shows the file for it"
 
     def form(self, name, line, old=None, group="", only=None, beside=None):
@@ -503,7 +503,7 @@ class RouterPages(PolicyPage):
 
         # First, as the saved password has to go along to the new name
         if old and old != line.key and line.kind in ("ssid", "tunnel"):
-            self.work.unlock()
+            self.unlock()
 
         if beside:
             self.work.config.put_beside(line, *beside)
@@ -511,7 +511,7 @@ class RouterPages(PolicyPage):
             self.work.config.put(line, old)
 
         if old and old != line.key:
-            self.work.rename_secret(line.kind, old, line.key)
+            self.busy(f"Rename {old}", "taking its password along...", self.work.rename_secret, line.kind, old, line.key)
 
         if line.kind == "ssid" and not password_there(self.work, line):
             self.wifi_password(line)
@@ -524,7 +524,7 @@ class RouterPages(PolicyPage):
             raise ConfigError(f"{line.key} has no password, its security is {line['security']}")
 
         # First, so that the two passwords are not mixed up
-        self.work.unlock()
+        self.unlock()
         saved = self.work.secret(f"wifi:{line.key}")
         text = self.prompt(f"WiFi {line['ssid']}", "Its password, 8 to 63 characters. It is shown here", saved if isinstance(saved, str) else "")
 
@@ -532,9 +532,9 @@ class RouterPages(PolicyPage):
             return
 
         check_password(text)
-        self.work.put_secret(f"wifi:{line.key}", text)
+        self.busy(f"WiFi {line['ssid']}", "saving the password...", self.work.put_secret, f"wifi:{line.key}", text)
         self.note = "the password is set, u deploys it" + ("" if self.work.logins.is_open else ". It is NOT saved here, only used until netconfig ends")
 
     def client(self, line):
         """Show the file for a phone, as a picture too."""
-        self.show(f"WireGuard for {line.name}", client_lines(self.work, line))
+        self.show(f"WireGuard for {line.name}", self.busy(f"WireGuard for {line.name}", "making its file...", client_lines, self.work, line))

@@ -38,6 +38,7 @@ class Script(Overview):
         self.work = work
         self.desk = Desk(work=work)
         self.followed = None
+        self.backdrop = None
         self.waiting = False
         self.news = 0
         self.note = self.noted = ""
@@ -71,8 +72,8 @@ class Script(Overview):
     def flush(self):
         """Leave the keys of the list."""
 
-    def say(self, text):
-        """Show nothing."""
+    def still(self):
+        """There is no page to keep."""
 
 
 class ListsTest(unittest.TestCase):

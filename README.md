@@ -78,6 +78,11 @@ progress and its time. `r` and `R` go there at once.
   the terminal is closed the change comes to its end too, and what still waited
   for its turn is not started.
 
+Some things cannot go on in the background, as the next question needs their
+result: looking what a new switch is, opening the saved logins, changing the
+master password, giving a switch another name. A box shows what goes on and for
+how long. Esc stops the look at a new switch, the others come to their end.
+
 The web page has the same: the button at the top, or `v`.
 
 ## A shell
@@ -1044,6 +1049,7 @@ has to have is in `nclib/drivers/__init__.py`.
 ```sh
 python3 tests/test_all.py
 python3 tests/test_backups.py
+python3 tests/test_busy.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
 python3 tests/test_interfaces.py

@@ -178,7 +178,7 @@ class Case(unittest.TestCase):
         screen.work = self.work
         asked = []
         texts = {"Its name": "gs2", "The address of gs2": self.switch.address}
-        screen.say = self.said.append
+        screen.busy = lambda title, text, what, *args, **_: what(*args)
         screen.prompt = lambda title, question, *_: asked.append(question) or texts[question]
         screen.jump_hosts = lambda *_: ""
         screen.ask_stack = lambda *_: ""
@@ -186,7 +186,7 @@ class Case(unittest.TestCase):
         screen.add_switch()
         self.assertEqual(self.config.switches["gs2"].kind, "netgear-gs")
         self.assertEqual(self.work.states["gs2"].model, "GS108Tv2")
-        self.assertIn("Netgear", self.said[-1])
+        self.assertIn("Netgear", screen.note)
 
         # There is no user to ask for
         self.assertEqual(asked, list(texts))
