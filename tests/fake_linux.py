@@ -24,7 +24,7 @@ class FakeLinux:
         self.name = name
         self.top = tempfile.mkdtemp(prefix=f"nc-{name}-")
         self.root = os.path.join(self.top, "root")
-        self.write("etc/os-release", 'NAME="Alpine Linux"\nPRETTY_NAME="Alpine Linux v3.25"\n')
+        self.write("etc/os-release", 'NAME="Alpine Linux"\nVERSION_ID=3.25.0\nPRETTY_NAME="Alpine Linux v3.25"\n')
         self.write("proc/sys/kernel/hostname", name)
         self.write("proc/uptime", "90061.5 1.0")
         self.write("proc/sys/net/ipv4/ip_forward", "1")

@@ -109,7 +109,7 @@ def overview(work):
                 f"{label:<16}",
                 f"{switch.address:<21}",
                 f"{(state.model if state else '-'):<14.14}",
-                f"{(state.firmware.split(' ')[0] if state else '-'):<8}",
+                f"{(state.firmware.split(' ')[0] if state else '') or '-':<8.8}",
                 f"{(','.join(switch.fw if switch.kind == 'linux' else work.config.groups_of(switch)) or '-'):<14}",
                 f"{(len(state.vlans) if state else '-'):>5}",
                 f"{(age(work.asked[switch.name]) if state else '-'):>5}",
@@ -152,8 +152,8 @@ def info_facts(work, name):
     if state:
         up = sum(bool(link) for link in state.sockets.values())
         about.update({
-            "Model": state.model,
-            "Firmware": state.firmware,
+            "System" if switch.kind == "linux" else "Model": state.model,
+            "Version" if switch.kind == "linux" else "Firmware": state.firmware,
             "Its own name": state.hostname,
             **state.info,
             "Management": f"VLAN {state.management_vlan}" if state.vlan_enabled and state.management_vlan else "",

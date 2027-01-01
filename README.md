@@ -197,7 +197,8 @@ itself*.
 
 `i` shows what a device told the last time it was asked: model, firmware, MAC
 address, addresses, for an Omada switch the serial number, for OpenWrt how long
-it runs. For a stack or marked switches all of them are shown.
+it runs. For a Linux host the model is its distribution and the firmware the
+version of that, what hardware it is stands here. For a stack or marked switches all of them are shown.
 
 `l` there sets the location, places in use already are in a list. It is kept
 here only, nothing goes to the device, and the overview gets a column for it.

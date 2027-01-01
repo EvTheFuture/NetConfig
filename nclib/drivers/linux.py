@@ -14,6 +14,7 @@ When netconfig does not come back after a change, to say that it still
 reaches the host, the host takes the change back by itself.
 """
 
+import re
 import shlex
 import time
 
@@ -121,7 +122,7 @@ READ = COMMON + r"""
 part os; cat /etc/os-release 2>/dev/null
 part kernel; uname -sr
 part name; cat /proc/sys/kernel/hostname
-part model; cat /sys/class/dmi/id/product_name 2>/dev/null || tr -d '\0' </proc/device-tree/model 2>/dev/null
+part model; cat /sys/class/dmi/id/product_name /sys/class/dmi/id/board_name 2>/dev/null; tr -d '\0' </proc/device-tree/model 2>/dev/null
 part uptime; cut -d . -f 1 /proc/uptime
 part clock; date '+%s %z'
 # The days of nftables are those of the kernel, which has a time zone of its
@@ -566,6 +567,31 @@ AS_ROOT = 'if [ "$(id -u)" = 0 ]; then exec sh -s; elif command -v sudo >/dev/nu
 NET_SETTLE_S = 3
 
 
+# What the makers of boards leave in place of a name
+NO_NAME_RE = re.compile(r"(system |base ?board )?(product ?|model ?)?(name|version)|to be filled.*|default( string)?|not (specified|applicable|available|defined)|all series|undefined|unknown|invalid|none|empty|n/?a|o\.?e\.?m\.?|x+|[0. -]*", re.IGNORECASE)
+
+
+def release_of(text):
+    """Return the name and the version of a distribution, from its os-release."""
+    about = {}
+
+    for row in text.splitlines():
+        name, equals, value = row.partition("=")
+
+        if equals:
+            about[name.strip()] = value.strip().strip("\"'")
+
+    # "Debian GNU/Linux" is Debian. One that is new all the time has no number
+    name = re.sub(r"\s+(GNU/)?Linux$", "", about.get("NAME", "")) or about.get("ID", "") or "Linux"
+    version = next((about[key] for key in ("VERSION_ID", "VERSION_CODENAME", "BUILD_ID") if about.get(key)), "")
+    return name, version
+
+
+def hardware_of(text):
+    """Return the first name of the hardware that says something."""
+    return next((row for row in map(str.strip, text.splitlines()) if row and not NO_NAME_RE.fullmatch(row)), "")
+
+
 def wait_script(change, manager):
     """Return the script that keeps on the host what a save has to write."""
     rows = ["rm -rf /run/netconfig/net", "mkdir -p /run/netconfig/net/wait"]
@@ -664,9 +690,8 @@ class Linux(SshDevice):
     def state(self, parts):
         """Make the state from the parts of the answer."""
         self.sum = parts["sum"].strip()
-        release = dict(row.split("=", 1) for row in parts["os"].splitlines() if "=" in row)
-        about = {name: value.strip("\"'") for name, value in release.items()}
-        state = State(model=parts["model"].strip() or "Linux host", firmware=about.get("PRETTY_NAME", ""), hostname=parts["name"].strip(), management_vlan=0)
+        system, version = release_of(parts["os"])
+        state = State(model=system, firmware=version, hostname=parts["name"].strip(), management_vlan=0)
         interfaces = {name: [] for name in parts["interfaces"].split()}
 
         # Like "2: eth0    inet ADDRESS/LENGTH brd ..."
@@ -704,6 +729,7 @@ class Linux(SshDevice):
 
         rules = sum(row.startswith("-A ") for texts in state.facts["iptables"].values() for text in texts.values() for row in text.splitlines())
         info = {
+            "Hardware": hardware_of(parts["model"]),
             "Kernel": parts["kernel"].strip(),
             "nftables": parts["nft"].strip().removeprefix("nftables ") or "not installed",
             "iptables": f"{rules} rules, an import takes them into the files" if rules and not state.facts["text"] else "",

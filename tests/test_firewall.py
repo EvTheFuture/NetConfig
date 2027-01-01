@@ -16,7 +16,7 @@ import test_openwrt  # noqa: E402
 from fake_linux import FakeLinux  # noqa: E402
 
 from nclib import uci  # noqa: E402
-from nclib.drivers.linux import Linux  # noqa: E402
+from nclib.drivers.linux import Linux, hardware_of, release_of  # noqa: E402
 from nclib.drivers.openwrt import OpenWrt  # noqa: E402
 from nclib.firewall import clock_facts  # noqa: E402
 from nclib.lines import Line, read_line  # noqa: E402
@@ -442,8 +442,28 @@ class OnLinux(LinuxCase):
 
     def test_nothing(self):
         state = self.work.refresh("vm")
-        self.assertEqual((state.firmware, state.hostname, state.saved), ("Alpine Linux v3.25", "vm", True))
+        self.assertEqual((state.model, state.firmware, state.hostname, state.saved), ("Alpine", "3.25.0", "vm", True))
         self.assertEqual(self.texts("vm"), [])
+
+    def test_what_a_host_is(self):
+        for text, its in (
+            ('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nNAME="Debian GNU/Linux"\nVERSION_ID="13"\n', ("Debian", "13")),
+            ('NAME="Debian GNU/Linux"\nVERSION_CODENAME=forky\n', ("Debian", "forky")),
+            ('NAME="Ubuntu"\nVERSION_ID="26.04"\n', ("Ubuntu", "26.04")),
+            ("NAME='Arch Linux'\nBUILD_ID=rolling\n", ("Arch", "rolling")),
+            ('NAME="Linux Mint"\nVERSION_ID="23"\n', ("Linux Mint", "23")),
+            ("ID=small\n", ("small", "")),
+            ("", ("Linux", "")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(release_of(text), its)
+
+    def test_names_that_say_nothing(self):
+        for text in ("System Product Name\nBOARD X1\n", "To Be Filled By O.E.M.\nBOARD X1", "Default string\n BOARD X1 \n", "All Series\nBOARD X1", "BOARD X1\nother"):
+            with self.subTest(text=text):
+                self.assertEqual(hardware_of(text), "BOARD X1")
+
+        self.assertEqual((hardware_of("System Product Name\nNot Specified\n"), hardware_of("")), ("", ""))
 
     def test_deploy_save_and_remove(self):
         self.zones()
