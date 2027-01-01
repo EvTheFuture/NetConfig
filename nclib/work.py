@@ -1057,6 +1057,23 @@ class Work:
             self.reading = False
             self.leave(driver)
 
+    def has_files(self, name):
+        """Tell whether a device is set by files that can be shown."""
+        return hasattr(driver_of(self.config.switches[name]), "files")
+
+    def new_files(self, name):
+        """Ask a device; return its plan and the files that it would have."""
+        if not self.has_files(name):
+            raise ConfigError(f"{name} has no files to show, it is set by its web page: p shows the changes (--plan)")
+
+        def found(driver, state):
+            """Return both, without files when the plan cannot be done."""
+            plan = self.plan(name, state)
+            return plan, [] if plan.errors else driver.files(plan, state)
+
+        self.unlock_for([name])
+        return self.look(name, found, True)
+
     def take_backups(self, names, say):
         """Make a backup of switches; return what went wrong, by switch.
 

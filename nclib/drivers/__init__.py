@@ -59,6 +59,9 @@ And these, where it is not like a switch with a web page:
     AT_ONCE            deploy(plan, say) makes all steps, then keep() or
                        give_up() is called, instead of apply for each one
     make_plan(...)     instead of plan.make_plan
+    files(plan, state) return a files.File for each file that a deploy of the
+                       plan and a save would write, without secrets; nothing of
+                       it is done. Without this method there are none to show
 
 In the facts of a State "builtin" has the VLANs a switch came with, which keep
 their names, and "max_vid" the highest id it takes.

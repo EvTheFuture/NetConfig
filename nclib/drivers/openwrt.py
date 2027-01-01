@@ -16,6 +16,7 @@ import time
 
 from .. import detect, uci
 from ..config import natural
+from ..files import File, without_secrets
 from ..firewall import clock_facts
 from ..fw_openwrt import full_time
 from ..model import TAGGED, UNTAGGED, LoginError, State, SwitchError, Vlan
@@ -29,6 +30,7 @@ PACKAGES = ("network", "wireless", "dhcp", "firewall", "netconfig")
 #   /tmp/netconfig/run     what is mounted over /etc/config, when not saved
 #   /tmp/netconfig/flash   the flash, without what is mounted over it
 #   /tmp/netconfig/try     a change: old, new, and how it goes
+#   /tmp/netconfig/look    a copy of the settings, to see what a change does
 COMMON = r"""
 set -u
 LC_ALL=C
@@ -166,6 +168,38 @@ for p in $PACKAGES; do
 done
 # A change that does not get as far as being started is over
 fail() { mkdir -p /tmp/netconfig/try/decided; part "failed $*"; exit 0; }
+"""
+
+# What the files would be: the changes go to a copy that nothing uses. Both are
+# shown as uci writes them, else a file that it never wrote before, which has
+# other quotes and comments, would be another one in every line
+FILES = COMMON + r"""
+fail() { rm -rf /tmp/netconfig/look; part "failed $*"; exit 0; }
+rm -rf /tmp/netconfig/look
+mkdir -p /tmp/netconfig/look/delta /tmp/netconfig/look/none && cp -a /etc/config /tmp/netconfig/look/new || fail "no room in /tmp"
+if mounted; then
+    # What is saved is under the copy that it runs
+    flash || fail "the flash could not be opened"
+    cp -a /tmp/netconfig/flash/etc/config /tmp/netconfig/look/old || { noflash; fail "no room in /tmp"; }
+    noflash
+else
+    cp -a /etc/config /tmp/netconfig/look/old || fail "no room in /tmp"
+fi
+u() { uci -c /tmp/netconfig/look/new -t /tmp/netconfig/look/delta "$@"; }
+for p in $PACKAGES; do
+    [ -e "/tmp/netconfig/look/new/$p" ] || touch "/tmp/netconfig/look/new/$p"
+done
+"""
+
+SHOW = r"""
+u commit || fail "uci commit"
+for p in $PACKAGES; do
+    part "new $p"; u export "$p" || fail "uci does not read $p any more"
+    part "old $p"; [ ! -e "/tmp/netconfig/look/old/$p" ] || uci -c /tmp/netconfig/look/old -t /tmp/netconfig/look/none export "$p"
+    grep -q '^[[:space:]]*#' "/tmp/netconfig/look/old/$p" 2>/dev/null && part "comments $p"
+done
+rm -rf /tmp/netconfig/look
+part end
 """
 
 LAUNCH = r"""
@@ -531,17 +565,41 @@ class OpenWrt(SshDevice):
 
     # Changing
 
+    @staticmethod
+    def commands(plan):
+        """Return the script with the commands of a plan, for the copy of u()."""
+        return "".join(f"{command} || fail {shlex.quote('uci did not take: ' + step.text)}\n" for step in plan.steps for command in step.commands)
+
+    def files(self, plan, _):
+        """Return the files that a deploy of the plan and a save change.
+
+        What it runs stays as it is, a copy in its memory gets the changes.
+        """
+        parts = self.parts(f"PACKAGES={shlex.quote(' '.join(PACKAGES))}\n" + FILES + self.commands(plan) + SHOW)
+
+        if "end" not in parts:
+            raise SwitchError("the answer is not complete")
+
+        seen = {}
+        texts = {}
+
+        for name, text in parts.items():
+            # The first line of an export has the name of the package
+            text = text.partition("\n")[2].strip("\n")
+            texts[name] = without_secrets(text, seen) + "\n" if text else None
+
+        return [
+            File(f"/etc/config/{package}", texts[f"old {package}"], texts[f"new {package}"], "it has comments, which go: uci keeps none" if f"comments {package}" in parts else "")
+            for package in PACKAGES
+        ]
+
     def deploy(self, plan, say):
         """Make all changes of a plan, and come back to look at them.
 
         Until keep is called the device takes them back by itself.
         """
         values = {"SUM": self.sum, "UNDO": str(self.undo_s), "SETTLE": str(self.settle_s), "RESTART": " ".join(plan.restart), "PACKAGES": " ".join(PACKAGES), "COMMON_TEXT": COMMON, "RUN_TEXT": RUN}
-        script = "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + START
-
-        for step in plan.steps:
-            for command in step.commands:
-                script += f"{command} || fail {shlex.quote('uci did not take: ' + step.text)}\n"
+        script = "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + START + self.commands(plan)
 
         if "started" not in self.parts(script + LAUNCH):
             raise SwitchError("the changes were not started")

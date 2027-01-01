@@ -23,7 +23,7 @@ IDLE_MS = 1000
 FOLLOW_WIDTH = 60
 
 # Of these the result is always read in a box
-READ = ("changes", "compare", "deploy", "move", "restore")
+READ = ("changes", "compare", "deploy", "files", "move", "restore")
 
 
 def how_far(job):
@@ -241,6 +241,10 @@ class TaskPages:
             self.show_changes(job)
             return
 
+        if job.kind == "files" and job.whole:
+            self.show_files(job)
+            return
+
         if job.kind in ("refresh", "login", "shell") and not box:
             self.note = job.last[0] if failed else ""
             return
@@ -258,20 +262,38 @@ class TaskPages:
         """Show what would change, and do it on a yes."""
         lines = self.whole(job.lines)
 
-        more = "i ignore some of it" if job.ignorable else ""
+        with_files = [name for name in job.steps if name in self.work.config.switches and self.work.has_files(name)]
+        more = ", ".join(["f the files"] * bool(with_files) + ["i ignore some of it"] * bool(job.ignorable))
 
         if not job.ready or not job.offer:
             answer = self.show("What would change", lines, answers=more, leave="back")
         else:
             answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "S deploy and save on the switch", *([more] if more else [])]))
 
-        if answer == "i":
+        if answer == "f":
+            self.open_task(self.desk.files(with_files))
+            self.show_changes(job)
+        elif answer == "i":
             if self.ignore_some(job.ignorable):
                 self.changes(list(job.steps), job.offer)
             else:
                 self.show_changes(job)
         elif answer:
             self.open_task(self.desk.deploy(job.number, answer == "S"))
+
+    def show_files(self, job):
+        """Show the files that would be written, or what is different in them."""
+        whole = False
+
+        while True:
+            # A tab would break the frame of the box
+            lines = [(text.expandtabs(), colour) for text, colour in (job.whole if whole else job.lines)]
+            answer = self.show("The new files" if whole else "What changes in the files", self.whole(lines), answers="f only what is different" if whole else "f the whole files", leave="back")
+
+            if not answer:
+                return
+
+            whole = not whole
 
     def whole(self, lines):
         """Return lines cut into more of them, where they are too long."""

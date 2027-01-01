@@ -14,17 +14,20 @@ When netconfig does not come back after a change, to say that it still
 reaches the host, the host takes the change back by itself.
 """
 
+import re
 import shlex
 import time
 
 from .. import detect
+from ..files import File
 from ..firewall import clock_facts
 from ..fw_iptables import texts_of
 from ..fw_linux import LinuxImport, LinuxPlan
-from ..ifupdown import without_secrets
+from ..ifupdown import without_keys, without_secrets
 from ..model import State, SwitchError
 from ..net_linux import LABELS, put_file, read_facts
 from ..ssh import SshDevice, running
+from ..wg_linux import SECRET, path_of
 
 # What every script starts with:
 #   /run/netconfig/firewall.nft   the file that is loaded
@@ -607,6 +610,11 @@ def without(text, table):
     return "\n".join(rows)
 
 
+def tunnel_file(text):
+    """Return a file of WireGuard to look at: its secrets are numbers here."""
+    return re.sub(r"\*\*\*\d+\*\*\*", "(secret)", without_keys(text).replace(SECRET, "(a new one, made there)")) if text else text
+
+
 class Linux(SshDevice):
     """One host. Every script is a connection of its own."""
 
@@ -680,6 +688,7 @@ class Linux(SshDevice):
         state.facts = {
             "nft": parts["nft"].strip(),
             "text": parts["loaded"] + "\n" if parts["loaded"] else "",
+            "kept": parts["saved"] + "\n" if parts["saved"] else "",
             "same": bool(parts["loadedsum"].strip()) and parts["loadedsum"].strip() == self.sum,
             "interfaces": interfaces,
             "forwarding": {"ipv4": four != "0", "ipv6": six != "0"},
@@ -694,7 +703,7 @@ class Linux(SshDevice):
         self.manager = state.facts["net"]["manager"]
         wireguard = state.facts["net"]["wireguard"]
         waits = bool(state.facts["net"]["waiting"] or wireguard["waiting"] or wireguard["pending"]) or parts["unknown"].strip() == "yes"
-        saved = parts["saved"] + "\n" if parts["saved"] else ""
+        saved = state.facts["kept"]
         state.saved = saved == state.facts["text"] and (not saved or parts["boot"].strip() == "yes")
         state.unsaved = [] if state.saved else ["firewall"]
 
@@ -750,6 +759,21 @@ class Linux(SshDevice):
         self.trying = True
         say(f"made, looking if it is still reached (if not, it undoes them after {self.undo_s} seconds)")
         self.wait(settle + self.undo_s)
+
+    @staticmethod
+    def files(plan, state):
+        """Return the files that a deploy of the plan and a save change."""
+        net = state.facts["net"]
+        tunnels = net["wireguard"]
+        waiting = plan.net.waiting if plan.net else {**net["waiting"], **{path_of(name): text for name, text in tunnels["waiting"].items()}}
+        there = {**net["files"], **{path_of(name): text for name, text in tunnels["conf"].items()}}
+        found = []
+
+        for path, text in sorted(waiting.items()):
+            clean = tunnel_file if path.startswith("/etc/wireguard/") else without_secrets
+            found.append(File(path, clean(there.get(path)), clean(text)))
+
+        return found + [File("/etc/netconfig.d/firewall.nft", state.facts["kept"] or None, plan.text or None)]
 
     def save(self):
         """Keep the firewall over a restart."""

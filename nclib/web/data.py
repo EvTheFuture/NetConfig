@@ -56,9 +56,17 @@ def job_summary(job):
     }
 
 
+def rows_of(job, lines):
+    """Return lines for the page, without keys that are secret.
+
+    Those of files have none, and public ones would look like they were.
+    """
+    return [{"text": text if job.kind == "files" else without_keys(text), "colour": colour} for text, colour in lines]
+
+
 def job_all(job):
     """Return a job with its lines."""
-    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "picture": job.picture, "lines": [{"text": without_keys(text), "colour": colour} for text, colour in job.lines], "ready": job.ready, "names": list(job.steps), "ignorable": bool(job.ignorable), "move": bool(job.move)}
+    return {**job_summary(job), "file": job.file[0] if job.file else "", "found": job.found, "picture": job.picture, "lines": rows_of(job, job.lines), "whole": rows_of(job, job.whole), "ready": job.ready, "names": list(job.steps), "ignorable": bool(job.ignorable), "with_files": [name for name in job.steps if name in job.desk.work.config.switches and job.desk.work.has_files(name)], "move": bool(job.move)}
 
 
 def switch_data(work, switch):
