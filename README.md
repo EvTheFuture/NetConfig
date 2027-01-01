@@ -40,7 +40,8 @@ cd NetConfig
 | `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
 | `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
-| `u` | the same, then `d` deploys it, or `S` deploys it and saves it on the switch |
+| `f` | the [files](#the-new-files) that a deploy and a save would write on an OpenWrt device or Linux host, and what is different in them; changes nothing |
+| `u` | the same as `p`, then `d` deploys it, or `S` deploys it and saves it on the switch |
 | `S` | save on the switch what it runs now |
 | `s` | a [shell](#a-shell) on the OpenWrt device or Linux host |
 | `e` | edit the files |
@@ -49,7 +50,7 @@ cd NetConfig
 Where the likely values are known they are in a list. With `[ ]` in front Space
 marks more than one. Anything else can still be typed, in the last row.
 
-Without the full screen: `netconfig --plan`, `--apply` (with
+Without the full screen: `netconfig --plan`, `--diff`, `--files`, `--apply` (with
 `--save` to save it on the switch too), `--save`, `--table`,
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
 each for the switches or stacks named, or for all. For one backup:
@@ -84,6 +85,38 @@ master password, giving a switch another name. A box shows what goes on and for
 how long. Esc stops the look at a new switch, the others come to their end.
 
 The web page has the same: the button at the top, or `v`.
+
+## The new files
+
+`f` shows what a deploy and a save would do to the files of an OpenWrt device or
+a Linux host, before anything is done: what goes is red, what is new is green.
+`f` again shows the new files as a whole. It is also there in the box with the
+changes, after `p` or `u`, and on the web page.
+
+```sh
+# What is different
+netconfig vm1 --diff
+# The new files as a whole
+netconfig vm1 --files
+```
+
+| | |
+|---|---|
+| Linux host | `/etc/network/interfaces` and the files it takes in, or those for systemd-networkd or NetworkManager; `/etc/wireguard/*.conf`; the firewall, `/etc/netconfig.d/firewall.nft` |
+| OpenWrt | `network`, `wireless`, `dhcp`, `firewall` and `netconfig` in `/etc/config` |
+
+- It is compared with what is saved there. So what was deployed and not saved yet
+  is in it too.
+- Only files that change are shown.
+- Passwords and private keys are not shown. On OpenWrt another password is seen as
+  another number. One in the middle of a command, like in an `up` line of the
+  interfaces, is not recognised and is shown.
+- On OpenWrt the device makes the new files itself, with its own `uci`, from a
+  copy in its memory that is removed right after it. What it runs and what it
+  has saved stay as they are. Both sides are shown as `uci` writes them, so other
+  quotes and spaces are no difference. Comments go with the first change of a file,
+  which is told.
+- A switch with only a web page has no files, and says so: `p` has its changes.
 
 ## A shell
 
@@ -1051,6 +1084,7 @@ has to have is in `nclib/drivers/__init__.py`.
 python3 tests/test_all.py
 python3 tests/test_backups.py
 python3 tests/test_busy.py
+python3 tests/test_files.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py
 python3 tests/test_interfaces.py

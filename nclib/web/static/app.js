@@ -67,6 +67,7 @@
         ["For the switches picked, or the row", [
             [["r"], "ask how they are configured"],
             [["p", "u"], "show what would change, and deploy it"],
+            [["f"], "the files of an OpenWrt device or Linux host, as a deploy and a save would write them"],
             [["S"], "save on the switch what it runs now"],
             [["i"], "about the switch: its place, model, addresses"],
             [["g"], "its VLAN groups"],
@@ -696,20 +697,24 @@
         one.key = key;
         one.title.textContent = job.state === "failed" ? `${shown}: stopped` : shown;
         one.title.classList.toggle("turning", job.state === "running");
-        one.log.replaceChildren(...job.lines.map((line) => el("span", line.colour, line.text + "\n")));
+        one.log.replaceChildren(...(one.whole && job.whole.length ? job.whole : job.lines).map((line) => el("span", line.colour, line.text + "\n")));
 
         if (job.picture.length) {
             one.log.prepend(drawQr(job.picture), "\n\n");
         }
 
         // What goes on is followed at its end, a result is read from its start
-        if (["changes", "client", "compare"].includes(job.kind)) {
+        if (["changes", "client", "compare", "files"].includes(job.kind)) {
             one.log.scrollTop = 0;
         } else if (low) {
             one.log.scrollTop = one.log.scrollHeight;
         }
 
         const some = job.ignorable ? [["Ignore some of it", "", () => { ignoreSome(job); }]] : [];
+
+        if (job.with_files.length) {
+            some.unshift(["Show the files", "", () => { start("/api/files", { names: job.with_files }, true); }]);
+        }
 
         if (job.kind === "changes" && job.ready) {
             const deploy = (save) => async () => {
@@ -724,6 +729,13 @@
             const verb = job.move ? "Move" : "Deploy";
             one.buttons([[verb, "primary", deploy(false)], [`${verb} and save`, "", deploy(true)], ...some], "Cancel");
             one.foot.title = "Without saving, a restart of the switch goes back to how it was";
+        } else if (job.whole.length) {
+            one.buttons([[one.whole ? "Only what is different" : "The whole files", "", () => {
+                one.whole = !one.whole;
+                one.key = "";
+                followJob();
+                return false;
+            }]], "Close");
         } else if (job.file) {
             one.buttons([["Download", "primary", async () => {
                 const link = el("a");
@@ -1608,6 +1620,7 @@
             $("place-actions").replaceChildren(
                 button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
+                ...(router ? [button("New files", () => act("f", names), "", "Its files as a deploy and a save would write them, and what is different in them (f)")] : []),
                 button("Save", () => act("S", names), "", "Save on the switch what it runs now (S)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
                 button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a switch: under its name below" : "Another name for it (N)"),
@@ -2760,6 +2773,8 @@
             start("/api/refresh", { names });
         } else if (key === "p" || key === "u") {
             start("/api/changes", { names }, true);
+        } else if (key === "f") {
+            start("/api/files", { names }, true);
         } else if (key === "S") {
             saveSwitches(names);
         } else if (key === "s") {
@@ -3891,7 +3906,7 @@
             newGroup();
         } else if (fleet && key === "/") {
             $("search").focus();
-        } else if ("rpusSgNiICwtb".includes(key)) {
+        } else if ("rpfusSgNiICwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {

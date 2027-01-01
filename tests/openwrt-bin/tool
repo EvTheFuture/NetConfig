@@ -49,8 +49,8 @@ def quote(text):
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def store(directory, package, sections):
-    """Write a package."""
+def text_of(sections):
+    """Return a package as uci writes it."""
     text = ""
 
     for name, kind, options, named in sections:
@@ -59,8 +59,13 @@ def store(directory, package, sections):
         for option, value in options.items():
             text += "".join(f"\tlist {option} {quote(one)}\n" for one in value) if isinstance(value, list) else f"\toption {option} {quote(value)}\n"
 
+    return text
+
+
+def store(directory, package, sections):
+    """Write a package."""
     with open(os.path.join(directory, package), "w", encoding="utf-8") as handle:
-        handle.write(text)
+        handle.write(text_of(sections))
 
 
 def stop(text):
@@ -105,6 +110,10 @@ def uci(words):
             for option, entry in options.items():
                 print(f"{parts[0]}.{name}.{option}=" + " ".join(quote(one) for one in (entry if isinstance(entry, list) else [entry])))
 
+        return
+
+    if what == "export":
+        print(f"package {parts[0]}\n{text_of(sections)}")
         return
 
     section = next((one for one in sections if one[0] == parts[1]), None)

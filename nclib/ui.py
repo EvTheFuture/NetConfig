@@ -43,6 +43,9 @@ r  R    ask the switch how it is configured; R every switch. It goes on in
 v       the tasks: what goes on in the background, how far it is, and how it
         ended. Enter opens one, x stops one that only asks. On every page
 p       show what would change, change nothing
+f       the files that a deploy and a save would write on the OpenWrt device or
+        Linux host, like the interfaces and the firewall: what is different in
+        them, red is now and green is new. f there shows them as a whole
 u       show what would change, then deploy it: with or without saving it on
         the switch
 s       a shell on the OpenWrt device or Linux host of the row, with the login
@@ -1361,6 +1364,8 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.stop_asking()
         elif key in ("p", "u") and names:
             self.changes(names, key == "u")
+        elif key == "f" and names:
+            self.open_task(self.desk.files(names))
         elif key == "S" and names:
             self.save(names)
         elif key == "s" and row:
@@ -1423,7 +1428,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             if not rows and not self.note:
                 self.note = "no switches yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, u deploy, S save, s shell, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

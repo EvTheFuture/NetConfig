@@ -10,6 +10,7 @@ import sys
 
 from . import view
 from .config import Config, config_dir, move_old_files
+from .files import file_lines
 from .imports import kinds_text
 from .lines import ROUTERS
 from .model import ConfigError, NoMaster, SwitchError
@@ -151,6 +152,33 @@ def move_command(work, options, names):
     return 0
 
 
+def files_command(work, names, wanted, whole):
+    """Print the files that a deploy and a save would write."""
+    shown = names if wanted else [name for name in names if work.has_files(name)]
+    code = 0
+
+    for number, name in enumerate(shown):
+        if number:
+            print()
+
+        try:
+            plan, files = work.new_files(name)
+        except NoMaster:
+            # The others need it too, it is not asked for at each of them
+            raise
+        except (ConfigError, SwitchError) as error:
+            print(paint(f"{name}: {error}", view.BAD), file=sys.stderr)
+            code = 1
+            continue
+
+        code = 1 if plan.errors else code
+
+        for text, colour in file_lines(name, plan, files, whole):
+            print(paint(text, colour))
+
+    return code
+
+
 def command(work, options):
     """Do what the options say and return the exit code."""
     names = names_of(work.config, options.name)
@@ -191,6 +219,9 @@ def command(work, options):
 
     if options.backup:
         return 1 if work.take_backups(names, print) else 0
+
+    if options.files or options.diff:
+        return files_command(work, names, options.name, options.files)
 
     if options.save and not options.apply:
         for name in names:
@@ -253,6 +284,8 @@ def main():
     what.add_argument("--refresh", action="store_true", help="ask the switches, then the overview")
     what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
+    what.add_argument("--diff", action="store_true", help="show what would change in the files of OpenWrt devices and Linux hosts, like the interfaces and the firewall; change nothing")
+    what.add_argument("--files", action="store_true", help="the same files as a whole, as a deploy and a save would write them")
     what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
     what.add_argument("--move", metavar="ADDRESS/LENGTH", help="give an Omada switch this address, with the length of its network, and with --vlan another management VLAN in one go; it asks before")
     what.add_argument("--backup", action="store_true", help="make a backup of the switches now")
@@ -283,7 +316,7 @@ def main():
     if options.to and not options.export:
         parser.error("--to goes with --export")
 
-    if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.do_import or options.forget or options.master or options.clear_master or options.backup or options.backups or options.compare or options.restore or options.export or options.encrypt_backups):
+    if options.save and (options.status or options.info or options.refresh or options.table or options.plan or options.diff or options.files or options.do_import or options.forget or options.master or options.clear_master or options.backup or options.backups or options.compare or options.restore or options.export or options.encrypt_backups):
         parser.error("--save goes alone, with --apply or with --move")
 
     if (options.vlan or options.gateway) and not options.move:
@@ -330,7 +363,7 @@ def main():
         if options.backups or options.compare or options.restore or options.export or options.encrypt_backups:
             return backup_command(work, options)
 
-        if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.apply or options.save or options.move or options.do_import:
+        if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.diff or options.files or options.apply or options.save or options.move or options.do_import:
             if not work.config.switches:
                 raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 

@@ -20,6 +20,7 @@ from . import qr, view
 from .config import Config
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, label_of
+from .files import file_lines
 from .lines import ROUTERS
 from .model import Cancelled, ConfigError, NoMaster, Stopped, SwitchError
 from .move import Move, step_lines, stopped
@@ -37,7 +38,7 @@ KEPT = 30
 SHARED = ("passwords", "secrets", "states", "asked", "failed", "taken", "seen")
 
 # These only look, so they can be stopped at any time
-LOOKING = ("changes", "compare", "refresh", "shell")
+LOOKING = ("changes", "compare", "files", "refresh", "shell")
 
 # Stands for no value, where None is one
 NOTHING = object()
@@ -104,6 +105,10 @@ class Job:
 
         # The devices with something that can be ignored, among the changes
         self.ignorable = []
+
+        # Of the files that would be written: the whole of them, as lines. What
+        # is different in them are the usual lines
+        self.whole = []
 
         # Of a look at a new device: what it is
         self.found = None
@@ -474,6 +479,10 @@ class Desk:
         """Show what would change."""
         return self.start("changes", f"Changes for {', '.join(names)}", names, show_changes, names)
 
+    def files(self, names):
+        """Show the files that devices would have."""
+        return self.start("files", f"Files of {', '.join(names)}", names, show_files, names)
+
     def move(self, name, target):
         """Show what another address and management VLAN would do."""
         return self.start("changes", f"Move {name} to {target.host}", [name], show_move, name, target)
@@ -602,6 +611,37 @@ def show_changes(work, job, names):
         job.ignorable = [name for name in good if view.ignorable(work, name)]
 
     return all_good
+
+
+def show_files(work, job, names):
+    """Ask devices, and show the files that a deploy and a save would write."""
+    lines, whole = [], []
+    good = True
+
+    for number, name in enumerate(names, 1):
+        job.check()
+        job.step(number, len(names))
+        job.say(f"asking {name}...")
+
+        try:
+            plan, files = work.new_files(name)
+            found = [file_lines(name, plan, files, which) for which in (False, True)]
+            good = good and not plan.errors
+        except Cancelled:
+            raise
+        except (ConfigError, SwitchError) as error:
+            found = [[(f"{name}: {error}", view.BAD)]] * 2
+            good = False
+
+        # An empty line between two devices
+        lines += [("", view.PLAIN)] * bool(lines) + found[0]
+        whole += [("", view.PLAIN)] * bool(whole) + found[1]
+
+    with job.desk.changed:
+        job.lines, job.whole = lines, whole
+        job.desk.bump()
+
+    return good
 
 
 def deploy_all(work, job, steps, save):

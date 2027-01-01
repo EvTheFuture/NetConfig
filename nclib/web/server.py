@@ -959,6 +959,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Show what would change."""
         return self.started(session.desk.changes(self.names(session, body)))
 
+    def post_files(self, session, body):
+        """Show the files that devices would have."""
+        return self.started(session.desk.files(self.names(session, body)))
+
     def post_deploy(self, session, body):
         """Make the changes that were shown."""
         job = session.desk.deploy(self.number(body.get("job")), body.get("save") is True)
