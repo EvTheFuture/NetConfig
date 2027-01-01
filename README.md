@@ -487,7 +487,9 @@ start:
   `/etc/network/interfaces`. Networks and passwords stay with iwd,
   wpa_supplicant or hostapd.
 - Left alone: routes other than the gateway, and the interfaces of containers
-  and virtual machines. A bridge keeps the ports those have in it.
+  and virtual machines (Xen, KVM, LXC, Docker and the like). A bridge keeps the
+  ports those have in it, whatever they are called: they come and go with their
+  guests, so `ports=` does not have them.
 - If the setup uses a bridge that sorts VLANs itself (`bridge-vlan-aware`), the
   rows for that stay in `/etc/network/interfaces`, but nothing here sets them.
 - With systemd-networkd and NetworkManager, an interface that is changed here

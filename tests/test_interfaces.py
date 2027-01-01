@@ -6,6 +6,7 @@ Nothing here touches the network of this computer, all is a stand-in.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -572,7 +573,9 @@ iface dum0 inet static
         self.for_now()
         self.work.import_switch("vm", "")
         self.assertEqual((self.options("eth0"), self.options("eth0.30")), ({"address": "10.0.20.7/24", "save": "no"}, {"type": "vlan", "parent": "eth0", "vlan": "30", "address": "10.0.30.7/24", "save": "no"}))
-        self.assertTrue(any(note.startswith("eth0, eth0.30: runs in another way") for note in self.work.import_notes))
+        self.assertTrue(any(note.startswith("2 run in another way") for note in self.work.import_notes))
+        self.assertIn("  eth0.30: not in /etc/network/interfaces", self.work.import_notes)
+        self.assertIn("  eth0: address 10.0.20.7/24 here, /etc/network/interfaces has address by DHCP", self.work.import_notes)
         plan = self.plan("vm")
         self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
 
@@ -723,6 +726,123 @@ iface dum0 inet static
                 plan = self.work.plan("vm")
                 self.assertEqual([step.text for step in plan.steps], ["dum1: address 10.0.101.1/24 to 10.0.101.9/24"])
                 self.assertIn("dummy", "".join(text for text in plan.net.waiting.values() if text))
+
+
+GUESTS = """\
+auto lo
+iface lo inet loopback
+\tpre-up modprobe dummy numdummies=2
+
+auto eth0
+iface eth0 inet static
+\taddress 10.0.20.7
+\tnetmask 255.255.255.0
+\tgateway 10.0.20.1
+
+auto br_lab
+iface br_lab inet static
+\taddress 0.0.0.0
+\tnetmask 0.0.0.0
+\tbridge-ports eth1.30
+\tbridge-stp off
+
+auto br_host
+iface br_host inet static
+\taddress 10.0.40.1
+\tnetmask 255.255.255.0
+\tbridge-ports dummy0 tap0
+"""
+
+
+class Guests(Case):
+    """Bridges with ports that come and go with virtual machines."""
+
+    file = GUESTS
+
+    def setUp(self):
+        super().setUp()
+        self.run_there("link add link eth1 name eth1.30 type vlan id 30", "link add name br_lab type bridge", "link add name br_host type bridge", "link add name dummy0 type dummy", "link add name dummy1 type dummy", "link set dev eth1.30 master br_lab", "link set dev dummy0 master br_host", "addr add 10.0.40.1/24 dev br_host", "addr del 198.51.100.7/24 dev eth1")
+        self.guest("vif3.0", "br_lab")
+
+    def run_there(self, *commands):
+        """Run ip on the host."""
+        environment = dict(os.environ, FAKE_ROOT=self.host.root, PATH=os.path.join(HERE, "linux-bin") + ":" + os.environ["PATH"])
+
+        for words in commands:
+            subprocess.run(["ip", *words.split()], env=environment, check=True)
+
+    def guest(self, name, bridge, sort="xen"):
+        """Start a guest with a card in a bridge."""
+        self.host.card(name, 30, "card" if sort == "xen" else "")
+
+        if sort == "xen":
+            self.host.write(f"sys/class/net/{name}/device/modalias", "xen-backend:vif\n")
+        elif sort == "tap":
+            self.host.write(f"sys/class/net/{name}/tun_flags", "0x1002\n")
+        else:
+            self.host.write(f"sys/class/net/{name}/iflink", "77\n")
+
+        self.run_there(f"link set dev {name} master {bridge}")
+
+    def lines_now(self):
+        """Return the options of the lines."""
+        return {line.name: line.options for line in self.config.of_kind("interface", "vm")}
+
+    def test_import(self):
+        for name, sort in (("web", "xen"), ("mail", "tap"), ("files", "veth")):
+            self.guest(name, "br_lab", sort)
+
+        self.work.import_switch("vm", "")
+        self.assertEqual(self.lines_now(), {
+            "eth0": {"address": "10.0.20.7/24", "gateway": "10.0.20.1"},
+            "eth1.30": {"type": "vlan", "parent": "eth1", "vlan": "30", "address": "none"},
+            "br_lab": {"type": "bridge", "ports": "eth1.30", "address": "none"},
+            "br_host": {"type": "bridge", "ports": "dummy0,tap0", "address": "10.0.40.1/24"},
+            "dummy0": {"type": "dummy", "address": "none"}, "dummy1": {"type": "dummy", "address": "none"},
+        })
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
+
+        # Guests go and come, with other numbers
+        shutil.rmtree(self.host.path("sys/class/net/vif3.0"))
+        self.guest("vif4.0", "br_lab")
+        self.guest("tap0", "br_host", "tap")
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors, plan.warnings), ([], [], []))
+
+        # One that comes while a change is made is no reason to stop, and stays
+        self.lines(*(f"{name} " + " ".join(f"{key}={value}" for key, value in options.items()) for name, options in {**self.lines_now(), "br_lab": {"type": "bridge", "ports": "eth1.30,dummy1", "address": "none"}}.items()))
+        self.assertEqual(self.texts("vm"), ["br_lab: ports eth1.30 to eth1.30, dummy1"])
+        self.guest("vif5.0", "br_lab")
+        self.guest("other", "br_lab", "tap")
+        self.apply("vm", save=True)
+        masters = {name: os.path.basename(os.readlink(self.host.path(f"sys/class/net/{name}/master"))) for name in ("vif4.0", "vif5.0", "web", "mail", "files", "other", "dummy1", "eth1.30")}
+        self.assertEqual(set(masters.values()), {"br_lab"})
+        self.assertEqual(self.host.read("etc/network/interfaces"), GUESTS.replace("bridge-ports eth1.30", "bridge-ports eth1.30 dummy1"))
+        self.assertEqual(self.texts("vm"), [])
+
+    def test_lines_from_before(self):
+        """Lines that an import made with a port of a guest, and with save=no."""
+        shutil.rmtree(self.host.path("sys/class/net/vif3.0"))
+        self.lines("eth0 address=10.0.20.7/24 gateway=10.0.20.1", "br_lab type=bridge ports=eth1.30,vif3.0 address=none save=no My words", "eth1.30 type=vlan parent=eth1 vlan=30 address=none save=no", "dummy0 type=dummy address=none save=no", "dummy1 type=dummy address=10.0.41.1/24 save=no")
+        plan = self.plan("vm")
+        self.assertEqual(([step.text for step in plan.steps], plan.errors), (["dummy1: address none to 10.0.41.1/24"], []))
+        self.work.import_switch("vm", "")
+        lines = self.lines_now()
+        self.assertEqual(lines["br_lab"], {"type": "bridge", "ports": "eth1.30", "address": "none"})
+        self.assertEqual([name for name, options in lines.items() if "save" in options], ["dummy1"])
+        self.assertIn("br_lab: vif3.0 out of ports=, a virtual machine or container brings that and save=no away, /etc/network/interfaces has it like that", self.work.import_notes)
+        self.assertEqual(self.work.import_notes[-1], "  dummy1: address 10.0.41.1/24 here, /etc/network/interfaces has no address")
+        self.assertEqual(next(line.text for line in self.config.of_kind("interface", "vm") if line.name == "br_lab"), "My words")
+
+    def test_a_port_that_is_not_there(self):
+        self.lines("br_lab type=bridge ports=eth1.30,web address=none")
+        self.assertIn("there is no interface web (if a virtual machine brought it", self.plan("vm").errors[0])
+
+    def test_made_by_another_stanza(self):
+        there = Interfaces({MAIN: "iface br0 inet manual\n\tpre-up vconfig add eth0 20\n\tpre-up ip link add link eth0 name lab type vlan id 40 || true\n\tpre-up brctl addbr br1\n\tpre-up modprobe dummy\n\niface dummy0 inet static\n\taddress 10.0.40.1/24\n"})
+        self.assertEqual([there.implied(name) for name in ("eth0.20", "lab", "br1", "dummy1", "eth0.2", "br0", "br")], [Setup("vlan", parent="eth0", vid=20), Setup("vlan", parent="eth0", vid=40), Setup("bridge"), None, None, None, None])
+        self.assertEqual(there.setup("dummy0"), Setup("dummy", addresses=("10.0.40.1/24",)))
 
 
 class OtherPrograms(Case):

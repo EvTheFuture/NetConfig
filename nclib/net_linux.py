@@ -32,7 +32,7 @@ NETWORKD = "/etc/systemd/network/05-netconfig-"
 NM = "/etc/NetworkManager/system-connections/netconfig-"
 
 # Containers and virtual machines make these, they come and go with them
-OTHERS = re.compile(r"docker\d*|br-[0-9a-f]{12}|(virbr|lxcbr|lxdbr|incusbr|cni|podman|vnet|tap|tun|veth|fwbr|fwpr|fwln)\S*")
+OTHERS = re.compile(r"docker\d*|br-[0-9a-f]{12}|vif\d+\.\d+\S*|(virbr|lxcbr|lxdbr|incusbr|cni|podman|vnet|vmnet|vboxnet|macvtap|tap|tun|veth|ve-|vb-|fwbr|fwpr|fwln)\S*")
 KINDS = ("card", "vlan", "bridge", "dummy")
 
 # Those that netconfig can make and remove
@@ -132,6 +132,15 @@ def tunnels_of(text):
 def is_other(name):
     """Tell whether an interface belongs to containers or virtual machines."""
     return bool(OTHERS.fullmatch(name))
+
+
+def is_guest(now, name):
+    """Tell whether an interface comes and goes with a guest, by its name or kind.
+
+    NOW are the Setups of the host. If the setup lets its guests have names of
+    their own for their cards, we need to look at what the kernel says too.
+    """
+    return is_other(name) or (name in now and now[name].kind in ("guest", "veth") and any(name in one.ports for one in now.values()))
 
 
 def live(net):
@@ -261,7 +270,7 @@ class Live:
         for port in self.was(name).ports:
             taken = any(port in other.ports for its, other in self.want.items() if other and its != name)
 
-            if port not in one.ports and not taken and port not in self.gone and port not in self.fresh and not is_other(port):
+            if port not in one.ports and not taken and port not in self.gone and port not in self.fresh and not is_guest(self.now, port):
                 rows.append(f"r ip link set dev {q(port)} nomaster")
 
         return rows
@@ -442,7 +451,7 @@ class NetPlan:
             return
 
         differs = {name: self.differs(name, one) for name, one in self.want.items()}
-        touched = {name: self.want[name] for name, words in differs.items() if words}
+        touched = {name: self.real(self.want[name]) for name, words in differs.items() if words}
         text = self.text()
 
         # One that is there for now only must not take a stanza along when it goes
@@ -511,7 +520,7 @@ class NetPlan:
             elif self.manager == "ifupdown" and name not in self.brief and self.text().odd(name):
                 self.wrong(line, f"{name}: {MAIN} has {self.text().odd(name)} for it, that is not handled here")
             elif self.only_filed(name, line, there):
-                self.filed[name] = setup_of(line)
+                self.filed[name] = self.shape(line, there)
             elif not now and kind == "card":
                 self.wrong(line, f"{name}: there is no such interface (type= makes one, start=no is for one that is there at times)")
             elif now and kind == "card" and now.kind in MADE:
@@ -521,7 +530,7 @@ class NetPlan:
             elif now and kind != "card" and now.kind != kind:
                 self.wrong(line, f"{name}: there is another interface with this name already ({now.kind})")
             else:
-                self.want[name] = setup_of(line)
+                self.want[name] = self.shape(line, there)
 
         # What a line made goes with it
         for name in self.net["made"]:
@@ -563,8 +572,8 @@ class NetPlan:
             line = self.lines[name]
 
             for other in (*one.ports, *([one.parent] if one.parent else [])):
-                if other in self.want and self.want[other] is None or other not in self.want and other not in self.now:
-                    self.wrong(line, f"{name}: there is no interface {other}")
+                if other in self.want and self.want[other] is None or other not in self.want and other not in self.now and not is_other(other):
+                    self.wrong(line, f"{name}: there is no interface {other}" + (" (if a virtual machine brought it, take it out of ports=: those are left alone)" if other in one.ports else ""))
 
             for port in one.ports:
                 its = self.want.get(port) if port in self.want else self.now.get(port)
@@ -589,7 +598,7 @@ class NetPlan:
         # The way out can be on an interface that has no line
         for name, one in self.now.items():
             for gateway in one.gateways:
-                if name not in self.lines and name not in self.left and name not in self.want and ways.get(":" in gateway) and not is_other(name):
+                if name not in self.lines and name not in self.left and name not in self.want and ways.get(":" in gateway) and not is_guest(self.now, name):
                     self.wrong(self.lines[ways[":" in gateway]], f"{ways[':' in gateway]}: {name} has the gateway {gateway} already, and is not in the files. Take it into them first")
 
     def ports_without_a_line(self):
@@ -600,9 +609,9 @@ class NetPlan:
         for port in sorted(ports - set(self.want)):
             now = self.now.get(port)
 
-            if now and now.kind == "card" and not now.addresses and not now.dhcp and not is_other(port):
+            if now and now.kind == "card" and not now.addresses and not now.dhcp and not is_guest(self.now, port):
                 self.want[port] = Setup()
-            elif now and now.kind in KINDS and self.manager in WRITERS and not is_other(port) and self.moved(port):
+            elif now and now.kind in KINDS and self.manager in WRITERS and not is_guest(self.now, port) and self.moved(port):
                 self.plan.errors.append(f"{port} goes into another bridge or out of one, so it needs a line of its own: take it into the files first")
 
         # The file of the interface under a VLAN names the VLAN too
@@ -649,11 +658,25 @@ class NetPlan:
         end = f"netconfig-{name}." + ("network" if self.manager == "networkd" else "nmconnection")
         return next((text for path, text in self.texts_now().items() if path.endswith(end)), "")
 
+    def shape(self, line, there):
+        """Return what a line asks for, THERE is how the file has it.
+
+        The ports of guests come and go with them, so a line cannot ask for
+        one. Only the file can, for one that is always the same.
+        """
+        one = setup_of(line)
+        return dataclasses.replace(one, ports=tuple(port for port in one.ports if not is_guest(self.now, port) or (there and port in there.ports)))
+
+    def real(self, one):
+        """Return a wanted setup without the ports of guests that are not there."""
+        return one and dataclasses.replace(one, ports=tuple(port for port in one.ports if port in self.now or not is_other(port)))
+
     def differs(self, name, one, now=None):
         """Return what of a running interface has to change, in words.
 
         NOW is given when it is about another place than the kernel.
         """
+        one = one if now else self.real(one)
         now = now or self.now.get(name)
 
         if one is None:
@@ -663,7 +686,7 @@ class NetPlan:
             return ["new", *words_of(one)]
 
         words = []
-        ports = [port for port in now.ports if port in one.ports or not is_other(port)]
+        ports = [port for port in now.ports if port in one.ports or not is_guest(self.now, port)]
 
         if one.kind == "vlan" and (now.parent, now.vid) != (one.parent, one.vid):
             words.append(f"VLAN {now.vid} on {now.parent} to {one.vid} on {one.parent}")
@@ -946,18 +969,66 @@ def line_of(key, one, filed, starts):
     return Line("interface", key, {name: value for name, value in options.items() if value}, ABOUT.get(one.kind, ""))
 
 
+def in_file(line, net, text):
+    """Return what the interfaces file has to say for a line.
+
+    An address that wg-quick sets is in the file of that one.
+    """
+    want = setup_of(line)
+    filed = text.setup(line.name)
+    tunnel = net.get("tunnels", {}).get(line.name, ())
+    want.addresses = tuple(address for address in want.addresses if address not in tunnel or (filed and address in filed.addresses))
+    return want
+
+
+def unlike(lines, net):
+    """Say how the host runs other things than its file has, for lines with save=no."""
+    text = Interfaces({path: one for path, one in {**net["files"], **net["waiting"]}.items() if one is not None})
+    new, notes = [], []
+
+    for line in lines:
+        filed = text.setup(line.name) or text.implied(line.name)
+
+        if not filed:
+            new.append(line.name)
+            continue
+
+        want = in_file(line, net, text)
+        runs, has = (words_of(one) + ["nothing that makes it"] * (one.kind == "card" != other.kind) for one, other in ((want, filed), (filed, want)))
+        runs, has = [word for word in runs if word not in has], [word for word in has if word not in runs]
+        notes.append(f"{line.name}: {', '.join(runs) or 'nothing more'} here, {MAIN} has {', '.join(has) or 'nothing of that'}")
+
+    return ([f"{', '.join(new)}: not in {MAIN}"] if new else []) + notes
+
+
+def refreshed(line, net):
+    """Return a line of the files as an import would have it now.
+
+    Ports of guests go, and so does save=no when the file agrees.
+    """
+    if line.ignored or line.removed or net["manager"] != "ifupdown":
+        return line
+
+    now = live(net)
+    text = Interfaces({path: one for path, one in {**net["files"], **net["waiting"]}.items() if one is not None})
+    filed = text.setup(line.name)
+    ports = [port for port in line.list("ports") if not is_guest(now, port) or (filed and port in filed.ports)]
+    options = {key: value for key, value in {**line.options, "ports": ",".join(ports)}.items() if value}
+    found = Line("interface", line.key, options, line.text)
+
+    if line["save"] and text.same(line.name, in_file(found, net, text)):
+        del options["save"]
+
+    return found
+
+
 def for_now(line, net, text):
     """Return a line, with save=no when the host runs something else than it saved.
 
     It may be set up for a moment only, and a save must not write that down
     without being told to.
     """
-    want = setup_of(line)
-    filed = text.setup(line.name)
-    tunnel = net.get("tunnels", {}).get(line.name, ())
-    want.addresses = tuple(address for address in want.addresses if address not in tunnel or (filed and address in filed.addresses))
-
-    if text.same(line.name, want):
+    if text.same(line.name, in_file(line, net, text)):
         return line
 
     options = {key: value for key, value in line.options.items() if key not in ("start", "dns")}
@@ -977,7 +1048,7 @@ def import_lines(name, state, known):
     text = Interfaces(files) if net["manager"] == "ifupdown" else None
 
     for its, one in now.items():
-        if its == "lo" or its in known or (is_other(its) and not (text and text.setup(its))):
+        if its == "lo" or its in known or (is_guest(now, its) and not (text and text.setup(its))):
             continue
 
         if text and text.odd(its):
@@ -999,7 +1070,8 @@ def import_lines(name, state, known):
         if filed and not (one.addresses or one.dhcp):
             one = dataclasses.replace(one, addresses=filed.addresses, dhcp=filed.dhcp, gateways=filed.gateways)
 
-        ports = [port for port in one.ports if not is_other(port) or (filed and port in filed.ports)]
+        # Those of guests only when the file has them, there or not
+        ports = [port for port in one.ports if not is_guest(now, port)] + [port for port in (filed.ports if filed else ()) if is_guest(now, port)]
         line = line_of(f"{name}/{its}", dataclasses.replace(one, ports=tuple(ports)), filed, text and text.starts(its))
         lines.append(for_now(line, net, text) if text else line)
 

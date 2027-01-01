@@ -13,7 +13,7 @@ from .ifupdown import Interfaces
 from .imports import Import
 from .lines import FIREWALL, NAMES, Line, check_line, read_line
 from .model import ConfigError
-from .net_linux import NetPlan, import_lines
+from .net_linux import NetPlan, import_lines, refreshed, unlike
 from .nft import Table, chains_that_drop
 from .plan import Plan, Step
 from .router import tunnel_interface
@@ -298,9 +298,35 @@ class LinuxImport(Import):
         brief = [line.name for line in lines if line["save"] == "no"]
 
         if brief:
-            self.notes.append(f"{', '.join(brief)}: runs in another way than /etc/network/interfaces says, so the line has save=no and a save leaves that file as it is. Take save=no away to have it written there")
+            self.notes.append(f"{len(brief)} {'runs' if len(brief) == 1 else 'run'} in another way than /etc/network/interfaces says, so {'the line has' if len(brief) == 1 else 'their lines have'} save=no and a save leaves that file as it is. Take save=no away to have it written there:")
+            self.notes += [f"  {one}" for one in unlike([line for line in lines if line.name in brief], self.state.facts["net"])]
+
+        if self.whole and self.state.facts.get("net"):
+            self.refresh()
 
         return self
+
+    def refresh(self):
+        """Look at the lines of interfaces that are in the files already."""
+        net = self.state.facts["net"]
+        still = []
+
+        for line in self.config.of_kind("interface", self.switch.name):
+            new = refreshed(line, net)
+            still += [new] if new["save"] and not new.ignored and net["manager"] == "ifupdown" else []
+
+            if new.write() == line.write():
+                continue
+
+            self.changed[line.key] = new
+            gone = [port for port in line.list("ports") if port not in new.list("ports")]
+            words = [f"{', '.join(gone)} out of ports=, a virtual machine or container brings that"] if gone else []
+            words += ["save=no away, /etc/network/interfaces has it like that"] if line["save"] and not new["save"] else []
+            self.notes.append(f"{line.name}: {' and '.join(words)}")
+
+        if still:
+            self.notes.append("These keep their save=no, /etc/network/interfaces has something else:")
+            self.notes += [f"  {one}" for one in unlike(still, net)]
 
     def wireguard(self):
         """Take the tunnels, and return the names of all that have a line."""

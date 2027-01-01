@@ -266,12 +266,51 @@ class Interfaces:
                     found.stp = ours[1] == "1"
 
         found.addresses = tuple(dict.fromkeys(address for address in addresses if address))
+
+        made = self.implied(name) if found.kind == "card" else None
+
+        if made:
+            found.kind, found.parent, found.vid = made.kind, made.parent, made.vid
+
         found.gateways, found.ports, found.dns = tuple(gateways), tuple(dict.fromkeys(ports)), tuple(dns)
         return found
 
+    def implied(self, name):
+        """Return how another stanza makes an interface, None when none does.
+
+        If the setup loads a module for its dummies, or names a VLAN only as a
+        port of a bridge, we need to know that it is in the file all the same.
+        """
+        base, _, vid = name.rpartition(".")
+
+        for block in [block for blocks in self.files.values() for block in blocks if block.name not in ("", name)]:
+            for option, value, _ in block.options():
+                if option == "bridge-ports" and name in value.split() and base and vid.isdigit():
+                    return Setup("vlan", parent=base, vid=int(vid))
+
+                if option != "pre-up" and option not in UPS:
+                    continue
+
+                made = re.search(rf"\bip link add (?:link (\S+) )?(?:(?:name|dev) )?{re.escape(name)} type (bridge|vlan|dummy)\b(?:.*?\bid (\d+))?", value)
+                loaded = re.search(r"\bmodprobe (?:-\S+ )*dummy\b(?:.*\bnumdummies=(\d+))?", value)
+
+                if made:
+                    return Setup(made.group(2), parent=made.group(1) or "", vid=int(made.group(3) or 0))
+
+                if base and vid.isdigit() and re.search(rf"\bvconfig add {re.escape(base)} {vid}\b", value):
+                    return Setup("vlan", parent=base, vid=int(vid))
+
+                if re.search(rf"\bbrctl addbr {re.escape(name)}(?!\S)", value):
+                    return Setup("bridge")
+
+                if loaded and re.fullmatch(r"dummy\d+", name) and int(name[5:]) < int(loaded.group(1) or 1):
+                    return Setup("dummy")
+
+        return None
+
     def same(self, name, want):
         """Tell whether the file sets an interface as it shall be."""
-        now = self.setup(name)
+        now = self.setup(name) or self.implied(name)
 
         if not now or want.kind != "card" and now.kind != want.kind or want.kind == "vlan" and (now.parent, now.vid) != (want.parent, want.vid):
             return False

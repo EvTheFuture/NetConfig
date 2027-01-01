@@ -64,6 +64,15 @@ links() {
         # only knows a tun device then
         case "$tunnels" in *" $n "*) kind=wireguard ;; esac
         [ -z "$kind" ] && case "$dummies" in *" $n "*) kind=dummy ;; esac
+        # If the setup has virtual machines, we need to tell the ports that come
+        # and go with them: the back end of Xen, a tap device, one end of a veth
+        # pair. They can have any name
+        case "$(cat "$d/device/modalias" 2>/dev/null)" in xen-backend:*) kind=guest ;; esac
+        [ -z "$kind" ] && [ -e "$d/tun_flags" ] && [ $(($(cat "$d/tun_flags") & 2)) != 0 ] && kind=guest
+        if [ -z "$kind" ] && [ -e "$d/iflink" ] && [ "$(cat "$d/iflink")" != "$(cat "$d/ifindex")" ] && [ "$(cat "$d/iflink")" != 0 ]; then
+            kind=veth
+            for l in "$d"/lower_*; do [ -e "$l" ] && kind=; done
+        fi
         if [ "$kind" = vlan ]; then
             for l in "$d"/lower_*; do [ -e "$l" ] && up=${l##*/lower_}; done
             vid=$(sed -n 's/.*VID: *\([0-9]*\).*/\1/p' "/proc/net/vlan/$n" 2>/dev/null)
@@ -97,7 +106,7 @@ manager() {
 }
 # What must be the same when a change begins. Virtual machines may come and go
 netsum() {
-    { links | grep -vE '^(veth|vnet|tap|tun)'; ip -o addr show 2>/dev/null | grep -vE 'dynamic|temporary|tentative| (veth|vnet|tap|tun)' | sed 's/valid_lft.*//'; netfiles | while read -r f; do cat "$f"; done; cat /etc/wireguard/*.conf /run/netconfig/net/wait/* 2>/dev/null; } | md5sum | cut -d ' ' -f 1
+    { links | grep -vE '^(veth|vnet|tap|tun|vif)|^[^|]*\|(guest|veth)\|'; ip -o addr show 2>/dev/null | grep -vE 'dynamic|temporary|tentative|scope link| (veth|vnet|tap|tun|vif)' | sed 's/valid_lft.*//'; netfiles | while read -r f; do cat "$f"; done; cat /etc/wireguard/*.conf /run/netconfig/net/wait/* 2>/dev/null; } | md5sum | cut -d ' ' -f 1
 }
 # The secrets of a file of WireGuard get a number, and stay here
 wgclean() {
