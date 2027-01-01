@@ -16,7 +16,7 @@ from .drivers import driver_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line, can_ignore
 from .logins import FILE, MIN_MASTER, Logins, WrongMaster
-from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, State, Stopped, SwitchError
+from .model import TAGGED, UNTAGGED, Cancelled, ConfigError, LoginError, LoginUnclear, NeedPassword, NoMaster, State, Stopped, SwitchError
 from .plan import make_plan
 from .router import LOCKED, tunnel_interface, vias, vlan_of
 from .routes import Tunnel
@@ -87,7 +87,7 @@ class Work:
 
     @property
     def without_saved(self):
-        """Whether the user wants to go on without the saved logins."""
+        """Whether the user wants to go on without saving any logins."""
         return self.logins.skipped
 
     @without_saved.setter
@@ -368,7 +368,7 @@ class Work:
         if self.logins.is_open:
             return self.logins.secret(name)
 
-        return LOCKED if self.logins.exists and not self.without_saved else None
+        return LOCKED if self.logins.exists and self.logins.usable else None
 
     def put_secret(self, name, value):
         """Save a password, or keep it in memory when nothing is saved."""
@@ -402,7 +402,11 @@ class Work:
         front = {"ssid": "wifi", "tunnel": "wg"}.get(kind)
 
         if front:
-            self.unlock()
+            try:
+                self.unlock()
+            except NoMaster as error:
+                raise ConfigError(f"{old} is {new} now, but without the master password its saved password did not go along: set it again") from error
+
             value = self.secret(f"{front}:{old}")
 
             if isinstance(value, str):
@@ -417,23 +421,33 @@ class Work:
     def unlock(self):
         """Ask for the master password, once, when it is needed.
 
-        Without one the program goes on, but nothing is remembered. Of several
-        tasks only one asks, the answer is for all of them.
+        When nothing is saved yet the program can go on without one. Saved
+        logins have to be opened, or what needs them ends here with NoMaster.
+        Of several tasks only one asks, the answer is for all of them.
         """
+        before = self.logins.unanswered
+
         while not self.logins.asking.acquire(timeout=0.2):
             self.meanwhile()
 
         try:
+            # Another task asked while this one waited, and got no answer
+            if self.logins.unanswered != before and self.logins.exists and not self.logins.is_open:
+                raise NoMaster()
+
             self.ask_master()
         finally:
             self.logins.asking.release()
 
     def ask_master(self):
         """Do that, when no other task did it meanwhile."""
-        if self.logins.is_open or self.without_saved:
+        if self.logins.is_open or not self.logins.usable:
             return
 
         if not self.logins.exists:
+            if self.without_saved:
+                return
+
             master = self.new_master("Choose a master password for the saved logins and backups (empty: do without)")
 
             if master:
@@ -443,19 +457,21 @@ class Work:
 
             return
 
-        question = "Master password (empty: go on without the saved logins)"
+        question = "Master password (empty: stop)"
 
         while not self.logins.is_open:
             master = self.ask(MASTER, question)
 
+            # Never on to the passwords of the switches: they are saved, and
+            # backups would be written without encryption
             if not master:
-                self.without_saved = True
-                return
+                self.logins.unanswered += 1
+                raise NoMaster()
 
             try:
                 self.logins.open(master)
             except WrongMaster:
-                question = "Wrong. Master password (empty: go on without the saved logins)"
+                question = "Wrong master password, try again (empty: stop)"
 
     def new_master(self, question):
         """Ask for a new master password twice; return None for none."""
@@ -482,12 +498,7 @@ class Work:
         if not self.logins.exists:
             raise ConfigError("no logins are saved")
 
-        # Asked for again when it was left empty before
-        self.without_saved = False
         self.unlock()
-
-        if not self.logins.is_open:
-            raise Cancelled()
 
     def rename(self, old, new, say):
         """Give a switch another name here, with all that is kept of it.
@@ -1245,6 +1256,7 @@ class Work:
         # Asking can take a minute, the files may be others now
         self.config.sync()
         self.import_notes = []
+        self.unlock_import(state)
         odd = self.import_vlans(name, group, state) if group else []
 
         if state.uci or self.config.switches[name].kind in ROUTERS:
@@ -1252,15 +1264,20 @@ class Work:
 
         return odd
 
+    def unlock_import(self, state):
+        """Open the saved passwords when those of a device go there too.
+
+        It comes before the first change, so that no import stops halfway.
+        """
+        if any(section[1] == "wifi-iface" and section[2].get("key") for section in state.uci.get("wireless", [])):
+            self.unlock()
+
     def import_router(self, name, state, only=None):
         """Take the networks, WiFi, tunnels and the firewall into the files.
 
         ONLY is the name of the one line to take.
         """
-        # Its passwords go to the saved ones
-        if any(section[1] == "wifi-iface" and section[2].get("key") for section in state.uci.get("wireless", [])):
-            self.unlock()
-
+        self.unlock_import(state)
         found = self.importer(name, state, {**self.states, name: state})
         found.secret = self.secret
         found.whole = not only
@@ -1294,6 +1311,8 @@ class Work:
 
     def add_client(self, tunnel, name, options):
         """Add a phone or a computer to a tunnel, with a new key."""
+        # First, so that there is no line whose key could not be kept
+        self.unlock()
         private, public = new_client()
         line = Line("tunnel", f"{tunnel}/{name}", {key: value for key, value in dict(options, key=public).items() if value})
 

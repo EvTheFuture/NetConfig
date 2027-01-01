@@ -51,9 +51,12 @@ class Logins:
         self.stamp = None
         self.lock = threading.RLock()
 
-        # Who asks for the master password now, and whether the user wants to
-        # go on without it
+        # Who asks for the master password now, and how often no answer came
         self.asking = threading.RLock()
+        self.unanswered = 0
+
+        # Whether the user wants to go on without one. It is only for when
+        # there is no file yet: one that is there has to be opened
         self.skipped = not self.usable
 
     @property

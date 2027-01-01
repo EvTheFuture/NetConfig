@@ -499,6 +499,10 @@ class RouterPages(PolicyPage):
         if line.key != old and line.key in file:
             raise ConfigError(f"{line.key} is there already")
 
+        # First, as the saved password has to go along to the new name
+        if old and old != line.key and line.kind in ("ssid", "tunnel"):
+            self.work.unlock()
+
         if beside:
             self.work.config.put_beside(line, *beside)
         else:

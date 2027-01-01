@@ -192,6 +192,24 @@ class Tasks(test_move.Quick, unittest.TestCase):
 
         self.assertEqual(sum("aster" in question for question in self.asked), 1)
 
+    @unittest.skipUnless(AESGCM, "needs cryptography")
+    def test_no_master_password_stops_all_that_wait(self):
+        self.work.logins.create("correct horse")
+        self.again()
+        self.desk = Desk(work=self.work)
+        jobs = [self.desk.refresh([name]) for name in ("sw1", "sw2")]
+        self.until(lambda: any(job.question for job in jobs))
+
+        # Both have to be at the question before it is answered
+        time.sleep(1)
+
+        for job in jobs:
+            self.end(job, "failed")
+            self.assertIn("master password", job.last[0])
+
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("aster password", self.asked[0])
+
     def test_a_mistake_in_netconfig(self):
         trouble = []
         self.desk.trouble = trouble.append

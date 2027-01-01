@@ -21,7 +21,7 @@ from .config import Config
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, label_of
 from .lines import ROUTERS
-from .model import Cancelled, ConfigError, Stopped, SwitchError
+from .model import Cancelled, ConfigError, NoMaster, Stopped, SwitchError
 from .move import Move, step_lines, stopped
 from .pages import NO_KEY, client_file, import_lines
 from .work import Work
@@ -189,7 +189,7 @@ class Job:
             answer, self.question, self.answer = self.answer, None, None
             self.desk.bump()
 
-        # No answer can also mean to go on without a password
+        # No answer can also mean to do without a master password
         self.check()
         return answer
 
@@ -402,7 +402,7 @@ class Desk:
         try:
             self.wait_turn(job)
             state = "done" if what(self.begin(job), job, *args) is not False else "failed"
-        except Stopped as error:
+        except (NoMaster, Stopped) as error:
             job.say(str(error), view.WARN)
         except Cancelled:
             job.say("cancelled, no password was given", view.WARN)

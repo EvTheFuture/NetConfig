@@ -12,10 +12,10 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 # The path has to be set before these can be found
 from fake_switch import FakeSwitch  # noqa: E402
 
-from nclib import view  # noqa: E402
+from nclib import cli, view  # noqa: E402
 from nclib.config import Config, GroupVlan, move_old_files  # noqa: E402
 from nclib.logins import AESGCM, Logins, WrongMaster  # noqa: E402
-from nclib.model import Cancelled, ConfigError, LoginError, LoginUnclear, SwitchError  # noqa: E402
+from nclib.model import ConfigError, LoginError, LoginUnclear, NoMaster, SwitchError  # noqa: E402
 from nclib.ui import edit_line  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -258,7 +258,7 @@ class Case(unittest.TestCase):
         self.assertRaises(WrongMaster, Logins(path).open, "wrong horse")
         answers = iter(["wrong horse", ""])
         work = Work(self.config, lambda _, question: next(answers))
-        self.assertRaises(Cancelled, work.open_logins)
+        self.assertRaises(NoMaster, work.open_logins)
 
         with open(path, encoding="ascii") as handle:
             text = handle.read()
@@ -267,6 +267,42 @@ class Case(unittest.TestCase):
         place = text.index('"salt": "') + 9
         self.write("logins.enc", text[:place] + ("A" if text[place] != "A" else "B") + text[place + 1:])
         self.assertRaises(WrongMaster, Logins(path).open, "correct horse")
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_wrong_master_asks_no_switch_password(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        path = self.config.path("logins.enc")
+
+        with open(path, "rb") as handle:
+            before = handle.read()
+
+        self.again()
+        answers = iter(["wrong horse", "", "wrong horse", "", "wrong horse", "correct horse"])
+        self.work.ask = lambda _, question: (self.asked.append(question), next(answers))[1]
+
+        # Not for what reads, and not for a backup, which would be open then
+        self.assertRaises(NoMaster, self.work.refresh, "sw1")
+        self.assertRaises(NoMaster, self.work.take_backups, ["sw1"], self.said.append)
+        self.assertEqual(self.work.backups.list(), [])
+
+        # The right one still opens what was saved
+        self.work.refresh("sw1")
+        self.assertEqual(len(self.asked), 6)
+        self.assertTrue(all("aster password" in question for question in self.asked))
+        self.assertIn("Wrong", self.asked[1])
+
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    @unittest.skipUnless(AESGCM, "needs py3-cryptography")
+    def test_command_stops_without_the_master(self):
+        self.master = "correct horse"
+        self.work.refresh("sw1")
+        self.again()
+        self.master = ""
+        self.assertRaises(NoMaster, cli.refresh, self.work, ["sw1", "sw2"])
+        self.assertEqual(len(self.asked), 1)
 
     @unittest.skipUnless(AESGCM, "needs py3-cryptography")
     def test_new_master_and_forget(self):

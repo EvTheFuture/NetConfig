@@ -32,6 +32,14 @@ class Cancelled(SwitchError):
         super().__init__("cancelled")
 
 
+class NoMaster(Cancelled):
+    """There are saved logins, and the master password was not given."""
+
+    def __init__(self):
+        super().__init__()
+        self.args = ("stopped: the saved logins need the right master password. When it is forgotten, clear it under logins (--clear-master)",)
+
+
 class Stopped(Cancelled):
     """The user did not want to wait any longer for an answer."""
 
