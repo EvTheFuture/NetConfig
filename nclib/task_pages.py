@@ -112,7 +112,7 @@ class TaskPages:
             self.window.hline(row, 1, " ", columns - 2)
 
             if text:
-                self.put(row, 2, f"{text[:max(0, columns - 4 - len(hint))]}{hint}", self.colours[colour])
+                self.put(row, 2, f"{text[:max(0, columns - 4 - len(hint))]}{hint}", self.colours[colour] | (curses.A_REVERSE if colour == view.BAD else 0))
 
             # The cursor of a text that is typed stays where it was
             self.window.move(*place)
@@ -140,13 +140,18 @@ class TaskPages:
             return False
 
         # What was said last stays there, unless there is something newer
-        self.note = self.work.config.broken or self.noted
+        self.note = self.noted
+
+        if self.work.config.broken:
+            self.note_trouble(self.work.config.broken)
 
         for job in self.desk.jobs:
             # How a switch answered is seen in its row
             if job.kind == "refresh" and not job.running and not job.seen:
                 job.seen = True
-                self.note = job.last[0] if job.state == "failed" else self.note
+
+                if job.state == "failed":
+                    self.note_end(job)
 
         return True
 
@@ -232,7 +237,7 @@ class TaskPages:
     def show_task(self, job, box=False):
         """Show how a task ended: a single line below the list, more in a box.
 
-        With BOX it is a box in any case.
+        An error is always in a box. With BOX it is one in any case.
         """
         job.seen = True
         lines = [line for line in job.lines if not line[0].endswith("...")]
@@ -247,17 +252,41 @@ class TaskPages:
             return
 
         if job.kind in ("refresh", "login", "shell") and not box:
-            self.note = job.last[0] if failed else ""
+            self.note = ""
+
+            if failed:
+                self.tell_end(job)
+
             return
 
         # A look that did not work has no more than the reason
         alone = len([line for line in lines if line[0]]) < 2
 
         if not box and alone and (job.kind not in READ or job.kind in LOOKING and failed):
-            self.note = job.last[0]
+            self.tell_end(job)
             return
 
-        self.show(f"{job.title}: {'stopped' if failed else 'done'}", self.whole(lines or [("nothing to tell", view.PLAIN)]))
+        bad = failed and any(colour == view.BAD for _, colour in lines)
+        self.show(f"{job.title}: {'stopped' if failed else 'done'}", self.whole(lines or [("nothing to tell", view.PLAIN)]), bad=bad)
+
+    @staticmethod
+    def is_error(job):
+        """Tell whether a task ended with an error, and not because of the user."""
+        return job.state == "failed" and job.last[1] == view.BAD
+
+    def note_end(self, job):
+        """Show the last line of a task below the list."""
+        if self.is_error(job):
+            self.note_trouble(job.last[0])
+        else:
+            self.note = job.last[0]
+
+    def tell_end(self, job):
+        """The same, with a box for an error."""
+        if self.is_error(job):
+            self.tell_trouble(job.last[0], f"{job.title}: stopped")
+        else:
+            self.note = job.last[0]
 
     def show_changes(self, job):
         """Show what would change, and do it on a yes."""

@@ -41,7 +41,7 @@ class Script(Overview):
         self.backdrop = None
         self.waiting = False
         self.news = 0
-        self.note = self.noted = ""
+        self.note = self.noted = self.trouble = ""
         self.marks = set()
         self.inside = {}
         self.folded = set()
@@ -54,12 +54,12 @@ class Script(Overview):
         """Return the next key; a text is typed in one step."""
         return self.keys.pop(0)
 
-    def box(self, title, foot, lines, top=0, chosen=None):
+    def box(self, title, foot, lines, top=0, chosen=None, bad=False):
         """Keep what a box shows."""
         self.boxes.append((title, [text.rstrip() for text, _ in lines]))
         return 0, 0, 0, 20
 
-    def prompt(self, title, question, value="", hidden=False):
+    def prompt(self, title, question, value="", hidden=False, wrong=False):
         """Take the next key as the text."""
         self.boxes.append((title, [question, value]))
         return self.keys.pop(0)

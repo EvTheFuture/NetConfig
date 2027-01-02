@@ -51,6 +51,10 @@ cd NetConfig
 Where the likely values are known they are in a list. With `[ ]` in front Space
 marks more than one. Anything else can still be typed, in the last row.
 
+When something that you did does not work, a box with a red frame says why, and
+Enter or Esc closes it. An error in the background does not get in the way: it is
+a red bar at the bottom.
+
 Without the full screen: `netconfig --plan`, `--diff`, `--files`, `--apply` (with
 `--save` to save it on the device too), `--save`, `--table`,
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,

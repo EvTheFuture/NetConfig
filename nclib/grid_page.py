@@ -87,7 +87,7 @@ class GridPage:
         lost = newer.take_over(grid)
 
         if lost:
-            self.note = f"port {', '.join(lost)} was changed by somebody else meanwhile: look, and mark it once more"
+            self.note_trouble(f"port {', '.join(lost)} was changed by somebody else meanwhile: look, and mark it once more")
 
         return newer
 
@@ -106,7 +106,7 @@ class GridPage:
         try:
             self.write_grid(grid)
         except ConfigError as error:
-            self.note = str(error)
+            self.tell_trouble(str(error))
             return False
 
         return True
@@ -141,7 +141,7 @@ class GridPage:
                 self.put(3 + line, 2 + SIDE + index * wide, text.rjust(wide), self.colours[colour] | (curses.A_REVERSE if chosen else 0))
 
         words, colour = cell_words(grid, grid.columns[column], grid.vids[row])
-        self.put(height - 5, 2, (self.note or words)[:width - 4], 0 if self.note else self.colours[colour])
+        self.put_note(words, self.colours[colour])
 
 
 def cell_look(column, vid):

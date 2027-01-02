@@ -409,8 +409,8 @@ class PolicyPage:
         for spot, (index, part) in enumerate(lines[top:top + room]):
             self.draw_line(2 + spot, rows[index], part, spots, widths, columns[column].key if index == place else "")
 
-        words = self.note or (cell_words(rows[place], columns[column]) if rows and rows[place].sort != "head" else "")
-        self.put(height - 5, 2, words[:width - 4], 0 if self.note or not rows else self.colours[rows[place].colour])
+        words = cell_words(rows[place], columns[column]) if rows and rows[place].sort != "head" else ""
+        self.put_note(words, self.colours[rows[place].colour] if rows else 0)
 
     def draw_line(self, spot, row, part, spots, widths, chosen):
         """Draw one line of a row; CHOSEN is its column with the cursor."""

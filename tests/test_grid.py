@@ -232,12 +232,12 @@ class GridTest(unittest.TestCase):
         self.assertEqual(self.use("sw2", 2), "access=20")
 
         # What cannot be set does not get lost by leaving
-        self.press("right", "down", "down", "delete", "esc", "enter", "u", "esc")
+        self.press("right", "down", "down", "delete", "esc", "enter", "enter", "u", "esc")
         self.assertEqual(self.use("sw1", 2), "access=30")
 
     def test_a_page_without_ports(self):
         self.work.states.clear()
-        self.press()
+        self.press("enter")
         self.assertIn("never asked", self.screen.note)
 
 

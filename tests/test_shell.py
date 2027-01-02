@@ -65,10 +65,12 @@ class Keys(test_routes.Case):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def press(self, key, row):
+    def press(self, key, row, *keys):
         """Press a key on a row of the overview; return what is told."""
         self.screen.note = ""
+        self.screen.keys = list(keys)
         self.screen.guard(self.screen.command, key, row)
+        self.assertEqual(self.screen.keys, [])
         return self.screen.note
 
     def test_opens(self):
@@ -85,14 +87,15 @@ class Keys(test_routes.Case):
         self.assertEqual(self.screen.changing(), [])
 
     def test_no_shell(self):
-        self.assertIn("sw1 has no shell", self.press("s", ("switch", "sw1")))
-        self.assertIn("one device", self.press("s", ("stack", "st1")))
-        self.assertIn("one device", self.press("s", ("group", "home")))
-        self.assertEqual((self.opened, self.screen.desk.jobs, self.screen.boxes), ([], [], []))
+        self.assertIn("sw1 has no shell", self.press("s", ("switch", "sw1"), "enter"))
+        self.assertIn("one device", self.press("s", ("stack", "st1"), "enter"))
+        self.assertIn("one device", self.press("s", ("group", "home"), "enter"))
+        self.assertEqual((self.opened, self.screen.desk.jobs), ([], []))
+        self.assertEqual([title for title, _ in self.screen.boxes], ["That did not work"] * 3)
 
     def test_s_saves_nothing(self):
         with mock.patch.object(self.screen, "save") as save:
-            self.press("s", ("switch", "sw1"))
+            self.press("s", ("switch", "sw1"), "enter")
             save.assert_not_called()
             self.press("S", ("switch", "sw1"))
             save.assert_called_once_with(["sw1"])
@@ -102,7 +105,7 @@ class Keys(test_routes.Case):
             raise SwitchError("no answer in time")
 
         self.enough(SshDevice, "login", fail)
-        self.assertIn("no answer in time", self.press("s", ("switch", "vm1")))
+        self.assertIn("no answer in time", self.press("s", ("switch", "vm1"), "enter"))
         self.assertEqual(self.opened, [])
 
     def test_password(self):

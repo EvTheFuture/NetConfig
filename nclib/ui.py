@@ -22,7 +22,7 @@ from .grid import first_untagged
 from .grid_page import GridPage
 from .known import ALONE, folder_entries, folder_names, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, position_entries, value_of
 from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
-from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
+from .model import TAGGED, UNTAGGED, ConfigError, Stopped, SwitchError
 from .move import Move, place_now, read_target, stopped
 from .pages import RouterPages
 from .places import find_cities
@@ -180,6 +180,9 @@ class Screen:
         # The note that the page shows, which stays when it is drawn again
         self.noted = ""
 
+        # The last note that is an error, which looks different from others
+        self.trouble = ""
+
         # The rows that a box covers, the task that is followed in one, and
         # what was taken in of the tasks
         self.covered = (0, 0)
@@ -272,8 +275,36 @@ class Screen:
             style = self.colours[colour] | (curses.A_REVERSE if top + line == chosen else 0)
             self.put(2 + line, 2, (box + text)[:width].ljust(width), style)
 
-        words = self.note or (rows[chosen][4] if rows else "")
-        self.put(height - 5, 2, words[:width], self.colours[rows[chosen][3]] if rows and not self.note else 0)
+        self.put_note(rows[chosen][4] if rows else "", self.colours[rows[chosen][3]] if rows else 0)
+
+    def put_note(self, words, style):
+        """Draw the line below the list: the note, or WORDS when there is none."""
+        rows, columns = self.window.getmaxyx()
+        width = columns - 4
+
+        if self.note and self.note == self.trouble:
+            # An error is a bar over the whole line
+            self.put(rows - 5, 2, f" {self.note}"[:width].ljust(width), self.colours[view.BAD] | curses.A_REVERSE | curses.A_BOLD)
+        else:
+            self.put(rows - 5, 2, (self.note or words)[:width], 0 if self.note else style)
+
+    def note_trouble(self, text):
+        """Tell an error in the line below the list, without a box.
+
+        That is for what happened in the background: a box would be in the way
+        of what the user does right now.
+        """
+        self.note = self.trouble = text
+
+    def tell_trouble(self, text, title="That did not work"):
+        """Tell an error in a box, as an answer to what the user just did.
+
+        It stays in the line below the list after that, until the next key.
+        """
+        # A key that was pressed too often would close it unread
+        self.flush()
+        self.show(title, self.whole([(line, view.BAD) for line in text.splitlines()]), bad=True)
+        self.note_trouble(text)
 
     def is_marked(self, kind, key, marks):
         """Tell whether a row, or all of a stack or a folder, is marked."""
@@ -383,8 +414,11 @@ class Screen:
 
         return news, make(self.work, *args)
 
-    def box(self, title, foot, lines, top=0, chosen=None):
-        """Draw a box in the middle; return its place and its inner height."""
+    def box(self, title, foot, lines, top=0, chosen=None, bad=False):
+        """Draw a box in the middle; return its place and its inner height.
+
+        With BAD its frame has the colour of an error.
+        """
         self.redraw()
         rows, columns = self.window.getmaxyx()
         width = min(columns - 4, max([24, len(title) + 6, len(foot) + 4] + [text_width(text) + 4 for text, _ in lines]))
@@ -392,20 +426,21 @@ class Screen:
         inner = max(1, height - 4)
         first, left = (rows - height) // 2, (columns - width) // 2
         self.covered = (first, first + height)
+        edge = self.colours[view.BAD] | curses.A_BOLD if bad else 0
 
         for row in range(height):
             self.put(first + row, left, " " * width)
 
         for row in range(1, height - 1):
-            self.window.addch(first + row, left, curses.ACS_VLINE)
-            self.window.addch(first + row, left + width - 1, curses.ACS_VLINE)
+            self.window.addch(first + row, left, curses.ACS_VLINE, edge)
+            self.window.addch(first + row, left + width - 1, curses.ACS_VLINE, edge)
 
         for row, start, end in ((0, curses.ACS_ULCORNER, curses.ACS_URCORNER), (height - 3, curses.ACS_LTEE, curses.ACS_RTEE), (height - 1, curses.ACS_LLCORNER, curses.ACS_LRCORNER)):
-            self.window.hline(first + row, left, curses.ACS_HLINE, width)
-            self.window.addch(first + row, left, start)
-            self.window.addch(first + row, left + width - 1, end)
+            self.window.hline(first + row, left, curses.ACS_HLINE, width, edge)
+            self.window.addch(first + row, left, start, edge)
+            self.window.addch(first + row, left + width - 1, end, edge)
 
-        self.put(first, left + 2, f" {title} "[:width - 4], curses.A_BOLD)
+        self.put(first, left + 2, f" {title} "[:width - 4], edge | curses.A_REVERSE if bad else curses.A_BOLD)
         self.put(first + height - 2, left + 2, foot[:width - 4])
 
         for row, (text, colour) in enumerate(lines[top:top + inner]):
@@ -414,19 +449,20 @@ class Screen:
 
         return first, left, width, inner
 
-    def show(self, title, lines, confirm=False, answers="", leave="cancel"):
+    def show(self, title, lines, confirm=False, answers="", leave="cancel", bad=False):
         """Show lines that can be scrolled; return True for a yes.
 
         ANSWERS is what to say about other keys than y, like "d deploy, s
-        save": then the key is returned. LEAVE is what Esc does then.
+        save": then the key is returned. LEAVE is what Esc does then. BAD is
+        for lines about an error.
         """
-        foot = f"{answers}, Esc {leave}" if answers else "y to confirm, n or Esc to cancel" if confirm else "Up Down scroll, Esc back"
+        foot = f"{answers}, Esc {leave}" if answers else "y to confirm, n or Esc to cancel" if confirm else "Enter or Esc closes this" if bad else "Up Down scroll, Esc back"
         keys = [answer.split()[0] for answer in answers.split(", ") if answer]
         lines = [(line, view.PLAIN) if isinstance(line, str) else line for line in lines]
         top = 0
 
         while True:
-            inner = self.box(title, foot, lines, top)[3]
+            inner = self.box(title, foot, lines, top, bad=bad)[3]
             key = self.key()
             place = self.move(key, top, max(1, len(lines) - inner + 1))
 
@@ -564,7 +600,7 @@ class Screen:
         error = ""
 
         while True:
-            text = self.prompt(title, error or question, text)
+            text = self.prompt(title, error or question, text, wrong=bool(error))
             values = [value.strip() for value in (text or "").split(",") if value.strip()]
             error = wrong(",".join(values)) if values and wrong else ""
 
@@ -624,16 +660,19 @@ class Screen:
         except curses.error:
             pass
 
-    def prompt(self, title, question, value="", hidden=False):
-        """Ask for one line; return None when it was cancelled."""
+    def prompt(self, title, question, value="", hidden=False, wrong=False):
+        """Ask for one line; return None when it was cancelled.
+
+        WRONG is for when the question tells what is wrong with the line.
+        """
         self.cursor(1)
 
         try:
-            return self.read_line(title, question, value, hidden)
+            return self.read_line(title, question, value, hidden, wrong)
         finally:
             self.cursor(0)
 
-    def read_line(self, title, question, value, hidden):
+    def read_line(self, title, question, value, hidden, wrong):
         """Let a line be edited until Enter or Esc."""
         place = len(value)
 
@@ -643,10 +682,11 @@ class Screen:
 
             # Of a long line the part around the cursor is shown
             start = max(0, place - (room - 4))
-            row, column = self.box(title, "Enter to go on, Esc to cancel", [(question.ljust(room), view.PLAIN), ("> " + shown[start:start + room - 3], view.PLAIN)])[:2]
+            asked = self.whole([(question.ljust(room), view.BAD if wrong else view.PLAIN)])
+            row, column = self.box(title, "Enter to go on, Esc to cancel", [*asked, ("> " + shown[start:start + room - 3], view.PLAIN)], bad=wrong)[:2]
 
             try:
-                self.window.move(row + 2, column + 4 + text_width(shown[start:place]))
+                self.window.move(row + 1 + len(asked), column + 4 + text_width(shown[start:place]))
             except curses.error:
                 # The window is too small for it
                 pass
@@ -696,11 +736,16 @@ class Screen:
         if not os.path.exists(path):
             write_private(path, head)
 
+        failed = ""
+
         with self.aside():
             try:
                 subprocess.run([*shlex.split(os.environ.get("EDITOR") or "vi"), path], check=False)
             except OSError as error:
-                self.note = f"the editor did not start: {error}"
+                failed = f"the editor did not start: {error}"
+
+        if failed:
+            self.tell_trouble(failed)
 
         told = len(self.work.config.told)
         self.work.config.load()
@@ -779,7 +824,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            address = self.prompt(title, wrong or f"The NEW address, as ADDRESS/LENGTH (now {now.address})", address)
+            address = self.prompt(title, wrong or f"The NEW address, as ADDRESS/LENGTH (now {now.address})", address, wrong=bool(wrong))
 
             if address is None:
                 return
@@ -809,7 +854,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         shown = [(line, view.WARN if line.startswith("NOTE") else view.PLAIN) for line in lines] + ([("", view.PLAIN)] if lines and errors else []) + [(line, view.BAD) for line in stopped(errors)]
 
         if errors:
-            self.show(f"{name} is NOT moved", shown)
+            self.show(f"{name} is NOT moved", shown, bad=True)
             return
 
         answer = self.show(f"{title}?", shown, answers="m move, S move and save on the device")
@@ -890,7 +935,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            name = self.prompt("New VLAN group" + (f" in {folder}" if folder else ""), wrong or "Its name", name)
+            name = self.prompt("New VLAN group" + (f" in {folder}" if folder else ""), wrong or "Its name", name, wrong=bool(wrong))
 
             if not name or not name.strip():
                 return
@@ -942,7 +987,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            name = self.prompt(f"Rename the folder {old}", wrong or "Its new name, kept here only", name)
+            name = self.prompt(f"Rename the folder {old}", wrong or "Its new name, kept here only", name, wrong=bool(wrong))
 
             if name is None:
                 return
@@ -1000,7 +1045,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            name = self.prompt(f"Rename the stack {stack}", wrong or "Its new name, kept here only", name)
+            name = self.prompt(f"Rename the stack {stack}", wrong or "Its new name, kept here only", name, wrong=bool(wrong))
 
             if name is None:
                 return
@@ -1024,7 +1069,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            name = self.prompt(f"Rename the device {old}", wrong or "Its new name, kept here only: the device itself keeps its own", name)
+            name = self.prompt(f"Rename the device {old}", wrong or "Its new name, kept here only: the device itself keeps its own", name, wrong=bool(wrong))
 
             if name is None:
                 return
@@ -1166,7 +1211,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
 
         while True:
             question = wrong or "A city, or LATITUDE,LONGITUDE in degrees. Kept here only"
-            value = self.prompt(title, question, value) if wrong else self.pick(title, question, position_entries(config), value, empty=True, other="A city, or LATITUDE,LONGITUDE", none=none)
+            value = self.prompt(title, question, value, wrong=True) if wrong else self.pick(title, question, position_entries(config), value, empty=True, other="A city, or LATITUDE,LONGITUDE", none=none)
 
             if value is None:
                 return
@@ -1580,11 +1625,14 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         self.work.config.put_vlans(group, [GroupVlan(vid, name.strip(), text.strip())])
 
     def guard(self, what, *args):
-        """Do something and show what went wrong in the note line."""
+        """Do something and show what went wrong."""
         try:
             what(*args)
-        except (ConfigError, SwitchError) as error:
+        except Stopped as error:
+            # The user wanted that, so it is no error
             self.note = str(error)
+        except (ConfigError, SwitchError) as error:
+            self.tell_trouble(str(error))
 
     def command(self, key, row):
         """Do what a key of the overview says."""

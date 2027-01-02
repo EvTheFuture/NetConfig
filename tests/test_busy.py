@@ -75,6 +75,20 @@ class BusyTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "no good"):
             self.screen.busy("Title", "working...", fail)
 
+    def test_an_error_is_in_a_box(self):
+        def fail(error):
+            raise error
+
+        self.screen.keys = ["x", "enter"]
+        self.screen.guard(fail, ConfigError("no good"))
+        self.assertEqual(self.screen.boxes, [("That did not work", ["no good"])] * 2)
+        self.assertEqual((self.screen.note, self.screen.trouble, self.screen.keys), ("no good", "no good", []))
+
+        # What the user stopped is no error
+        self.screen.boxes, self.screen.trouble = [], ""
+        self.screen.guard(fail, Stopped("the login"))
+        self.assertEqual((self.screen.note, self.screen.trouble, self.screen.boxes), ("stopped while asking for the login", "", []))
+
     def test_esc_stops_only_what_may_be_stopped(self):
         with mock.patch.object(self.screen, "follow_key", lambda: "esc"):
             with self.assertRaises(Stopped):

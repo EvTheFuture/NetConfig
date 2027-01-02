@@ -268,8 +268,9 @@ class Screen(Case):
         self.assertEqual((title, lines[:4]), ("What is sw1?", list(labels().values())))
         self.assertIn("nothing answers", lines[-1])
 
-        # It can be added all the same, no user for a Netgear
-        self.add("sw1", address, "enter", "enter", "enter")
+        # It can be added all the same, no user for a Netgear. The
+        # last Enter closes the box that says why the login failed
+        self.add("sw1", address, "enter", "enter", "enter", "enter")
         self.assertEqual(self.config.switches["sw1"].kind, "netgear-gs")
 
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")

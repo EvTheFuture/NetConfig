@@ -22,6 +22,7 @@ from nclib.desk import Desk  # noqa: E402
 from nclib.logins import AESGCM  # noqa: E402
 from nclib.model import ConfigError  # noqa: E402
 from nclib.move import read_target  # noqa: E402
+from nclib.routes import free_port  # noqa: E402
 
 WAIT_S = 15
 
@@ -237,6 +238,21 @@ class Tasks(test_move.Quick, unittest.TestCase):
         self.assertIn(90, self.new.vlans)
         self.assertRegex(screen.boxes[-1][0], "Deploy to sw1, sw2: done")
         self.assertIn("sw2: checked, NOT saved on the device (S saves)", screen.boxes[-1][1])
+
+    def test_an_error_in_the_background(self):
+        """It is told without a box, which is for what is waited for."""
+        screen = self.screen()
+        switch = self.work.config.switches["sw1"]
+        self.work.config.put_switch("sw1", f"127.0.0.1:{free_port()}", switch.options)
+        self.end(self.desk.refresh(["sw1"]), "failed")
+        self.assertTrue(screen.meanwhile())
+        self.assertIn("sw1", screen.note)
+        self.assertEqual((screen.trouble, screen.boxes), (screen.note, []))
+
+        # The same while the user waits for it
+        screen.keys = ["enter"]
+        self.assertFalse(screen.open_task(self.desk.refresh(["sw1"])))
+        self.assertRegex(screen.boxes[-1][0], "stopped$")
 
     def test_left_in_the_background(self):
         screen = self.screen()

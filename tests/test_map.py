@@ -173,7 +173,7 @@ class Files(unittest.TestCase):
         screen.work = Work(self.config, lambda *_: "")
         typed = ["nowhere at all", "paris", "99,0", "1,2"]
         asked = []
-        screen.prompt = lambda title, question, value="": asked.append(question) or typed.pop(0)
+        screen.prompt = lambda title, question, value="", wrong=False: asked.append(question) or typed.pop(0)
         screen.pick = lambda title, question, known, value="", **_: typed.pop(0)
         screen.choose = lambda *_, **__: None if len(typed) == 2 else 0
         screen.set_position(["ap2"], "ap2")
