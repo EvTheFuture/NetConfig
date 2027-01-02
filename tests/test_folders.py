@@ -97,7 +97,7 @@ class Folders(Case):
 
         # Only whole levels, and nothing at all is never all of them
         for wrong in ("Nor", "Norway/Oslo", "Oslo 2", "/", ""):
-            with self.assertRaisesRegex(ConfigError, "no switch, stack or folder"):
+            with self.assertRaisesRegex(ConfigError, "no device, stack or folder"):
                 names_of(self.config, [wrong])
 
     def test_members_of_a_stack_share_it(self):
@@ -206,7 +206,7 @@ class Folders(Case):
         # Nothing is different where there are none
         self.write("sw1 10.0.0.1\n")
         self.config.sync()
-        self.assertTrue(view.overview(self.work)[0].startswith(f"{'SWITCH':<16} ADDRESS"))
+        self.assertTrue(view.overview(self.work)[0].startswith(f"{'DEVICE':<16} ADDRESS"))
 
     def test_fold(self):
         self.press("enter", "Norway/Oslo 2")
@@ -310,7 +310,7 @@ class Page(test_web.Web, unittest.TestCase):
         self.assertEqual(Config().folder_of("loose"), "Norway/Oslo 2/Sweden/Hall 1")
         self.bad(409, "already", "/api/foldername", {"folder": "Norway", "new": "Denmark"})
         self.bad(409, "no folder", "/api/foldername", {"folder": "Sweden", "new": "x"})
-        self.bad(400, "no switch", "/api/folder", {"names": [], "folder": "x"})
+        self.bad(400, "no device", "/api/folder", {"names": [], "folder": "x"})
         self.good("/api/add", {"name": "new", "address": "10.0.0.20", "kind": "linux", "folder": "Denmark/Hosts"})
         self.good("/api/group", {"group": "home", "folder": "Denmark"})
         self.assertEqual(self.good("/api/state")["groups"][0]["folder"], "Denmark")

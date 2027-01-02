@@ -483,7 +483,7 @@ class Case(unittest.TestCase):
         self.work.refresh("sw1")
         self.assertEqual(self.work.saved("sw1"), (False, ["IGMP snooping"]))
         rows = {row[1]: row for row in view.overview(self.work)[1]}
-        self.assertIn("NOT SAVED on the switch: IGMP snooping", rows["sw1"][4])
+        self.assertIn("NOT SAVED on the device: IGMP snooping", rows["sw1"][4])
         self.assertEqual(rows["sw1"][3], view.WARN)
 
         # It is still known after a restart of the program

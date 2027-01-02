@@ -236,7 +236,7 @@ class Tasks(test_move.Quick, unittest.TestCase):
         self.assertEqual(screen.keys, [])
         self.assertIn(90, self.new.vlans)
         self.assertRegex(screen.boxes[-1][0], "Deploy to sw1, sw2: done")
-        self.assertIn("sw2: checked, NOT saved on the switch (S saves)", screen.boxes[-1][1])
+        self.assertIn("sw2: checked, NOT saved on the device (S saves)", screen.boxes[-1][1])
 
     def test_left_in_the_background(self):
         screen = self.screen()

@@ -142,7 +142,7 @@ class Switches(Web, unittest.TestCase):
         self.assertEqual(self.good("/api/copy?name=sw2")["known"], ["sw1"])
         texts = [note["text"] for note in self.good("/api/copy?name=sw2&source=sw1")["notes"]]
         self.assertIn("port 5   access=20", texts)
-        self.bad(404, "no such switch", "/api/copy", {"source": "sw9", "name": "sw2"})
+        self.bad(404, "no such device", "/api/copy", {"source": "sw9", "name": "sw2"})
         self.bad(409, "cannot be copied", "/api/copy", {"source": "sw2", "name": "sw2"})
         self.good("/api/copy", {"source": "sw1", "name": "sw2"})
         self.assertEqual(Config().ports["sw2", 5].text, "access=20")
@@ -406,7 +406,7 @@ class Switches(Web, unittest.TestCase):
         self.bad(404, "no such stack", "/api/stackname", {"stack": "st9", "name": "attic"})
         self.bad(400, "no spaces", "/api/stackname", {"stack": "st1", "name": "my attic"})
         self.bad(409, "letters", "/api/stackname", {"stack": "st1", "name": "attic/1"})
-        self.bad(409, "name of a switch", "/api/stackname", {"stack": "st1", "name": "sw3"})
+        self.bad(409, "name of a device", "/api/stackname", {"stack": "st1", "name": "sw3"})
         self.bad(409, "on its own", "/api/stackname", {"stack": "sw3", "name": "attic"})
         self.good("/api/stackname", {"stack": "st1", "name": "attic"})
         self.assertEqual([one["name"] for one in self.good("/api/state")["stacks"]], ["attic", "sw3"])

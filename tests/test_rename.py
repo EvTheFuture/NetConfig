@@ -106,7 +106,7 @@ class Files(unittest.TestCase):
         self.assertEqual({name: plain(text) for name, text in self.texts().items()}, {name: plain(text.replace("ap1/rule/z", "rule/z")) for name, text in FILES.items()})
 
     def test_refused(self):
-        for name, words in (("my ap", "letters"), ("", "letters"), ("a\n", "letters"), ("sw1", "switch sw1"), ("st1", "stack"), ("all", "every device"), ("aps", "addresses.conf")):
+        for name, words in (("my ap", "letters"), ("", "letters"), ("a\n", "letters"), ("sw1", "device sw1"), ("st1", "stack"), ("all", "every device"), ("aps", "addresses.conf")):
             with self.assertRaisesRegex(ConfigError, words):
                 self.config.rename_switch("ap1", name)
 
@@ -152,7 +152,7 @@ class Files(unittest.TestCase):
         self.run_keys(command, "N", ("switch", "ap1"), keys=["ap1"])
         self.assertEqual(self.texts(), FILES)
         self.run_keys(command, "N", ("switch", "ap1"), keys=["my ap", "ap10", " attic "])
-        self.assertEqual([lines[0] for _, lines in self.screen.boxes[-2:]], ["The name of a switch has letters, digits and _ . - only", "There is a switch ap10 already"])
+        self.assertEqual([lines[0] for _, lines in self.screen.boxes[-2:]], ["The name of a device has letters, digits and _ . - only", "There is a device ap10 already"])
         self.assertEqual(self.screen.marks, {"attic", "sw1"})
         self.assertIn("ap1 is attic now", self.screen.note)
 
@@ -337,9 +337,9 @@ class Page(test_web.Web, unittest.TestCase):
         self.page.login()
         self.job("/api/refresh", {"names": ["sw1"]})
         shown = self.job("/api/changes", {"names": ["sw1"]})
-        self.bad(404, "no such switch", "/api/name", {"name": "sw9", "new": "attic"})
+        self.bad(404, "no such device", "/api/name", {"name": "sw9", "new": "attic"})
         self.bad(400, "no spaces", "/api/name", {"name": "sw1", "new": "my attic"})
-        self.bad(409, "switch sw2 already", "/api/name", {"name": "sw1", "new": "sw2"})
+        self.bad(409, "device sw2 already", "/api/name", {"name": "sw1", "new": "sw2"})
         self.bad(409, "name of a stack", "/api/name", {"name": "sw1", "new": "st1"})
         job = self.job("/api/name", {"name": "sw1", "new": "attic"})
         self.assertIn("sw1 is attic now", self.text(job))

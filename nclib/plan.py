@@ -67,26 +67,26 @@ def port_error(number, port, state, group_vlans):
         return f"port {number} is a VLAN device, choose the VLANs of the port under it"
 
     if number not in state.ports:
-        return f"port {number} is in ports.conf, the switch does not have it"
+        return f"port {number} is in ports.conf, the device does not have it"
 
     if number in state.lag_ports:
         return f"port {number} is in a LAG, those are not handled yet: use - for it"
 
     if port.vid > 1 and port.vid not in group_vlans:
-        return f"port {number} uses VLAN {port.vid}, which is in no group of the switch"
+        return f"port {number} uses VLAN {port.vid}, which is in no group of the device"
 
     missing = set(port.tagged or ()) - set(group_vlans) - {1}
 
     if missing:
-        return f"port {number} has VLAN {number_list(missing)} tagged, in no group of the switch"
+        return f"port {number} has VLAN {number_list(missing)} tagged, in no group of the device"
 
     missing = set(port.also) - set(group_vlans) - {1}
 
     if missing:
-        return f"port {number} has VLAN {number_list(missing)} untagged too, in no group of the switch"
+        return f"port {number} has VLAN {number_list(missing)} untagged too, in no group of the device"
 
     if not port.vid and port.tagged is None and not group_vlans:
-        return f"port {number} gets all VLANs tagged, but the switch has no VLANs from a group"
+        return f"port {number} gets all VLANs tagged, but the device has no VLANs from a group"
 
     return ""
 
@@ -209,13 +209,13 @@ def make_plan(switch, config, state, max_vlans):
     highest = state.facts.get("max_vid", 4094)
 
     if wanted[-1] > highest:
-        plan.errors.append(f"VLAN {number_list([vid for vid in wanted if vid > highest])}: the switch takes ids up to {highest}")
+        plan.errors.append(f"VLAN {number_list([vid for vid in wanted if vid > highest])}: the device takes ids up to {highest}")
 
     if extra:
-        plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the switch and stays as it is")
+        plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the device and stays as it is")
 
     if len(set(state.vlans) | set(wanted)) > max_vlans:
-        plan.errors.append(f"{len(set(state.vlans) | set(wanted))} VLANs, the switch takes {max_vlans} at most")
+        plan.errors.append(f"{len(set(state.vlans) | set(wanted))} VLANs, the device takes {max_vlans} at most")
 
     if plan.missing and not any(port.use == "trunk" for port in managed.values()):
         plan.warnings.append("no trunk port in ports.conf: new VLANs get no way to the other switches")
@@ -230,6 +230,6 @@ def check_management(plan, state, vid, old, new):
     linked = [port for port in new if state.links.get(port)]
 
     if any(state.links.get(port) for port in old) and not linked:
-        plan.errors.append(f"no port with a link would be left in the management VLAN {vid}: the switch could not be reached")
+        plan.errors.append(f"no port with a link would be left in the management VLAN {vid}: the device could not be reached")
     elif lost:
         plan.warnings.append(f"port {number_list(lost)} leaves the management VLAN {vid}: do not be connected through it")

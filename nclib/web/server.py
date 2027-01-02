@@ -525,7 +525,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def switch(session, name):
         """Return the name of a switch there is."""
         if not isinstance(name, str) or name not in session.desk.work.config.switches:
-            raise Refused(404, "there is no such switch any more")
+            raise Refused(404, "there is no such device any more")
 
         return name
 
@@ -915,7 +915,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         names = [self.switch(session, name) for name in list_of(body, "names")]
 
         if not names:
-            raise Refused(400, "no switch chosen")
+            raise Refused(400, "no device chosen")
 
         # In the order of the files, as the full screen does it
         return [name for name in session.desk.work.config.switches if name in names]
@@ -1321,7 +1321,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         config = session.desk.work.config
 
         if not all(config.vlans_of(config.switches[name]) for name, _ in ports):
-            raise ConfigError("the switch has no VLANs from a group yet: import them from a switch, or choose its groups")
+            raise ConfigError("the device has no VLANs from a group yet: import them from a device, or choose its groups")
 
         if mode == "all":
             return "tagged"

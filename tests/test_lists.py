@@ -195,7 +195,7 @@ class ListsTest(unittest.TestCase):
         self.run_keys(rename, "st1", keys=["my stack", "", "st2", "sw1", "ap1", " attic "])
         self.assertEqual([lines[0] for _, lines in self.screen.boxes[-5:]], [
             "The name of a stack has letters, digits and _ . - only", "The name of a stack has letters, digits and _ . - only",
-            "There is a stack st2 already", "sw1 is the name of a switch", "ap1 is the name of a switch"])
+            "There is a stack st2 already", "sw1 is the name of a device", "ap1 is the name of a device"])
 
         # Only the name is another one, on every member
         self.assertEqual("\n".join(self.config.lines("switches.conf")), before.replace("st1/", "attic/"))

@@ -20,9 +20,9 @@ from .times import WEEK, week_of
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 SWITCHES_HEAD = """\
-# The switches, one a line.
+# The devices, one a line.
 #
-# OPTIONS: groups=A,B    the VLAN groups this switch gets
+# OPTIONS: groups=A,B    the VLAN groups this device gets
 #          stack=S/N     member N of the virtual stack S: the members are shown
 #                        as one switch and share their groups
 #          type=TYPE     the kind: omada-es (when there is none),
@@ -50,9 +50,9 @@ SWITCHES_HEAD = """\
 """
 
 VLANS_HEAD = """\
-# The VLAN groups. Every switch of a group gets all VLANs of the group.
-# NAME is what the switch shows (- for none), DESCRIPTION is kept here only.
-# The folder that a group is shown in is optional, like that of a switch.
+# The VLAN groups. Every device of a group gets all VLANs of the group.
+# NAME is what the device shows (- for none), DESCRIPTION is kept here only.
+# The folder that a group is shown in is optional, like that of a device.
 #
 # [GROUP] folder="A/B/C"
 # VID   NAME        DESCRIPTION
@@ -61,7 +61,7 @@ VLANS_HEAD = """\
 PORTS_HEAD = """\
 # The ports. A port without a line here is never changed.
 #
-# USE: tagged      every VLAN of the switch's groups tagged, none untagged
+# USE: tagged      every VLAN of the device's groups tagged, none untagged
 #      tagged=20,30-33               only these VLANs tagged
 #      tagged=20,30-33/untagged=40   the same, and VLAN 40 untagged
 #      trunk       every VLAN tagged, and VLAN 1 untagged
@@ -788,7 +788,7 @@ class Config:
             numbers = [switch.member for switch in members]
 
             if len(set(numbers)) != len(numbers):
-                raise ConfigError(f"switches.conf: two switches have the same number in the stack {stack}")
+                raise ConfigError(f"switches.conf: two devices have the same number in the stack {stack}")
 
             folders = split_unique(switch.folder for switch in members if switch.folder)
 
@@ -843,7 +843,7 @@ class Config:
             name, _, port = words[0].rpartition("/")
 
             if name not in self.switches or not NAME_RE.match(port) or len(words) < 2:
-                raise ConfigError(f"{where}: expected SWITCH/PORT USE [DESCRIPTION], with a switch of switches.conf")
+                raise ConfigError(f"{where}: expected DEVICE/PORT USE [DESCRIPTION], with a device of switches.conf")
 
             key = (name, port_key(port))
 
@@ -1170,7 +1170,7 @@ class Config:
         # Two stacks with one name would be one stack, and a command for a
         # name that a switch has too would be for that switch only
         if name in self.switches:
-            return f"{name} is the name of a switch"
+            return f"{name} is the name of a device"
 
         return f"There is a stack {name} already" if name in self.stacks() else ""
 
@@ -1182,7 +1182,7 @@ class Config:
             raise ConfigError(f"there is no stack {stack} any more")
 
         if not any(switch.options.get("stack") for switch in members):
-            raise ConfigError(f"{stack} is a switch on its own, not a stack")
+            raise ConfigError(f"{stack} is a device on its own, not a stack")
 
         wrong = self.wrong_stack_name(stack, name)
 
@@ -1196,24 +1196,24 @@ class Config:
     def wrong_switch_name(self, switch, name):
         """Return why a switch cannot get a name, or an empty text."""
         if not NAME_RE.fullmatch(name):
-            return "The name of a switch has letters, digits and _ . - only"
+            return "The name of a device has letters, digits and _ . - only"
 
         if name == switch:
             return ""
 
         if name in self.switches:
-            return f"There is a switch {name} already"
+            return f"There is a device {name} already"
 
         if name in self.stacks():
             return f"{name} is the name of a stack"
 
         # on=all in wifi.conf is for every device
         if name == "all":
-            return "all stands for every device, no switch can be called that"
+            return "all stands for every device, no device can be called that"
 
         # @NAME is that of addresses.conf before it is a device
         if name in self.lines_of["addresses.conf"] and self.places_of(switch):
-            return f"There is a @{name} in addresses.conf, and @{switch} is used for this switch"
+            return f"There is a @{name} in addresses.conf, and @{switch} is used for this device"
 
         return ""
 
@@ -1254,7 +1254,7 @@ class Config:
         for ssh, not that of a switch.
         """
         if old not in self.switches:
-            raise ConfigError(f"there is no switch {old} any more")
+            raise ConfigError(f"there is no device {old} any more")
 
         wrong = self.wrong_switch_name(old, new)
 

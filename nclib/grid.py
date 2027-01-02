@@ -10,7 +10,7 @@ from .config import Port, number_list
 from .model import TAGGED, UNTAGGED, ConfigError
 from .plan import port_after, port_error, port_now
 
-NO_GROUP = "the switch has no VLANs from a group yet: import them from a switch, or choose its groups"
+NO_GROUP = "the device has no VLANs from a group yet: import them from a device, or choose its groups"
 
 # What Space makes of a cell
 NEXT = {None: TAGGED, TAGGED: UNTAGGED, UNTAGGED: None}

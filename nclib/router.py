@@ -289,7 +289,7 @@ class Router(Firewall):
         extra = sorted(set(state.vlans) - set(wanted) - {1})
 
         if extra:
-            plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the switch and stays as it is")
+            plan.warnings.append(f"VLAN {number_list(extra)} is in no group of the device and stays as it is")
 
         if not state.vlan_enabled:
             self.off_the_bridge()

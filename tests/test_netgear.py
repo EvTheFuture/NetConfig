@@ -144,7 +144,7 @@ class Case(unittest.TestCase):
     def test_ids(self):
         self.config.put_vlans("home", [GroupVlan(4094, "high", "")])
         self.work.refresh("gs1")
-        self.assertEqual(self.work.plan("gs1").errors, ["VLAN 4094: the switch takes ids up to 4093"])
+        self.assertEqual(self.work.plan("gs1").errors, ["VLAN 4094: the device takes ids up to 4093"])
 
     def test_login(self):
         self.password = "wrong"

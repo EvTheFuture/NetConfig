@@ -15,7 +15,7 @@
 <main id="login" class="login" hidden>
     <form id="login-form" class="login-card" autocomplete="on">
         <h1 class="mark"><img src="/icon.svg" alt="" width="28" height="28">netconfig</h1>
-        <p class="login-lead">Log in to see and set up your switches.</p>
+        <p class="login-lead">Log in to see and set up your devices.</p>
         <label class="field">
             <span>User</span>
             <input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="none"
@@ -48,8 +48,8 @@
             <span id="bar-way" class="way"></span>
         </div>
         <div class="bar-tools">
-            <button id="btn-refresh-all" class="btn quiet" type="button" title="Ask every switch (R)">Ask all</button>
-            <button id="btn-backups" class="btn quiet" type="button" title="The backups of the switches (b)">Backups</button>
+            <button id="btn-refresh-all" class="btn quiet" type="button" title="Ask every device (R)">Ask all</button>
+            <button id="btn-backups" class="btn quiet" type="button" title="The backups of the devices (b)">Backups</button>
             <button id="btn-files" class="btn quiet" type="button" title="The files as text (e)">Files</button>
             <button id="btn-logins" class="btn quiet" type="button" title="The saved logins and the master password (l)">Logins</button>
             <button id="btn-jobs" class="btn quiet" type="button" title="What was done since you logged in (v)">Log</button>
@@ -62,13 +62,13 @@
     <p id="notice" class="notice" role="status" hidden></p>
 
     <div id="view-fleet">
-        <section class="filters" aria-label="Which switches to show">
+        <section class="filters" aria-label="Which devices to show">
             <div id="chips" class="chips"></div>
-            <input id="search" class="search" type="search" placeholder="Find a switch" aria-label="Find a switch"
+            <input id="search" class="search" type="search" placeholder="Find a device" aria-label="Find a device"
                 autocomplete="off" spellcheck="false">
-            <button id="btn-add" class="btn" type="button" title="Add a switch (a)">Add a switch</button>
+            <button id="btn-add" class="btn" type="button" title="Add a device (a)">Add a device</button>
         </section>
-        <div id="fleet" class="fleet near" role="table" aria-label="Switches"></div>
+        <div id="fleet" class="fleet near" role="table" aria-label="Devices"></div>
         <p id="empty" class="empty" hidden></p>
         <div class="section-head">
             <h2>VLAN groups</h2>
@@ -79,7 +79,7 @@
 
     <div id="view-device" hidden>
         <section class="place">
-            <button id="place-back" class="btn quiet" type="button" title="Back to the overview (Esc)">All switches</button>
+            <button id="place-back" class="btn quiet" type="button" title="Back to the overview (Esc)">All devices</button>
             <h2 id="place-name"></h2>
             <span id="place-sub" class="place-sub"></span>
             <div id="place-actions" class="place-actions"></div>

@@ -34,17 +34,17 @@ GOODBYE_S = 5
 
 KEYS = """\
 Up Down PgUp PgDn Home End   move
-Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
+Enter   a device or a stack: its ports; a group: its VLANs; an OpenWrt
         device: its ports, networks, WiFi, WireGuard and firewall; a Linux
         host: its interfaces, bridges and firewall
-Space   mark a switch, or all of a stack or a folder; the commands are for
+Space   mark a device, or all of a stack or a folder; the commands are for
         the marked ones, or for the row when none is marked
-o       the folder of the switch, the stack, the VLAN group or the marked
-        switches, like A/B/C
+o       the folder of the device, the stack, the VLAN group or the marked
+        devices, like A/B/C
         with as many levels as you like. On a folder: move it into another
         one, N gives it another name
         Enter folds a folder and opens it, Left folds the one the row is in
-r  R    ask the switch how it is configured; R every switch. It goes on in
+r  R    ask the device how it is configured; R every device. It goes on in
         the background, Esc stops it
 v       the tasks: what goes on in the background, how far it is, and how it
         ended. Enter opens one, x stops one that only asks. On every page
@@ -53,39 +53,39 @@ f       the files that a deploy and a save would write on the OpenWrt device or
         Linux host, like the interfaces and the firewall: what is different in
         them, red is now and green is new. f there shows them as a whole
 u       show what would change, then deploy it: with or without saving it on
-        the switch
+        the device
 s       a shell on the OpenWrt device or Linux host of the row, with the login
         and the way that netconfig has for it. exit or Ctrl-D comes back
-S       save on the switch what it runs now. SAVED is NO when that is not
+S       save on the device what it runs now. SAVED is NO when that is not
         what it was last saved with from here, ? when that is not known
-b  B    the backups of the switch: make one, compare, restore, export; on a
-        VLAN group those of all. B makes a backup of every switch now
+b  B    the backups of the device: make one, compare, restore, export; on a
+        VLAN group those of all. B makes a backup of every device now
 t       the grid: which port of the stack is in which VLAN, and change it
-g       the VLAN groups of the switch or the stack
-N       another name for the switch, or on the row of a stack for the stack.
-        It is kept here only, all that is known of the switch goes along
+g       the VLAN groups of the device or the stack
+N       another name for the device, or on the row of a stack for the stack.
+        It is kept here only, all that is known of the device goes along
 n       a new VLAN group, on a folder in that
-I       take the VLANs and the ports of the switch into the files, of an
+I       take the VLANs and the ports of the device into the files, of an
         OpenWrt device all the rest too. Only reads it
 C       copy: give this switch the VLANs and the ports of another one, in the
         files. Change there what has to be different, u deploys it
-a       add a switch, by its name and address. netconfig finds out what kind
+a       add a device, by its name and address. netconfig finds out what kind
         it is, and asks only when that is not clear
-i       about the switch: where it is, its model, firmware, addresses and
+i       about the device: where it is, its model, firmware, addresses and
         more, as it said the last time. l there sets the location
 m       move an Omada switch: another address and another management VLAN in
         one go
-w       the way to the switch: through jump hosts, and other addresses that
+w       the way to the device: through jump hosts, and other addresses that
         are tried when the usual one does not answer
-l       logins: change or clear the password of the switch, and the
+l       logins: change or clear the password of the device, and the
         master password
 e       edit the files
 q       quit
 
 While a task goes on in a box, b leaves it alone: it goes on in the
 background, and the line at the bottom of every page has how far it is. Tasks
-for different switches go on side by side, one for a switch that is busy waits
-for its turn. A change at a switch cannot be stopped halfway, and q waits for
+for different devices go on side by side, one for a device that is busy waits
+for its turn. A change at a device cannot be stopped halfway, and q waits for
 it when you want that.
 
 In a text:      Left Right Home End move, Backspace Delete remove, Ctrl-U
@@ -95,12 +95,12 @@ In a list:      Up Down move, Enter choose. With [ ] in front more than one
 In the ports:   Space mark, Enter choose the VLANs of the marked ports (or
                 the row's), d the description of the row's, t the grid, p and
                 u as here.
-                Yellow is not on the switch yet: now -> after u
+                Yellow is not on the device yet: now -> after u
 In the grid:    arrows move, a makes a cell U and leaves the other U of the
                 port, Space makes a cell T (tagged), U (untagged) or
                 empty; t, u and Del do it at once. A port has one U: a new
                 one takes the old one off. * is not set yet, Enter sets all
-                of it. Yellow is not on the switch yet, - is a VLAN that
+                of it. Yellow is not on the device yet, - is a VLAN that
                 the port leaves: p shows the changes and deploys them
 In the VLANs:   a add, d the description, Enter the name and the description
 Of OpenWrt and Linux hosts:
@@ -117,8 +117,8 @@ Of the backups: b makes one, Enter shows what can be done with the row: c
                 compare, r restore, x export, D delete. E encrypts all that
                 are not yet
 
-Nothing goes to a switch before you said yes to its list of changes. Each
-one is checked afterwards. Without saving, a restart of the switch can take
+Nothing goes to a device before you said yes to its list of changes. Each
+one is checked afterwards. Without saving, a restart of the device can take
 it back to how it was. An OpenWrt device takes a change back by itself when
 netconfig does not reach it any more."""
 
@@ -809,7 +809,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.show(f"{name} is NOT moved", shown)
             return
 
-        answer = self.show(f"{title}?", shown, answers="m move, S move and save on the switch")
+        answer = self.show(f"{title}?", shown, answers="m move, S move and save on the device")
 
         if not answer:
             return
@@ -819,9 +819,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
     def save(self, names):
         """Save the settings on switches, on a yes."""
         lines = [(name + ": " + {True: "saved already", False: "not saved, changed: " + ", ".join(differ), None: "not known if it is saved"}[saved], view.PLAIN) for name in names for saved, differ in [self.work.saved(name)]]
-        lines += [("", view.PLAIN), ("What each switch runs now is what it starts with from then on.", view.PLAIN)]
+        lines += [("", view.PLAIN), ("What each device runs now is what it starts with from then on.", view.PLAIN)]
 
-        if self.show("Save on the switch?", lines, confirm=True):
+        if self.show("Save on the device?", lines, confirm=True):
             self.open_task(self.desk.save(names))
 
     def shell(self, name):
@@ -889,7 +889,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         # Of a folder itself, not of all in it: the folders below it stay
         moved = row[1] if row and row[0] == "folder" and not self.marks else ""
         group = row[1] if row and row[0] == "group" and not self.marks else ""
-        what = moved or group or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} switches")
+        what = moved or group or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} devices")
         now = {moved.rpartition("/")[0]} if moved else {config.group_folders.get(group, "")} if group else {config.folder_of(config.switches[name].stack) for name in names}
         known = [entry for entry in folder_entries(config) if not moved or not f"{value_of(entry)}/".startswith(moved + "/")]
         question = f"The folder that {what} goes into" if known or moved else "Its name. Levels have a / between them, like A/B/C"
@@ -966,7 +966,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         config = self.work.config
 
         if not any(switch.options.get("stack") for switch in config.stacks()[stack]):
-            raise ConfigError(f"{stack} is a switch on its own, not a stack")
+            raise ConfigError(f"{stack} is a device on its own, not a stack")
 
         name = stack
         wrong = ""
@@ -996,7 +996,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         wrong = ""
 
         while True:
-            name = self.prompt(f"Rename the switch {old}", wrong or "Its new name, kept here only: the switch itself keeps its own", name)
+            name = self.prompt(f"Rename the device {old}", wrong or "Its new name, kept here only: the device itself keeps its own", name)
 
             if name is None:
                 return
@@ -1039,13 +1039,13 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         if chosen <= len(free):
             return "{}/{}".format(*free[chosen - 1])
 
-        text = self.prompt("Add a switch", "The stack and its number there, like st1/2")
+        text = self.prompt("Add a device", "The stack and its number there, like st1/2")
         return f"{text.strip()}{'' if '/' in text else '/1'}" if text and text.strip() else None
 
     def add_switch(self, folder=""):
         """Ask for a new switch in a folder, and find out what kind it is."""
-        name = self.prompt("Add a switch", "Its name")
-        address = (self.prompt("Add a switch", f"The address of {name}") or "").strip() if name else ""
+        name = self.prompt("Add a device", "Its name")
+        address = (self.prompt("Add a device", f"The address of {name}") or "").strip() if name else ""
         via = self.jump_hosts(name, "") if address else None
 
         if via is None:
@@ -1078,7 +1078,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
 
         Return its kind and what else its line needs, None for Esc.
         """
-        found = self.busy("Add a switch", f"looking what {name} is...", detect, name, address, via, stops=True)
+        found = self.busy("Add a device", f"looking what {name} is...", detect, name, address, via, stops=True)
         kinds = labels()
 
         if not found.sure:
@@ -1107,7 +1107,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         """Show what is known of switches, and set where they are."""
         while True:
             lines = [line for name in names for line in view.info_lines(self.work, name) + [("", view.PLAIN)]][:-1]
-            what = names[0] if len(names) == 1 else f"{len(names)} switches"
+            what = names[0] if len(names) == 1 else f"{len(names)} devices"
 
             if not self.show(f"About {what}", lines, answers="l location" + (" of all of them" if len(names) > 1 else ""), leave="back"):
                 return
@@ -1204,10 +1204,10 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             keys += [("m", "m  change the master password"), ("x", "x  clear the master password, and all saved logins with it")]
 
         if not keys:
-            self.show("Logins", ["no logins are saved, choose a switch first"])
+            self.show("Logins", ["no logins are saved, choose a device first"])
             return
 
-        notes = ["This is what netconfig logs in with. The switch itself keeps its password."] if name else []
+        notes = ["This is what netconfig logs in with. The device itself keeps its password."] if name else []
         chosen = self.choose("Logins", [text for _, text in keys], keys="".join(one for one, _ in keys), notes=notes)
 
         if chosen is None:
@@ -1226,7 +1226,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "m":
             left = self.busy("Logins", "changing the master password...", self.work.change_master)
             self.note = "the master password is changed" + (f", but {len(left)} backups still have the old one" if left else ", for the backups too")
-        elif self.show("Clear the master password?", ["All saved switch logins are removed with it.", "They have to be typed again.", "", "The encrypted backups stay, and still need this password to be opened."], confirm=True):
+        elif self.show("Clear the master password?", ["All saved device logins are removed with it.", "They have to be typed again.", "", "The encrypted backups stay, and still need this password to be opened."], confirm=True):
             self.busy("Logins", "clearing the saved logins...", self.work.clear_master)
             self.note = "the master password and all saved logins are cleared"
 
@@ -1290,7 +1290,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
     def edit(self, name=None):
         """Ask which file to edit; NAME is the device that is chosen now."""
         files = [
-            ("s  the switches", "switches.conf", SWITCHES_HEAD),
+            ("s  the devices", "switches.conf", SWITCHES_HEAD),
             ("v  the VLAN groups", "vlans.conf", VLANS_HEAD),
             ("p  the ports", "ports.conf", PORTS_HEAD),
             ("n  the networks", "networks.conf", head_of("networks.conf")),
@@ -1344,7 +1344,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             members = [switch.name for switch in self.work.config.stacks()[stack]]
             unsaved = [name for name in members if self.work.saved(name)[0] is False]
             waiting = sum(row[0] == "port" and row[3] == view.WARN for row in rows)
-            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the switch yet: u deploys" if waiting else "")
+            title = f"{stack}: {len(rows)} ports" + (f", {len(marks)} marked" if marks else "") + (f", {waiting} not on the device yet: u deploys" if waiting else "")
             title += f", NOT SAVED: {', '.join(unsaved)}, S saves" if unsaved else ""
             self.list_page(title, "Enter choose VLANs, Space mark, t grid, d description, p show changes, u deploy, S save, s shell, Esc back", head, rows, chosen, marks)
             self.note = ""
@@ -1417,7 +1417,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         groups = self.work.config.vlans_of(self.work.config.switches[row[0]])
 
         if kind != leave and not groups:
-            raise ConfigError("the switch has no VLANs from a group yet: in the overview I imports them from a switch, g chooses the group")
+            raise ConfigError("the device has no VLANs from a group yet: in the overview I imports them from a device, g chooses the group")
 
         vlans = {1: GroupVlan(1, "", ""), **groups}
         vids = sorted(vlans)
@@ -1497,7 +1497,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
                 raise ConfigError(f"VLAN {vid} is in the group already")
 
         old = self.work.config.groups[group].get(vid) or GroupVlan(vid, "", "")
-        name = self.prompt(f"VLAN {vid}", "Its name on the switch: 10 letters, digits and _ at most", old.name)
+        name = self.prompt(f"VLAN {vid}", "Its name on the device: 10 letters, digits and _ at most", old.name)
         text = self.prompt(f"VLAN {vid}", "Its description, kept here only", old.description) if name is not None else None
 
         if text is None:
@@ -1605,10 +1605,10 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.seek = None
             self.marks &= set(self.work.config.switches)
             self.chosen = max(0, min(self.chosen, len(rows) - 1))
-            title = f"netconfig: {len(self.work.config.switches)} switches" + (f", {len(self.marks)} marked" if self.marks else "")
+            title = f"netconfig: {len(self.work.config.switches)} devices" + (f", {len(self.marks)} marked" if self.marks else "")
 
             if not rows and not self.note:
-                self.note = "no switches yet: a adds one, ? shows the keys"
+                self.note = "no devices yet: a adds one, ? shows the keys"
 
             self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
@@ -1625,7 +1625,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
                 self.chosen = place
             elif key in ("q", "Q"):
                 if self.may_quit():
-                    self.busy("Quit", "ending what goes on at the switches...", finish, self.desk)
+                    self.busy("Quit", "ending what goes on at the devices...", finish, self.desk)
                     return 0
             else:
                 # A switch that got into another folder is on another row

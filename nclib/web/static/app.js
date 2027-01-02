@@ -43,7 +43,7 @@
     };
 
     const FILTERS = [
-        ["all", "All switches", () => true, ""],
+        ["all", "All devices", () => true, ""],
         ["look", "Need attention", (one) => one.severity >= 1, "warn"],
         ["bad", "Problems", (one) => one.severity === 2, "bad"],
         ["unsaved", "Not saved", (one) => one.saved === false, "warn"],
@@ -56,20 +56,20 @@
             [["Space"], "pick the row, then the next"],
             [["c"], "nothing picked"],
             [["Esc"], "back, or close what is open"],
-            [["R"], "ask every switch"],
-            [["B"], "make a backup of every switch"],
+            [["R"], "ask every device"],
+            [["B"], "make a backup of every device"],
             [["v"], "what was done since you logged in"],
             [["l"], "the saved logins and the master password"],
             [["A"], "your own login here: codes, passkeys, remembered browsers"],
             [["e"], "the files as text"],
             [["?"], "these keys"],
         ]],
-        ["For the switches picked, or the row", [
+        ["For the devices picked, or the row", [
             [["r"], "ask how they are configured"],
             [["p", "u"], "show what would change, and deploy it"],
             [["f"], "the files of an OpenWrt device or Linux host, as a deploy and a save would write them"],
-            [["S"], "save on the switch what it runs now"],
-            [["i"], "about the switch: its place, model, addresses"],
+            [["S"], "save on the device what it runs now"],
+            [["i"], "about the device: its place, model, addresses"],
             [["g"], "its VLAN groups"],
             [["o"], "the folder it is in, like A/B/C. On the row of a folder: move it into another one"],
             [["N"], "another name for it. For a stack or a folder: on its row, or a stack picked as a whole"],
@@ -99,10 +99,10 @@
             [["D"], "remove it"],
         ]],
         ["In the overview", [
-            [["a"], "add a switch, on the row of a folder into that"],
+            [["a"], "add a device, on the row of a folder into that"],
             [["←", "→"], "fold the folder, open it"],
             [["n"], "a new VLAN group, on the row of a folder in that"],
-            [["/"], "find a switch"],
+            [["/"], "find a device"],
         ]],
     ];
 
@@ -737,7 +737,7 @@
             };
             const verb = job.move ? "Move" : "Deploy";
             one.buttons([[verb, "primary", deploy(false)], [`${verb} and save`, "", deploy(true)], ...some], "Cancel");
-            one.foot.title = "Without saving, a restart of the switch goes back to how it was";
+            one.foot.title = "Without saving, a restart of the device goes back to how it was";
         } else if (job.whole.length) {
             one.buttons([[one.whole ? "Only what is different" : "The whole files", "", () => {
                 one.whole = !one.whole;
@@ -1498,7 +1498,7 @@
     function editFolder(names) {
         const now = new Set(names.map((name) => find(name).folder));
         const input = combo("Folder", now.size === 1 ? [...now][0] : "", folderChoice(foldersKnown()));
-        const self = box(`Folder of ${names.length === 1 ? names[0] : plural(names.length, "switch", "switches")}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: at the top. A stack goes as a whole. Kept here only")], [
+        const self = box(`Folder of ${names.length === 1 ? names[0] : plural(names.length, "device", "devices")}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: at the top. A stack goes as a whole. Kept here only")], [
             ["Set", "primary", async () => {
                 const folder = cleanFolder(input.value());
 
@@ -1516,7 +1516,7 @@
 
     function editGroupFolder(one) {
         const input = combo("Folder", one.folder, folderChoice(foldersKnown()));
-        const self = box(`Folder of the VLAN group ${one.name}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: in the list below the switches. Which switches get its VLANs stays as it is")], [
+        const self = box(`Folder of the VLAN group ${one.name}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: in the list below the devices. Which devices get its VLANs stays as it is")], [
             ["Set", "primary", async () => {
                 const folder = cleanFolder(input.value());
 
@@ -1605,7 +1605,7 @@
     function groupRow(one) {
         const node = row("group:" + one.name, "group", () => openPanel({ type: "group", name: one.name }));
         return add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "name", `[${one.name}]`)),
-            add(el("div", "inside"), el("span", "", `${plural(one.vlans.length, "VLAN")} for ${one.users.join(", ") || "no switch"}`)));
+            add(el("div", "inside"), el("span", "", `${plural(one.vlans.length, "VLAN")} for ${one.users.join(", ") || "no device"}`)));
     }
 
     function who(name, cls) {
@@ -1670,7 +1670,7 @@
         });
 
         draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked], data.tree, data.groups, [...folded]], () => {
-            const rows = [sizedHead($("fleet"), "fleet", [[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
+            const rows = [sizedHead($("fleet"), "fleet", [[""], ["Device"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
 
             const byName = new Map(data.stacks.map((one) => [one.name, one]));
             // All that is found is shown, also in a folder that is folded
@@ -1734,14 +1734,14 @@
             $("fleet").replaceChildren(...rows);
             $("fleet").hidden = rows.length === 1;
             $("empty").hidden = rows.length > 1;
-            $("empty").textContent = data.switches.length ? "No switch fits." : "No switches yet. Add a switch starts with the first one.";
+            $("empty").textContent = data.switches.length ? "No device fits." : "No devices yet. Add a device starts with the first one.";
         });
 
         draw("groups", data.groups, () => {
             const rows = data.groups.filter((one) => !one.folder).map((one) => {
                 const node = row("group:" + one.name, "host", () => openPanel({ type: "group", name: one.name }));
                 const cells = el("div", "cells");
-                add(cells, cell("", plural(one.vlans.length, "VLAN")), cell("for", one.users.join(", ") || "no switch"));
+                add(cells, cell("", plural(one.vlans.length, "VLAN")), cell("for", one.users.join(", ") || "no device"));
                 return add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "name", one.name)), cells);
             });
             $("groups").replaceChildren(...rows);
@@ -1760,7 +1760,7 @@
 
             if (marked) {
                 $("tray-count").textContent = `${plural(marked, "port")} not set yet`;
-                $("tray-actions").replaceChildren(button("Set", setGrid, "primary", "Write it into the files. The switch gets it with the next deploy"));
+                $("tray-actions").replaceChildren(button("Set", setGrid, "primary", "Write it into the files. The device gets it with the next deploy"));
             } else if (fleet) {
                 $("tray-count").textContent = `${count} picked`;
                 $("tray-actions").replaceChildren(
@@ -1841,9 +1841,9 @@
                 button("Ask", () => act("r", names), "", "Ask how it is configured (r)"),
                 button("Changes and deploy", () => act("p", names), "primary", "What would change, and deploy it on a yes (p)"),
                 ...(router ? [button("New files", () => act("f", names), "", "Its files as a deploy and a save would write them, and what is different in them (f)")] : []),
-                button("Save", () => act("S", names), "", "Save on the switch what it runs now (S)"),
+                button("Save", () => act("S", names), "", "Save on the device what it runs now (S)"),
                 ...(linux ? [] : [button("Groups", () => act("g", names), "", "Its VLAN groups (g)")]),
-                button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a switch: under its name below" : "Another name for it (N)"),
+                button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a device: under its name below" : "Another name for it (N)"),
                 button("Folder", () => act("o", names), "", "The folder it is shown in (o)"),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
                 ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
@@ -2087,7 +2087,7 @@
         draw("device", [ports, [...state.ports], members()], () => {
             const fronts = el("div", "fronts");
             const list = el("div", "fleet ports");
-            const rows = [sizedHead(list, "ports", [[""], ["Port"], ["Switch"], ["Link"], ["Set to"], ["PVID", "num"], ["Description"], ["VLANs"]])];
+            const rows = [sizedHead(list, "ports", [[""], ["Port"], ["Device"], ["Link"], ["Set to"], ["PVID", "num"], ["Description"], ["VLANs"]])];
 
             for (const one of members()) {
                 const front = el("section", "front");
@@ -2135,7 +2135,7 @@
                 }
 
                 add(cells,
-                    cell("Switch", one.switch),
+                    cell("Device", one.switch),
                     cell("Link", one.link, one.link ? "t-good" : ""),
                     cell("Set to", one.use === "-" ? "" : one.use),
                     cell("PVID", String(one.pvid), "num"),
@@ -2328,7 +2328,7 @@
         await loadDevice();
         renderTray();
         const names = [...new Set(changes.map((change) => change.port[0]))];
-        toast(`${plural(answer.count, "port")} set. The switch gets it with the next deploy.`, false, "Changes and deploy", () => act("p", names));
+        toast(`${plural(answer.count, "port")} set. The device gets it with the next deploy.`, false, "Changes and deploy", () => act("p", names));
 
         for (const note of answer.notes) {
             toast(note, true);
@@ -2374,14 +2374,14 @@
             for (const vlan of table.vlans) {
                 const label = el("th", "left", `${vlan.vid} ${vlan.name}`);
                 label.scope = "row";
-                label.title = vlan.group ? vlan.text : "In no group of the switch: it stays as it is";
+                label.title = vlan.group ? vlan.text : "In no group of the device: it stays as it is";
                 body.append(line(label, table.ports.map((port, index) => gridCell(port, vlan, index, first(index)))));
             }
 
             grid.append(body);
             const holder = add(el("div", "matrix-box"), grid);
             $("device").replaceChildren(...[
-                el("p", "legend", "Press a cell: T tagged, U untagged, then empty. Yellow is not on the switch yet, with a dot it is not set yet. Grey cells cannot be changed, a press tells why."),
+                el("p", "legend", "Press a cell: T tagged, U untagged, then empty. Yellow is not on the device yet, with a dot it is not set yet. Grey cells cannot be changed, a press tells why."),
                 table.unknown.length ? el("p", "legend", `Never asked, so not here: ${table.unknown.join(", ")}.`) : null,
                 ...wrong.map((text) => el("p", "legend note s2", text)),
                 holder].filter(Boolean));
@@ -2935,7 +2935,7 @@
         add(actions,
             button("Ask", () => act("r", [one.name])),
             button("Location", () => editLocation([one.name])),
-            button("Rename", () => renameSwitch(one.name), "", "Another name for this switch"),
+            button("Rename", () => renameSwitch(one.name), "", "Another name for this device"),
             button("The way to it", () => editWays(one.name)),
             ...(one.moves ? [button("Move", () => moveSwitch(one.name), "", "Another address and another management VLAN, in one go (m)")] : []),
             button("Backups", () => goBackups(one.name)),
@@ -2961,7 +2961,7 @@
         }
 
         return [
-            el("p", "dim", `Every switch of the group gets these VLANs: ${one.users.join(", ") || "none yet"}.`),
+            el("p", "dim", `Every device of the group gets these VLANs: ${one.users.join(", ") || "none yet"}.`),
             one.vlans.length ? list : el("p", "dim", "No VLANs yet."),
             add(el("div", "panel-actions"), button("Add a VLAN", () => editVlan(one.name, null), "primary"), button("Folder", () => editGroupFolder(one), "", "The folder it is shown in (o)"), button("Remove one: in the file", () => editFile("vlans.conf"), "quiet")),
         ];
@@ -3014,7 +3014,7 @@
             } else if (names.length === all.members.length && names.every((name) => find(name).stack === stack)) {
                 renameStack(stack);
             } else {
-                toast("One switch or one stack at a time gets another name", true);
+                toast("One device or one stack at a time gets another name", true);
             }
         } else if (key === "i") {
             openPanel({ type: "about", name: one.name });
@@ -3041,7 +3041,7 @@
             list.append(el("span", one.saved === false ? "warn" : "", `${one.name}: ${text}\n`));
         }
 
-        box("Save on the switch?", [list, el("p", "dim", "What each switch runs now is what it starts with from then on.")], [
+        box("Save on the device?", [list, el("p", "dim", "What each device runs now is what it starts with from then on.")], [
             ["Save", "primary", async () => await start("/api/save", { names }, true) ? undefined : false],
         ]);
     }
@@ -3130,7 +3130,7 @@
     function editLocation(names) {
         const now = new Set(names.map((name) => find(name).location));
         const input = combo("Location", now.size === 1 ? [...now][0] : "", state.data.locations.map((value) => ({ value, text: "" })));
-        const self = box(`Location of ${names.length === 1 ? names[0] : plural(names.length, "switch", "switches")}`, [group("Where it is", input, "Kept here only")], [
+        const self = box(`Location of ${names.length === 1 ? names[0] : plural(names.length, "device", "devices")}`, [group("Where it is", input, "Kept here only")], [
             ["Set", "primary", async () => await send("/api/location", { names, location: input.value() }, self.wrong) ? undefined : false],
         ]);
         input.input.focus();
@@ -3140,7 +3140,7 @@
         const user = textInput(one.user);
         const self = box(`Login of ${one.name}`, [
             field("The user to log in as", user, "Its password is asked for next, and tried at once."),
-            el("p", "dim", "This is what netconfig logs in with. The switch itself keeps its password."),
+            el("p", "dim", "This is what netconfig logs in with. The device itself keeps its password."),
         ], [
             ["Go on", "primary", async () => await start("/api/logins", { what: "set", name: one.name, user: user.value.trim() }, false, self.wrong) ? undefined : false],
         ]);
@@ -3164,12 +3164,12 @@
 
     function renameStack(stack) {
         if (!isStack(stack)) {
-            toast(`${stack} is a switch on its own, not a stack`, true);
+            toast(`${stack} is a device on its own, not a stack`, true);
             return;
         }
 
         const name = textInput(stack);
-        const self = box(`Rename the stack ${stack}`, [field("Its new name", name, "Kept here only, nothing changes on the switches")], [
+        const self = box(`Rename the stack ${stack}`, [field("Its new name", name, "Kept here only, nothing changes on the devices")], [
             ["Rename", "primary", async () => await send("/api/stackname", { stack, name: name.value.trim() }, self.wrong) ? undefined : false],
         ]);
         name.select();
@@ -3177,7 +3177,7 @@
 
     function renameSwitch(old) {
         const name = textInput(old);
-        const self = box(`Rename the switch ${old}`, [field("Its new name", name, "Kept here only: its ports, backups and login go along, the switch itself keeps its own name")], [
+        const self = box(`Rename the device ${old}`, [field("Its new name", name, "Kept here only: its ports, backups and login go along, the device itself keeps its own name")], [
             ["Rename", "primary", async () => {
                 const now = name.value.trim();
                 return now === old || await start("/api/name", { name: old, new: now }, false, self.wrong) ? undefined : false;
@@ -3260,7 +3260,7 @@
         const tell = (lines) => seen.replaceChildren(...lines.map((text) => el("p", "dim", text)));
         const place = combo("Location", "", state.data.locations.map((value) => ({ value, text: "" })));
         const shelf = combo("Folder", folder || "", folderChoice(foldersKnown()));
-        const self = box("Add a switch", [
+        const self = box("Add a device", [
             add(el("div", "pair"), field("Name", name), field("Address", address)),
             field("Kind", kind, "It is looked at without a login: no password is sent for that"),
             seen,
@@ -3382,7 +3382,7 @@
     function newGroup(folder) {
         const name = textInput();
         const shelf = combo("Folder", folder || "", folderChoice(foldersKnown()));
-        const self = box("New VLAN group", [field("Its name", name), group("Folder", shelf, "Where it is shown, like A/B/C. Empty: in the list below the switches")], [
+        const self = box("New VLAN group", [field("Its name", name), group("Folder", shelf, "Where it is shown, like A/B/C. Empty: in the list below the devices")], [
             ["Make it", "primary", async () => {
                 if (!await send("/api/group", { group: name.value.trim(), folder: shelf.value() }, self.wrong)) {
                     return false;
@@ -3401,7 +3401,7 @@
         const text = textInput(vlan ? vlan.text : "");
         const self = box(vlan ? `VLAN ${vlan.vid} of ${groupName}` : `Add a VLAN to ${groupName}`, [
             vlan ? null : field("Its id", vid, "1 to 4094"),
-            field("Its name on the switch", name, "10 letters, digits and _ at most"),
+            field("Its name on the device", name, "10 letters, digits and _ at most"),
             field("Description", text, "Kept here only"),
         ].filter(Boolean), [
             ["Set", "primary", async () => await send("/api/vlan", { group: groupName, vid: vid.value.trim(), name: name.value.trim(), text: text.value, new: !vlan }, self.wrong) ? undefined : false],
@@ -3522,9 +3522,9 @@
         const self = box(title, [
             modes,
             vlans,
-            choice.groups ? null : el("p", "confirm-note", "The switch has no VLANs from a group yet: Import takes its own, or Groups chooses one."),
+            choice.groups ? null : el("p", "confirm-note", "The device has no VLANs from a group yet: Import takes its own, or Groups chooses one."),
             ports.length === 1 ? field("Description", text, "Kept here only") : null,
-            el("p", "dim", "The switch gets it with the next deploy."),
+            el("p", "dim", "The device gets it with the next deploy."),
         ].filter(Boolean), [
             ["Set", "primary", async () => {
                 const body = { ports, mode, untagged, tagged: [...tagged], also: [...also] };
@@ -3745,12 +3745,12 @@
         const { logins } = state.data;
         const run = (what, show) => async () => await start("/api/logins", { what }, show, self.wrong) ? undefined : false;
         const buttons = [];
-        let text = "Nothing is saved. The first time a switch is asked you can choose a master password: logins that worked are then saved, encrypted with it.";
+        let text = "Nothing is saved. The first time a device is asked you can choose a master password: logins that worked are then saved, encrypted with it.";
 
         if (!logins.usable) {
             text = "Saved logins need a package on the computer netconfig runs on: apk add py3-cryptography. Without it passwords are kept in memory only, until you log out.";
         } else if (logins.exists) {
-            text = logins.open ? "The saved logins are open, for you, until you log out." : "The saved logins are closed. The master password opens them, it is asked for when a switch needs it.";
+            text = logins.open ? "The saved logins are open, for you, until you log out." : "The saved logins are closed. The master password opens them, it is asked for when a device needs it.";
             buttons.push(...(logins.open ? [] : [["Open them", "primary", run("open")]]), ["Change the master password", "", run("change")], ["Clear it, and all logins", "danger", run("clear")]);
         }
 

@@ -230,7 +230,7 @@ class Devices(Case):
         self.assertEqual(state.vlans[40].ports, {"lan1": "T"})
         self.assertEqual(self.section("network", "lan")["device"], "br-lan.20")
         self.assertEqual(self.texts(), [])
-        self.assertIn("gw: checked, NOT saved on the switch (S saves)", self.said)
+        self.assertIn("gw: checked, NOT saved on the device (S saves)", self.said)
         self.config.put_port("gw", "lan2", "access=30", "")
         self.config.put_port("gw", "lan4", "access=40", "")
         self.assertEqual(self.texts(), ["bridge br-lan: port lan4 joins it", "VLAN 20 lan: port lan2 no member", "VLAN 30 guest: port lan2 untagged", "VLAN 40 iot: port lan4 untagged"])
@@ -257,7 +257,7 @@ class Devices(Case):
     def test_wan_is_no_port(self):
         self.vlans()
         self.config.put_port("gw", "wan", "access=20", "")
-        self.assertIn("port wan is in ports.conf, the switch does not have it", self.plan().errors)
+        self.assertIn("port wan is in ports.conf, the device does not have it", self.plan().errors)
 
     # Saving and going back
 

@@ -37,10 +37,10 @@ PAGE_MAX = 256 * 1024
 # What to tell before a certificate that nobody vouches for is taken
 ODD_CERTIFICATE = (
     "It is only reached by HTTPS, and its certificate is from nobody that this",
-    "computer trusts. That is usual for a switch with a certificate of its own.",
+    "computer trusts. That is usual for a device with a certificate of its own.",
     "",
     "With a yes any certificate is taken from it (insecure=yes), so somebody in",
-    "the network between could pretend to be the switch and get its password.",
+    "the network between could pretend to be the device and get its password.",
 )
 
 # So often a page may send on to another one of the same device

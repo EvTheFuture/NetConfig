@@ -75,7 +75,7 @@ def switch_status(work, name):
         return BAD, plan.errors[0]
 
     _, differ = work.saved(name)
-    unsaved = f"NOT SAVED on the switch: {', '.join(differ)} (S saves)" if differ else ""
+    unsaved = f"NOT SAVED on the device: {', '.join(differ)} (S saves)" if differ else ""
 
     if plan.steps:
         words = f"{unsaved}; " if unsaved else ""
@@ -101,7 +101,7 @@ def overview(work):
     wide = max([16, *(2 * level + 2 + text_width(name.rpartition("/")[2]) for kind, name, level, _ in tree if kind == "folder"),
                 *(2 * level + 2 + len(name) for kind, name, level, _ in tree if kind == "group" and level),
                 *(2 * level + (4 if len(members) > 1 or switch.name != name else 0) + len(switch.name) for kind, name, level, members in tree if kind == "stack" and level for switch in members)])
-    head = f"{cell('SWITCH', wide)} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
+    head = f"{cell('DEVICE', wide)} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
     rows = []
 
     # The column is only there when it is used
@@ -122,7 +122,7 @@ def overview(work):
 
         if kind == "group":
             users = [name for name, switch in config.switches.items() if stack in config.groups_of(switch)]
-            text = f"{cell(f'{indent}[{stack}]', max(wide, len(indent) + len(stack) + 2))} {len(config.groups[stack])} VLANs for {', '.join(users) or 'no switch'}"
+            text = f"{cell(f'{indent}[{stack}]', max(wide, len(indent) + len(stack) + 2))} {len(config.groups[stack])} VLANs for {', '.join(users) or 'no device'}"
             rows.append(("group", stack, text, PLAIN, "a VLAN group: Enter shows its VLANs, o puts it into a folder"))
             continue
 
@@ -156,7 +156,7 @@ def overview(work):
                 why += f"; reached by {other.text}"
 
             if state and work.saved(switch.name)[0] is None:
-                why += "; it is not known if the switch saved its settings (S saves)"
+                why += "; it is not known if the device saved its settings (S saves)"
 
             rows.append(("switch", switch.name, text, colour, why))
 
@@ -252,7 +252,7 @@ def backup_rows(backups):
             why += ": passwords and keys can be read in the file, E encrypts it"
 
         if about.get("unsaved"):
-            why += f"; not saved on the switch then: {', '.join(about['unsaved'])}"
+            why += f"; not saved on the device then: {', '.join(about['unsaved'])}"
 
         rows.append(("backup", backup.id, text, colour, why))
 
@@ -347,7 +347,7 @@ def port_rows(work, stack):
 
     A port that is not yet as it should be shows both, with an arrow.
     """
-    head = f"{'PORT':<6} {'SWITCH':<10} {'LINK':<9} {'SET TO':<18} {'PVID':>4}  {'DESCRIPTION':<28} VLANS (U untagged, T tagged)"
+    head = f"{'PORT':<6} {'DEVICE':<10} {'LINK':<9} {'SET TO':<18} {'PVID':>4}  {'DESCRIPTION':<28} VLANS (U untagged, T tagged)"
     rows = []
 
     for one in port_facts(work, stack):
@@ -468,7 +468,7 @@ def table_lines(work, stack):
         for vid, vlan in work.states[switch.name].vlans.items():
             vlans.setdefault(vid, vlan.name)
 
-    lines = ["U untagged, T tagged, - no member, blank: the switch does not have the VLAN", ""]
+    lines = ["U untagged, T tagged, - no member, blank: the device does not have the VLAN", ""]
     lines.append(f"{'VLAN':>4} {'NAME':<10} " + " ".join(f"{f'{switch.member}/{port}':>4}" for switch, port in columns))
     lines.append(f"{'PVID':>4} {'':<10} " + " ".join(f"{work.states[switch.name].pvids.get(port, '-'):>4}" for switch, port in columns))
 

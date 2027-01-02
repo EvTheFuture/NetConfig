@@ -269,7 +269,7 @@ class TaskPages:
         if not job.ready or not job.offer:
             answer = self.show("What would change", lines, answers=more, leave="back")
         else:
-            answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "S deploy and save on the switch", *([more] if more else [])]))
+            answer = self.show("Deploy these changes?", lines, answers=", ".join(["d deploy", "S deploy and save on the device", *([more] if more else [])]))
 
         if answer == "f":
             self.open_task(self.desk.files(with_files))

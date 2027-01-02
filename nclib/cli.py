@@ -20,8 +20,8 @@ from .work import Work
 COLOURS = {view.GOOD: "\033[32m", view.WARN: "\033[33m", view.BAD: "\033[31m"}
 
 HELP = """\
-Without an option: the switches on a full screen, ? there shows the keys.
-NAME is a switch, a stack or a folder like A/B (A/ when a switch has the name
+Without an option: the devices on a full screen, ? there shows the keys.
+NAME is a device, a stack or a folder like A/B (A/ when a device has the name
 A too); without one a command is for all of them.
 """
 
@@ -53,7 +53,7 @@ def names_of(config, wanted):
             found = config.in_folder(clean_folder(name))
 
         if not found:
-            raise ConfigError(f"there is no switch, stack or folder {name!r} in switches.conf")
+            raise ConfigError(f"there is no device, stack or folder {name!r} in switches.conf")
 
         names += [one for one in found if one not in names]
 
@@ -151,7 +151,7 @@ def move_command(work, options, names):
     if errors:
         return 1
 
-    if input(f"Move it {'and save it on the switch' if options.save else 'without saving it on the switch (--save does)'}? Type yes: ") != "yes":
+    if input(f"Move it {'and save it on the device' if options.save else 'without saving it on the device (--save does)'}? Type yes: ") != "yes":
         print("Nothing was changed.")
         return 1
 
@@ -192,7 +192,7 @@ def command(work, options):
 
     if options.do_import:
         if len(names) != 1 or (not options.group and work.config.switches[names[0]].kind not in ROUTERS):
-            raise ConfigError("--import takes one switch and --group GROUP")
+            raise ConfigError("--import takes one device and --group GROUP")
 
         odd = work.import_switch(names[0], options.group)
 
@@ -233,7 +233,7 @@ def command(work, options):
     if options.save and not options.apply:
         for name in names:
             work.save(name)
-            print(f"{name}: saved on the switch")
+            print(f"{name}: saved on the device")
 
         return 0
 
@@ -266,7 +266,7 @@ def command(work, options):
     if not options.apply or not any(plan.steps for plan in plans.values()):
         return code
 
-    after = "and save them on the switch" if options.save else "without saving them on the switch (--save does)"
+    after = "and save them on the device" if options.save else "without saving them on the device (--save does)"
 
     if input(f"Deploy these changes {after}? Type yes: ") != "yes":
         print("Nothing was changed.")
@@ -284,28 +284,28 @@ def command(work, options):
 def main():
     """Read the command line."""
     parser = argparse.ArgumentParser(prog="netconfig", description="Switches, routers and access points, configured from one place.", epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("name", nargs="*", metavar="NAME", help="a switch, a stack or a folder")
+    parser.add_argument("name", nargs="*", metavar="NAME", help="a device, a stack or a folder")
     what = parser.add_mutually_exclusive_group()
-    what.add_argument("--status", action="store_true", help="the overview as last known, asks no switch")
-    what.add_argument("--info", action="store_true", help="where the switches are, their model, addresses and more as last known, asks no switch")
-    what.add_argument("--refresh", action="store_true", help="ask the switches, then the overview")
-    what.add_argument("--table", action="store_true", help="ask the switches, then which port is in which VLAN")
+    what.add_argument("--status", action="store_true", help="the overview as last known, asks no device")
+    what.add_argument("--info", action="store_true", help="where the devices are, their model, addresses and more as last known, asks no device")
+    what.add_argument("--refresh", action="store_true", help="ask the devices, then the overview")
+    what.add_argument("--table", action="store_true", help="ask the devices, then which port is in which VLAN")
     what.add_argument("--plan", action="store_true", help="show what would change, change nothing")
     what.add_argument("--diff", action="store_true", help="show what would change in the files of OpenWrt devices and Linux hosts, like the interfaces and the firewall; change nothing")
     what.add_argument("--files", action="store_true", help="the same files as a whole, as a deploy and a save would write them")
-    what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the switch too")
+    what.add_argument("--apply", action="store_true", help="show what would change, ask, then deploy it; with --save it is saved on the device too")
     what.add_argument("--move", metavar="ADDRESS/LENGTH", help="give an Omada switch this address, with the length of its network, and with --vlan another management VLAN in one go; it asks before")
-    what.add_argument("--backup", action="store_true", help="make a backup of the switches now")
-    what.add_argument("--backups", action="store_true", help="list the backups, asks no switch")
-    what.add_argument("--compare", nargs="+", metavar="BACKUP", help="what is different between two backups, or between one and the switch as it is now. BACKUP is a name from --backups, or that of a switch for its newest one")
-    what.add_argument("--restore", metavar="BACKUP", help="give a switch a backup back: it asks before, and the switch restarts")
+    what.add_argument("--backup", action="store_true", help="make a backup of the devices now")
+    what.add_argument("--backups", action="store_true", help="list the backups, asks no device")
+    what.add_argument("--compare", nargs="+", metavar="BACKUP", help="what is different between two backups, or between one and the device as it is now. BACKUP is a name from --backups, or that of a device for its newest one")
+    what.add_argument("--restore", metavar="BACKUP", help="give a device a backup back: it asks before, and the device restarts")
     what.add_argument("--export", metavar="BACKUP", help="write the file for the web page of the switch, not encrypted")
     what.add_argument("--encrypt-backups", action="store_true", help="encrypt the backups that are not")
-    what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a switch into the files, of an OpenWrt device its other settings too")
-    what.add_argument("--forget", action="store_true", help="remove the saved logins of the switches named")
+    what.add_argument("--import", action="store_true", dest="do_import", help="take the VLANs and ports of a device into the files, of an OpenWrt device its other settings too")
+    what.add_argument("--forget", action="store_true", help="remove the saved logins of the devices named")
     what.add_argument("--master", action="store_true", help="change the master password of the saved logins")
     what.add_argument("--clear-master", action="store_true", help="remove the master password, and all saved logins with it")
-    parser.add_argument("--save", action="store_true", help="save on the switches what they run now; or what --apply made")
+    parser.add_argument("--save", action="store_true", help="save on the devices what they run now; or what --apply made")
     parser.add_argument("--vlan", help="the management VLAN for --move, else it stays")
     parser.add_argument("--gateway", metavar="ADDRESS", help="the gateway for --move, none for none; else it stays when it is in the network")
     parser.add_argument("--to", metavar="PATH", help="the file or directory for --export, else the one you are in")
@@ -314,7 +314,7 @@ def main():
     options = parser.parse_args()
 
     if not re.fullmatch(r"auto|primary|alt([2-9]|[1-9][0-9])?", options.route):
-        parser.error("--route takes auto, primary, alt, or alt2, alt3... for a further route of the switch")
+        parser.error("--route takes auto, primary, alt, or alt2, alt3... for a further route of the device")
 
     # Ended from outside, the ways through jump hosts are closed as well
     for number in (signal.SIGHUP, signal.SIGTERM):
@@ -353,7 +353,7 @@ def main():
 
         if options.forget:
             if not options.name:
-                raise ConfigError("--forget takes the names of switches")
+                raise ConfigError("--forget takes the names of devices")
 
             print(f"Forgotten: {', '.join(work.forget(options.name)) or 'none, no login was saved for them'}")
             return 0
@@ -377,7 +377,7 @@ def main():
 
         if options.status or options.info or options.backup or options.refresh or options.table or options.plan or options.diff or options.files or options.apply or options.save or options.move or options.do_import:
             if not work.config.switches:
-                raise ConfigError(f"no switches yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
+                raise ConfigError(f"no devices yet: add them to {os.path.join(config_dir(), 'switches.conf')} (the overview does it with a)")
 
             return command(work, options)
 

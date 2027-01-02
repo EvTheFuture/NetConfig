@@ -468,7 +468,7 @@ class Desk:
             if asking and not left:
                 return asking[-1]
 
-            what = left[0] if len(left) == 1 else f"{len(left)} switches"
+            what = left[0] if len(left) == 1 else f"{len(left)} devices"
             return self.start("refresh", f"Ask {what}", left, ask_all, left)
 
     def ask_now(self, name):
@@ -522,7 +522,7 @@ class Desk:
 
     def back_up(self, names):
         """Make a backup of switches now."""
-        return self.start("backup", f"Back up {names[0] if len(names) == 1 else f'{len(names)} switches'}", names, back_up, names)
+        return self.start("backup", f"Back up {names[0] if len(names) == 1 else f'{len(names)} devices'}", names, back_up, names)
 
     def compare(self, old, new=None):
         """Show what is different since a backup, or between two."""
@@ -760,7 +760,7 @@ def import_one(work, job, name, group):
     else:
         lines = [f"Its VLANs are in the group {group}, its ports in the files."]
         lines += work.import_notes
-        lines += ["", "The switch stays as it is until you deploy these ports."] if work.import_notes else []
+        lines += ["", "The device stays as it is until you deploy these ports."] if work.import_notes else []
 
     # What was asked for is not of interest any more
     job.lines = []

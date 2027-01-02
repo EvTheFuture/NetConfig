@@ -26,24 +26,24 @@ cd NetConfig
 
 | Key | |
 |---|---|
-| `a` | [add a switch](#adding-a-device): name, address, its stack and number (`st1/1`), and its login. What kind it is netconfig finds out |
-| `i` | [about a switch](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location |
-| `w` | the [way to a switch](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
-| `l` | logins: change or clear the password of a switch, and the master password |
-| `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
+| `a` | [add a device](#adding-a-device): name, address, its stack and number (`st1/1`), and its login. What kind it is netconfig finds out |
+| `i` | [about a device](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location |
+| `w` | the [way to a device](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
+| `l` | logins: change or clear the password of a device, and the master password |
+| `I` | take the VLANs and the ports of a device that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
-| `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
-| `o` | the [folder](#folders) of the switch, the stack, the VLAN group or the marked switches; on a folder: move it into another one |
-| `N` | [another name](#another-name) for the switch, or on the row of a stack or a folder for that; kept here only |
-| Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device; on a folder: fold or open it |
-| `r`, `R` | ask the switch how it is configured; every switch. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
+| `g` | the VLAN groups of a stack or device, marked in a list; a new one can be made there |
+| `o` | the [folder](#folders) of the device, the stack, the VLAN group or the marked devices; on a folder: move it into another one |
+| `N` | [another name](#another-name) for the device, or on the row of a stack or a folder for that; kept here only |
+| Enter | the ports of a device or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device; on a folder: fold or open it |
+| `r`, `R` | ask the device how it is configured; every device. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
 | `v` | the [tasks](#tasks-in-the-background): what goes on in the background, and how it ended |
-| `b`, `B` | the [backups](#backups) of a switch: make, compare, restore, export; a backup of every switch now |
+| `b`, `B` | the [backups](#backups) of a device: make, compare, restore, export; a backup of every device now |
 | `t` | the [grid](#the-grid): which port is in which VLAN, and change it |
 | `p` | what would change; changes nothing |
 | `f` | the [files](#the-new-files) that a deploy and a save would write on an OpenWrt device or Linux host, and what is different in them; changes nothing |
-| `u` | the same as `p`, then `d` deploys it, or `S` deploys it and saves it on the switch |
-| `S` | save on the switch what it runs now |
+| `u` | the same as `p`, then `d` deploys it, or `S` deploys it and saves it on the device |
+| `S` | save on the device what it runs now |
 | `s` | a [shell](#a-shell) on the OpenWrt device or Linux host |
 | `e` | edit the files |
 | `?` | every key |
@@ -52,14 +52,14 @@ Where the likely values are known they are in a list. With `[ ]` in front Space
 marks more than one. Anything else can still be typed, in the last row.
 
 Without the full screen: `netconfig --plan`, `--diff`, `--files`, `--apply` (with
-`--save` to save it on the switch too), `--save`, `--table`,
+`--save` to save it on the device too), `--save`, `--table`,
 `--refresh`, `--status`, `--info`, `--backup`, `--backups`, `--import NAME --group GROUP`,
-each for the switches, stacks or [folders](#folders) named, or for all. For one backup:
+each for the devices, stacks or [folders](#folders) named, or for all. For one backup:
 `--compare`, `--restore`, `--export`.
 
 ## Tasks in the background
 
-What takes its time at a switch is a task: asking it, a deploy, a save, a move,
+What takes its time at a device is a task: asking it, a deploy, a save, a move,
 a backup, a restore, an import. A box shows how far it is. `b` leaves it alone:
 it goes on in the background, and the line above the keys on every page has its
 progress and its time. `r` and `R` go there at once.
@@ -67,13 +67,13 @@ progress and its time. `r` and `R` go there at once.
 - `v` on any page lists the tasks since the start, also those that are over.
   Enter opens one: what it did, or the changes that it found, to deploy them
   from there. `x` stops one.
-- Tasks for different switches go on side by side. One for a switch that is
+- Tasks for different devices go on side by side. One for a device that is
   busy waits for its turn, in the order they were started.
 - What only asks can be stopped at any time, and so can what still waits. A
-  change at a switch cannot: nobody would know how the switch is then. Of a
-  move the looking for the switch can be stopped.
+  change at a device cannot: nobody would know how the device is then. Of a
+  move the looking for the device can be stopped.
 - The files can be changed meanwhile. A deploy makes what its list showed; when
-  the files or the switch are not as they were then, it does nothing.
+  the files or the device are not as they were then, it does nothing.
 - When a task needs a password it is asked for on the page you are on. In the
   middle of a box or a text it waits until that is closed.
 - `q` during a change asks whether to stay, or to quit as soon as it is over. When
@@ -81,9 +81,9 @@ progress and its time. `r` and `R` go there at once.
   for its turn is not started.
 
 Some things cannot go on in the background, as the next question needs their
-result: looking what a new switch is, opening the saved logins, changing the
-master password, giving a switch another name. A box shows what goes on and for
-how long. Esc stops the look at a new switch, the others come to their end.
+result: looking what a new device is, opening the saved logins, changing the
+master password, giving a device another name. A box shows what goes on and for
+how long. Esc stops the look at a new device, the others come to their end.
 
 The web page has the same: the button at the top, or `v`.
 
@@ -117,7 +117,7 @@ netconfig vm1 --files
   has saved stay as they are. Both sides are shown as `uci` writes them, so other
   quotes and spaces are no difference. Comments go with the first change of a file,
   which is told.
-- A switch with only a web page has no files, and says so: `p` has its changes.
+- A device with only a web page has no files, and says so: `p` has its changes.
 
 ## A shell
 
@@ -131,19 +131,19 @@ terminal that netconfig is in. `exit` or Ctrl-D comes back to the page.
   made root by it.
 - Tasks go on meanwhile. One that needs a password waits until you are back.
 - netconfig does not know what you change there: `r` asks the device again.
-- A switch with only a web page has no shell, and says so.
+- A device with only a web page has no shell, and says so.
 
 ## Another name
 
-`N` on a switch gives it another name (on the page: **Rename**). It goes into
+`N` on a device gives it another name (on the page: **Rename**). It goes into
 every file that has the name: its ports, WiFi, tunnels, firewall, and `@NAME` in
 rules. Its saved login, backups and what was last read or saved go along, so the
 master password is asked for when logins are saved. If one of these cannot be
 changed, none is. `N` on the row of a stack gives the stack another name.
 
-- The name that the switch itself has stays as it is.
-- A `via=` stays too: it has a name or an address for ssh, not one of a switch.
-- A name that still has backups of an earlier switch is refused.
+- The name that the device itself has stays as it is.
+- A `via=` stays too: it has a name or an address for ssh, not one of a device.
+- A name that still has backups of an earlier device is refused.
 
 ## The files
 
@@ -198,12 +198,12 @@ The firewall and the interfaces are in a file for each device:
 | `-`, or no line | the port is left as it is |
 
 In the full screen Enter on a port lets you choose this from a list, for all
-marked ports at once. A port in yellow is not like that on the switch yet: it
+marked ports at once. A port in yellow is not like that on the device yet: it
 shows what it has now and what it gets, and `u` deploys it.
 
 ### The grid
 
-`t` shows all ports of a switch or stack next to each other, with a line for
+`t` shows all ports of a device or stack next to each other, with a line for
 each VLAN. Space (a press on the web page) makes a cell `T`, `U` or empty; `t`,
 `u` and Del do it at once. Nothing is written until Enter (Set on the page),
 then all of it goes into `ports.conf`, and `p` shows the changes and deploys
@@ -218,7 +218,7 @@ them.
 - **All VLANs tagged** stays that for as long as all are marked. When one is
   taken off the port has only those marked, and a VLAN that is added to the
   group later is not on it; that is told.
-- **Not to be changed** are VLANs in no group of the switch, and ports in a
+- **Not to be changed** are VLANs in no group of the device, and ports in a
   LAG. A port that is untagged in such a VLAN cannot get another `U`.
 - **Changed by somebody else** meanwhile: what you marked on that port is
   dropped, and named.
@@ -227,7 +227,7 @@ them.
 
 Several netconfigs, and an editor, can be used at the same time. What another
 one changed shows within a second, a change that was begun with older files is
-refused instead of overwriting them, and only one of them is at a switch at a
+refused instead of overwriting them, and only one of them is at a device at a
 time.
 
 ## Adding a device
@@ -243,7 +243,7 @@ itself*.
 - An OpenWrt device without LuCI, or a Linux host, that no key fits cannot be
   told for sure. Then you choose.
 - Without an answer it can be added all the same, with the kind you choose.
-- A switch that is only reached by HTTPS gets `https=yes`. When its certificate
+- A device that is only reached by HTTPS gets `https=yes`. When its certificate
   is from nobody this computer trusts, you are asked before it is taken
   (`insecure=yes`).
 
@@ -252,7 +252,7 @@ itself*.
 `i` shows what a device told the last time it was asked: model, firmware, MAC
 address, addresses, for an Omada switch the serial number, for OpenWrt how long
 it runs. For a Linux host the model is its distribution and the firmware the
-version of that, what hardware it is stands here. For a stack or marked switches all of them are shown.
+version of that, what hardware it is stands here. For a stack or marked devices all of them are shown.
 
 `l` there sets the location, places in use already are in a list. It is kept
 here only, nothing goes to the device, and the overview gets a column for it.
@@ -727,39 +727,39 @@ upgrade should wait. SAVED is always known: it is compared on the device.
 
 ## Saved logins
 
-The first time a switch is asked you choose a master password. Logins that
+The first time a device is asked you choose a master password. Logins that
 worked are saved in `logins.enc`, next to the files above, and the master
 password is asked for once each time netconfig is started. Leave it empty when
 you choose it to do without: then a password is kept in memory only.
 
 Once there are saved logins they have to be opened. A wrong master password is
 asked for again, and when it is left empty, what needed it stops and nothing is
-changed. The passwords of the switches are not asked for instead.
+changed. The passwords of the devices are not asked for instead.
 
 - The file is encrypted with AES-256-GCM, the key is made from the master
   password with scrypt. The master password is not saved anywhere: when it is
   forgotten, clear it and type the logins again.
-- The key `l` changes and clears the password of a switch and the master
+- The key `l` changes and clears the password of a device and the master
   password. Clearing the master password removes all saved logins, as nothing
-  could open them any more; the [backups](#backups) stay. The passwords on the switches stay as they are.
+  could open them any more; the [backups](#backups) stay. The passwords on the devices stay as they are.
 - The same without the full screen: `netconfig --forget NAME`, `--master` to
   change the master password, `--clear-master`.
-- Every switch has its own login: a password is asked for with the name of the
-  switch and never tried on another one.
+- Every device has its own login: a password is asked for with the name of the
+  device and never tried on another one.
 - An ES switch locks after 5 wrong logins; how many are left is shown.
-- A login that a switch does not take is tried once, as switches lock out. The
+- A login that a device does not take is tried once, as devices lock out. The
   next time it is asked for, and the new one is saved when it works.
 - Without `py3-cryptography` everything else works, but no login is saved.
 
 ## Backups
 
 One is made before every deploy and every restore, and whenever you want: `b`
-shows those of the switch, of the marked ones, or on a VLAN group those of all.
+shows those of the device, of the marked ones, or on a VLAN group those of all.
 There `b` makes one, and Enter tells what can be done with the row:
 
 | | | Without the full screen |
 |---|---|---|
-| `b` | make a backup now (`B` in the overview: of every switch) | `--backup [NAME...]` |
+| `b` | make a backup now (`B` in the overview: of every device) | `--backup [NAME...]` |
 | | list them | `--backups [NAME...]` |
 | `c` | what is different: between two, or with the device as it is now. Passwords and keys are not shown, only that they are others | `--compare BACKUP [BACKUP]` |
 | `r` | give it back to the device | `--restore BACKUP` |
@@ -767,7 +767,7 @@ There `b` makes one, and Enter tells what can be done with the row:
 | `D` | delete it | |
 | `E` | encrypt all that are not yet | `--encrypt-backups` |
 
-BACKUP is the name in the list; the name of a switch is its newest one.
+BACKUP is the name in the list; the name of a device is its newest one.
 
 - **Kept** are the last 20 of each device, in `~/.local/state/netconfig/backup/`.
   Older ones are deleted when a new one is made.
@@ -1009,16 +1009,16 @@ devices or jump hosts has to work without one.
 
 ## What happens in a change
 
-1. The switch is asked again. When it is not as it was in the list you said
+1. The device is asked again. When it is not as it was in the list you said
    yes to, nothing is done.
 2. A [backup](#backups) is made. No backup, no change.
 3. The changes, one at a time; the first one is looked at before the others.
    A port joins its new VLANs before it leaves the old ones.
-4. The switch is asked once more, whether all is as it should be. Only then
+4. The device is asked once more, whether all is as it should be. Only then
    the settings are saved on it, and only when you chose deploy and save. With
-   several switches, the first that fails stops the rest.
+   several devices, the first that fails stops the rest.
 
-A VLAN on a switch that is in none of its groups is named and left alone:
+A VLAN on a device that is in none of its groups is named and left alone:
 nothing is ever deleted. A change that would leave no port with a link in the
 management VLAN is refused.
 
@@ -1069,7 +1069,7 @@ netconfig sw3 --move 10.0.20.5/24 --vlan 20 --gateway 10.0.20.1 --save
 
 ## Saved or not
 
-A switch runs a change at once, and starts with it only when it is saved.
+A device runs a change at once, and starts with it only when it is saved.
 Deploying does not save unless you choose it. SAVED in the overview shows
 where that is still to do, also after a change on the web page of the switch:
 
@@ -1083,7 +1083,7 @@ Omada and Netgear switches do not tell this themselves: netconfig compares. A ch
 made and saved on the web page shows `NO` too, until `S` here. Compared are
 VLANs, PVIDs, the management VLAN, LAGs, port settings, IGMP snooping,
 mirroring, loop prevention and the description of the device, each time the
-switch is asked. The address, QoS and the other settings are not.
+device is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 
@@ -1132,7 +1132,7 @@ switch is asked. The address, QoS and the other settings are not.
   and the ssh server of a 25.12 image. Not on a real device, so not with real
   radios, ports or tunnels.
 
-## Another kind of switch
+## Another kind of device
 
 One file in `nclib/drivers/`, or in `~/.config/netconfig/drivers/`. What it
 has to have is in `nclib/drivers/__init__.py`.

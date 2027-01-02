@@ -835,7 +835,7 @@ class Work:
 
             if [step.text for step in plan.steps] != expected:
                 self.keep(name, state)
-                raise SwitchError("the switch or the files changed since the changes were shown: nothing was done, look at them again")
+                raise SwitchError("the device or the files changed since the changes were shown: nothing was done, look at them again")
 
             if not plan.steps:
                 say(f"{name}: nothing to change")
@@ -851,7 +851,7 @@ class Work:
                 self.keep_saved(name, state)
                 say(f"{name}: checked and saved")
             else:
-                say(f"{name}: checked, NOT saved on the switch (S saves)")
+                say(f"{name}: checked, NOT saved on the device (S saves)")
 
             self.forget_removed(name)
         except SwitchError as error:
@@ -932,7 +932,7 @@ class Work:
             raise SwitchError(f"802.1Q VLAN is on now, and nothing else was changed: {rest.errors[0]}")
 
         if [step.text for step in rest.steps] != [step.text for step in plan.steps[1:]]:
-            raise SwitchError("802.1Q VLAN is on now, and nothing else was changed: the switch is not as expected after that, look at the changes again")
+            raise SwitchError("802.1Q VLAN is on now, and nothing else was changed: the device is not as expected after that, look at the changes again")
 
         return rest
 
@@ -954,15 +954,15 @@ class Work:
                     left = self.plan(name, driver.read()).steps
 
                     if step.text in [other.text for other in left]:
-                        raise SwitchError(f"the switch did not take: {step.text}")
+                        raise SwitchError(f"the device did not take: {step.text}")
 
             state = driver.read()
             left = self.plan(name, state).steps
 
             if left:
-                raise SwitchError(f"the switch did not take: {left[0].text}")
+                raise SwitchError(f"the device did not take: {left[0].text}")
         except SwitchError as error:
-            raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the switch") from error
+            raise SwitchError(f"{error}. Some changes may be active, NOTHING WAS SAVED on the device") from error
 
         return state
 
@@ -1218,7 +1218,7 @@ class Work:
             lines.append(f"[warn] It had another firmware then: {backup.about['firmware']}. Now it has {state.firmware}.")
 
         if backup.about.get("unsaved"):
-            lines.append(f"[warn] Not saved on the switch then, so likely not in the backup: {', '.join(backup.about['unsaved'])}.")
+            lines.append(f"[warn] Not saved on the device then, so likely not in the backup: {', '.join(backup.about['unsaved'])}.")
 
         return lines + ["The files of netconfig stay as they are. A look at the changes afterwards (p) shows what is different from them."]
 
@@ -1432,7 +1432,7 @@ class Work:
         state, now = self.states.get(source), self.states.get(target)
 
         if not vlans:
-            raise ConfigError(f"{source} has no VLANs in the files yet: I (Import) takes them and its ports from the switch first")
+            raise ConfigError(f"{source} has no VLANs in the files yet: I (Import) takes them and its ports from the device first")
 
         groups = []
         lines = []
