@@ -328,6 +328,7 @@ ul {
 
 .search {
     width: min(16rem, 100%);
+    margin-left: auto;
     padding: 0.5rem 0.75rem;
     font-size: 0.9rem;
 }
@@ -854,6 +855,66 @@ a {
 .row.folder .inside {
     padding-top: 0.2rem;
     padding-bottom: 0.2rem;
+}
+
+.who[draggable] {
+    cursor: grab;
+}
+
+/* The folder that what is dragged goes into */
+.row.drop {
+    background: var(--deck-lit);
+    outline: 2px solid var(--ice);
+    outline-offset: -2px;
+}
+
+.drop-top {
+    position: fixed;
+    top: 4rem;
+    left: 50%;
+    z-index: 30;
+    margin: 0;
+    padding: 0.9rem 2rem;
+    transform: translateX(-50%);
+    border: 2px dashed var(--ice);
+    border-radius: 0.5rem;
+    background: var(--deck);
+    color: var(--foam);
+}
+
+.drop-top[hidden] {
+    display: none;
+}
+
+.drop-top.drop {
+    border-style: solid;
+    background: var(--deck-lit);
+}
+
+.menu {
+    display: grid;
+    gap: 0.3rem;
+}
+
+.menu-entry {
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    gap: 0.8rem;
+    align-items: baseline;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--seam);
+    border-radius: 0.3rem;
+    background: none;
+    color: var(--foam);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.menu-entry:hover,
+.menu-entry:focus-visible {
+    border-color: var(--ice);
+    background: var(--deck-lit);
 }
 
 /* In place of the station. Its colour says how those in it are */

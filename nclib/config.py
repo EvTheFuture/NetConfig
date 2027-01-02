@@ -63,12 +63,18 @@ VLANS_HEAD = """\
 """
 
 FOLDERS_HEAD = """\
-# Where folders are on the map. All devices in the folder, and in those below,
-# are there, unless the device or a folder below has a position of its own.
-# LAT,LON is in degrees, south and west with a - in front.
+# The folders. One that has devices or VLAN groups in it needs no line here,
+# one that is empty is only there because of its line.
 #
-# FOLDER        position=LAT,LON
-# "A/B with spaces"   position=LAT,LON
+# position=LAT,LON   where it is on the map, in degrees, south and west with a -
+#                    in front. All devices in the folder, and in those below,
+#                    are there, unless the device or a folder below has a
+#                    position of its own
+# order=N            its place among the folders next to it, the others come
+#                    after them by name
+#
+# FOLDER        OPTIONS
+# "A/B with spaces"   OPTIONS
 """
 
 PORTS_HEAD = """\
@@ -93,7 +99,7 @@ PORTS_HEAD = """\
 OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location", "position", "folder") + WORDS
 
 # A line of folders.conf: the path, in quotes when it has spaces
-FOLDER_RE = re.compile(r'("(?:[^"\\]|\\.)*"|[^\s"]+)\s+position=(\S+)')
+FOLDER_RE = re.compile(r'("(?:[^"\\]|\\.)*"|[^\s"]+)(?:\s+position=(\S+))?(?:\s+order=([1-9][0-9]{0,5}))?')
 
 # The words of a line. A value in quotes may have spaces in it
 WORDS_RE = re.compile(r'[a-z]+="(?:[^"\\]|\\.)*"(?=\s|$)|\S+')
@@ -157,6 +163,16 @@ class Switch:
     def member(self):
         """Its number in the stack, 1 for a switch alone."""
         return int(self.options.get("stack", "").partition("/")[2] or 1)
+
+
+@dataclasses.dataclass(frozen=True)
+class FolderLine:
+    """What a line of folders.conf says about a folder."""
+
+    position: str = ""
+
+    # Its place among those next to it, 0 for by its name
+    order: int = 0
 
 
 @dataclasses.dataclass
@@ -335,6 +351,16 @@ def wrong_group_name(text):
     return ""
 
 
+def is_inside(path, folder):
+    """Tell whether a path is a folder, or is somewhere in it."""
+    return f"{path}/".startswith(f"{folder}/")
+
+
+def above(folder):
+    """Return the folder that a folder is in, empty at the top."""
+    return folder.rpartition("/")[0]
+
+
 def read_group(text, where=""):
     """Return the name of a line like [GROUP] folder="A/B", and its folder."""
     name, _, rest = text.strip()[1:].partition("]")
@@ -442,6 +468,12 @@ class Config:
         # Where folders are on the map, those that have a position
         self.folder_positions = {}
 
+        # The lines of folders.conf, by the path
+        self.folder_lines = {}
+
+        # How to take the last change of folders back, see arrange()
+        self.undo = None
+
         # The groups of firewall rules, also those without a rule
         self.fw_groups = []
         self.stamps = None
@@ -458,7 +490,7 @@ class Config:
             if strict:
                 raise
 
-            self.switches, self.groups, self.ports, self.group_folders, self.folder_positions = {}, {}, {}, {}, {}
+            self.switches, self.groups, self.ports, self.group_folders, self.folder_positions, self.folder_lines = {}, {}, {}, {}, {}, {}
             self.lines_of = {file: {} for file in FILES}
             self.fw_groups = []
             self.broken = str(error)
@@ -510,12 +542,12 @@ class Config:
         if self.stamps_now() == self.stamps:
             return False
 
-        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions
+        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions, self.folder_lines
 
         try:
             self.load()
         except ConfigError as error:
-            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions = old
+            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions, self.folder_lines = old
             self.broken = str(error)
 
         return True
@@ -606,6 +638,7 @@ class Config:
         self.groups = {}
         self.group_folders = {}
         self.folder_positions = {}
+        self.folder_lines = {}
         self.ports = {}
         self.fw_groups = []
         self.load_folders()
@@ -799,12 +832,15 @@ class Config:
             folder = clean_folder(unquote(found[1])) if found else ""
 
             if not folder:
-                raise ConfigError(f"{where}: expected FOLDER position=LATITUDE,LONGITUDE, a FOLDER with spaces in quotes")
+                raise ConfigError(f"{where}: expected FOLDER, then position=LATITUDE,LONGITUDE or order=NUMBER or both, a FOLDER with spaces in quotes")
 
-            if folder in self.folder_positions:
+            if folder in self.folder_lines:
                 raise ConfigError(f"{where}: {folder} is there twice")
 
-            self.folder_positions[folder] = read_position(unquote(found[2]), where)
+            self.folder_lines[folder] = FolderLine(read_position(unquote(found[2]), where) if found[2] else "", int(found[3] or 0))
+
+            if found[2]:
+                self.folder_positions[folder] = self.folder_lines[folder].position
 
     def load_switches(self):
         """Read switches.conf."""
@@ -964,7 +1000,7 @@ class Config:
         for group, folder in self.group_folders.items():
             inside.setdefault(folder, []).append(("group", group, []))
 
-        for folder in list(inside):
+        for folder in [*inside, *self.folder_lines]:
             while folder:
                 upper = folder.rpartition("/")[0]
                 below.setdefault(upper, set()).add(folder)
@@ -973,7 +1009,7 @@ class Config:
         def walk(folder, level):
             rows = [(kind, name, level, members) for kind, name, members in inside.get(folder, [])]
 
-            for path in sorted(below.get(folder, ()), key=lambda path: (natural(path.casefold()), path)):
+            for path in sorted(below.get(folder, ()), key=self.folder_order):
                 found = walk(path, level + 1)
                 switches = [switch for kind, _, _, members in found if kind == "stack" for switch in members]
                 rows += [("folder", path, level, switches), *found]
@@ -982,8 +1018,13 @@ class Config:
 
         return walk("", 0) + [("group", group, 0, []) for group in self.groups if group not in self.group_folders]
 
+    def folder_order(self, path):
+        """Return what folders in the same one are sorted by."""
+        order = self.folder_lines.get(path, FolderLine()).order
+        return not order, order, natural(path.casefold()), path
+
     def folders(self):
-        """Return the paths of all folders, also of those with folders only."""
+        """Return the paths of all folders, also of empty ones."""
         return [name for kind, name, _, _ in self.tree() if kind == "folder"]
 
     def in_folder(self, folder):
@@ -1398,101 +1439,239 @@ class Config:
         if folder not in self.folders():
             raise ConfigError(f"there is no folder {folder} any more")
 
-        self.store("folders.conf", self.folder_lines({folder: (folder, read_position(position))}))
-
-    def folder_lines(self, changes):
-        """Return folders.conf with other lines for some folders.
-
-        CHANGES has for a folder its new path and its position.
-        """
-        left = dict(changes)
-        new = {path for path, _ in changes.values()}
-        lines = []
-
-        for line in self.lines("folders.conf") or FOLDERS_HEAD.splitlines():
-            found = FOLDER_RE.fullmatch(line.strip())
-            folder = clean_folder(unquote(found[1])) if found and not line.strip().startswith("#") else ""
-
-            if folder in left:
-                lines += self.folder_line(*left.pop(folder))
-            elif folder not in new:
-                # One that is left of a folder that is gone gives way
-                lines.append(line)
-
-        return lines + [line for change in left.values() for line in self.folder_line(*change)]
-
-    @staticmethod
-    def folder_line(folder, position):
-        """Return the line of a folder, none without a position."""
-        return [f"{quote(folder):<24} position={position}"] if position else []
+        self.arrange(lines={folder: {"position": read_position(position)}})
 
     def put_folder(self, names, folder):
         """Put switches into a folder, a stack as a whole. Empty for none."""
-        self.put_folders({self.switches[name].stack: folder for name in names})
+        self.arrange(stacks={self.switches[name].stack: folder for name in names})
 
     def groups_in(self, folder):
         """Return the VLAN groups in a folder and in those below."""
-        return [group for group, path in self.group_folders.items() if f"{path}/".startswith(folder + "/")]
+        return [group for group, path in self.group_folders.items() if is_inside(path, folder)]
 
-    def put_folders(self, folders, groups=None, moved=None):
-        """Do that with stacks, each with its folder, all at once.
+    def arrange(self, moved=None, stacks=None, groups=None, new=(), gone=(), lines=None):
+        """Change which folders there are and what is in them, all at once.
 
-        GROUPS is the same for VLAN groups, MOVED are the other lines of
-        folders.conf for folder_lines().
+        MOVED has the new path of folders, all that is in them goes along. Of
+        two that get the same path one is made. STACKS and GROUPS have the
+        folder of stacks and of VLAN groups, NEW are folders to make. GONE are
+        those that are removed: MOVED says where what is in them goes. LINES
+        has what else is different on the lines of folders, by their path as
+        it is then.
         """
-        lines = {}
+        moved = {old: clean_folder(path) for old, path in (moved or {}).items()}
+        stacks = {stack: clean_folder(folder) for stack, folder in (stacks or {}).items()}
+        groups = {group: clean_folder(folder) for group, folder in (groups or {}).items()}
+        new = [clean_folder(folder) for folder in new]
 
-        for stack, folder in folders.items():
-            # A member that still had the old one would be in two of them
-            for switch in self.stacks()[stack]:
-                lines[switch.name] = self.switch_line(switch.name, switch.address, dict(switch.options, folder=clean_folder(folder)))
+        def after(path):
+            """Return the path of a folder after the change."""
+            old = max((one for one in moved if is_inside(path, one)), key=len, default=None)
+            return path if old is None else clean_folder(moved[old] + path[len(old):])
 
-        files = {"switches.conf": self.with_lines("switches.conf", SWITCHES_HEAD, lines)} if lines else {}
+        was = {stack: self.folder_of(stack) for stack in self.stacks()}
+        placed = {stack: stacks.get(stack, after(folder)) for stack, folder in was.items()}
+        grouped = {group: groups.get(group, after(self.group_folders.get(group, ""))) for group in self.groups}
+        found = self.lines_after(after, gone)
 
-        if groups:
-            files["vlans.conf"] = [group_line(name, groups[name]) if name in groups else line for line, name in self.group_names()]
+        for path in new:
+            found.setdefault(path, FolderLine())
 
-        if moved:
-            files["folders.conf"] = self.folder_lines(moved)
+        # A folder stays when the last thing was taken out of it, until it is
+        # removed
+        left = [was[stack] for stack in stacks] + [self.group_folders.get(group, "") for group in groups] + [above(old) for old in moved]
+        used = [*placed.values(), *grouped.values(), *found]
 
-        self.store_all(files)
+        for path in map(after, left):
+            if path and not any(is_inside(one, path) for one in used):
+                found[path] = FolderLine()
+                used.append(path)
+
+        for path, change in (lines or {}).items():
+            found[path] = dataclasses.replace(found.get(path, FolderLine()), **change)
+
+            # One with something in it is there without a line
+            if found[path] == FolderLine() and any(is_inside(one, path) for one in [*placed.values(), *grouped.values()]):
+                del found[path]
+
+        switches = {
+            switch.name: self.switch_line(switch.name, switch.address, dict(switch.options, folder=placed[stack]))
+            for stack, members in self.stacks().items() if placed[stack] != was[stack] for switch in members
+        }
+        files = {
+            "switches.conf": self.with_lines("switches.conf", SWITCHES_HEAD, switches),
+            "vlans.conf": [group_line(name, grouped[name]) if name and grouped[name] != self.group_folders.get(name, "") else line for line, name in self.group_names()],
+            "folders.conf": self.folder_file(after, gone, found) if found != self.folder_lines else self.lines("folders.conf"),
+        }
+        files = {name: changed for name, changed in files.items() if changed != (self.lines(name) or (SWITCHES_HEAD.splitlines() if name == "switches.conf" else []))}
+
+        if files:
+            before = {name: self.lines(name) if os.path.exists(self.path(name)) else None for name in files}
+            self.store_all(files)
+            self.undo = self.stamps, before
+
+    def lines_after(self, after, gone):
+        """Return the lines of folders.conf after a change, by their path."""
+        found = {}
+        there = set(self.folders())
+
+        # Those that stay where they are come first: one that is merged into
+        # them does not change them
+        for path in sorted(self.folder_lines, key=lambda path: after(path) != path):
+            line = self.folder_lines[path]
+            now = after(path)
+
+            if path in gone or not now:
+                continue
+
+            if now in found or (now != path and now in there and after(now) == now):
+                line = found.get(now, FolderLine()) if self.placed_folder(now) else dataclasses.replace(found.get(now, line), position=line.position)
+
+                # A line that says nothing is not needed for one that is there
+                if line == FolderLine() and now not in found:
+                    continue
+            elif above(now) != above(path):
+                # Its place was among others
+                line = dataclasses.replace(line, order=0)
+
+            found[now] = line
+
+        return found
+
+    def folder_file(self, after, gone, found):
+        """Return folders.conf with the lines FOUND, in the order it has."""
+        left = dict(found)
+        lines = []
+
+        for text in self.lines("folders.conf") or FOLDERS_HEAD.splitlines():
+            match = None if text.strip().startswith("#") else FOLDER_RE.fullmatch(text.strip())
+
+            if not match:
+                lines.append(text)
+                continue
+
+            path = clean_folder(unquote(match[1]))
+            now = after(path)
+
+            if path not in gone and now in left:
+                line = left.pop(now)
+                lines.append(text if path == now and line == self.folder_lines[path] else self.folder_line(now, line))
+
+        return lines + [self.folder_line(path, line) for path, line in left.items()]
+
+    @staticmethod
+    def folder_line(folder, line):
+        """Return the line of a folder."""
+        words = (f"position={line.position}" if line.position else "") + (f" order={line.order}" if line.order else "")
+        return f"{quote(folder):<24} {words.strip()}".rstrip()
+
+    def undo_folders(self):
+        """Take the last change of folders back, when nothing came after it."""
+        if not self.undo:
+            raise ConfigError("there is no change of folders to take back")
+
+        stamps, before = self.undo
+
+        if self.stamps_now() != stamps:
+            self.undo = None
+            raise ConfigError("something else in the files was changed after that, so it cannot be taken back any more")
+
+        self.store_all(before)
+        self.undo = None
 
     def group_names(self):
         """Return the lines of vlans.conf, each with the group it begins."""
         return [(line, read_group(line)[0] if line.strip().startswith("[") else "") for line in self.lines("vlans.conf")]
 
     def wrong_folder(self, old, new):
-        """Return why a folder cannot become another one, or an empty text."""
+        """Return why a folder cannot become another one, or an empty text.
+
+        Without OLD it is about a new one.
+        """
         new = clean_folder(new)
 
         if not new:
             return "A folder needs a name"
 
-        if new == old:
-            return ""
-
-        if new.startswith(old + "/"):
+        if old and new != old and is_inside(new, old):
             return f"{old} cannot be moved into itself"
 
-        # The two would be one from then on, and nothing could part them
-        return f"There is a folder {new} already" if new in self.folders() else ""
+        return f"There is a folder {new} already" if new != old and new in self.folders() else ""
 
-    def move_folder(self, old, new):
+    def clashes(self, moved):
+        """Return the paths where two folders would become one.
+
+        MOVED is that of arrange().
+        """
+        there = set(self.folders()) - set(moved)
+        found = []
+
+        for old, new in moved.items():
+            # One that is moved along with another one is not there any more
+            if new != old and (new in there and not any(is_inside(new, one) for one in moved) or list(moved.values()).count(new) > 1):
+                found.append(new)
+
+        return split_unique(found)
+
+    def move_folders(self, moved, merge=False, stacks=None, groups=None):
+        """Give folders other paths, and stacks and VLAN groups other folders.
+
+        Two folders become one only with MERGE.
+        """
+        moved = {old: clean_folder(new) for old, new in moved.items()}
+        there = self.folders()
+
+        for old, new in moved.items():
+            if old not in there:
+                raise ConfigError(f"there is no folder {old} any more")
+
+            wrong = self.wrong_folder(old, new)
+
+            if wrong and not wrong.endswith("already"):
+                raise ConfigError(wrong)
+
+        clashes = self.clashes(moved)
+
+        if clashes and not merge:
+            raise ConfigError(f"There is a folder {clashes[0]} already")
+
+        self.arrange({old: new for old, new in moved.items() if old != new or len(moved) > 1}, stacks, groups)
+
+    def move_folder(self, old, new, merge=False):
         """Give a folder another path, with all that is in it."""
-        if old not in self.folders():
-            raise ConfigError(f"there is no folder {old} any more")
+        self.move_folders({old: new}, merge)
 
-        wrong = self.wrong_folder(old, new)
+    def add_folder(self, folder):
+        """Make a folder with nothing in it."""
+        folder = clean_folder(folder)
+        wrong = self.wrong_folder("", folder)
 
         if wrong:
             raise ConfigError(wrong)
 
-        new = clean_folder(new)
+        self.arrange(new=[folder])
 
-        if new != old:
-            stacks = split_unique(self.switches[name].stack for name in self.in_folder(old))
-            moved = {folder: (new + folder[len(old):], position) for folder, position in self.folder_positions.items() if f"{folder}/".startswith(old + "/")}
-            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks}, {group: new + self.group_folders[group][len(old):] for group in self.groups_in(old)}, moved)
+    def remove_folder(self, folder):
+        """Remove a folder. What is in it goes to the folder above it."""
+        if folder not in self.folders():
+            raise ConfigError(f"there is no folder {folder} any more")
+
+        self.arrange({folder: above(folder)}, gone=[folder])
+
+    def shift_folder(self, folder, by):
+        """Put a folder further up or down among those next to it."""
+        beside = [path for path in self.folders() if above(path) == above(folder)]
+
+        if folder not in beside:
+            raise ConfigError(f"there is no folder {folder} any more")
+
+        place = beside.index(folder)
+        other = max(0, min(len(beside) - 1, place + by))
+
+        if other != place:
+            beside.insert(other, beside.pop(place))
+            by_name = sorted(beside, key=lambda path: (natural(path.casefold()), path)) == beside
+            self.arrange(lines={path: {"order": 0 if by_name else number} for number, path in enumerate(beside, 1)})
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""

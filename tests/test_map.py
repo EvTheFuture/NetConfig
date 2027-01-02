@@ -125,16 +125,16 @@ class Files(unittest.TestCase):
 
     def test_moved_folder(self):
         self.put("folders.conf", '# Mine\nNorth position=1,2\n"North/Big town" position=3,4\nEast/Town position=7,8\nNorthern position=9,9\n')
-        self.config.move_folder("North/Big town", "East/Town")
+        self.config.move_folder("North/Big town", "East/Town", merge=True)
 
-        # What was left of a folder that is gone gave way
-        self.assertEqual(self.config.folder_positions, {"North": "1,2", "East/Town": "3,4", "Northern": "9,9"})
+        # The one that stays has its own position
+        self.assertEqual(self.config.folder_positions, {"North": "1,2", "East/Town": "7,8", "Northern": "9,9"})
         self.config.move_folder("North", "South")
-        self.assertEqual(self.config.folder_positions, {"South": "1,2", "East/Town": "3,4", "Northern": "9,9"})
+        self.assertEqual(self.config.folder_positions, {"South": "1,2", "East/Town": "7,8", "Northern": "9,9"})
         self.assertEqual(self.config.lines("folders.conf")[0], "# Mine")
 
     def test_mistakes(self):
-        for text in ("North", "North position=", "North place=1,2", "North/Big town position=1,2", "North position=91,2", "/ position=1,2", "North position=1,2\nNorth/ position=1,2"):
+        for text in ("North x", "North order=0", "North position=", "North place=1,2", "North/Big town position=1,2", "North position=91,2", "/ position=1,2", "North position=1,2\nNorth/ position=1,2"):
             with self.subTest(text), self.assertRaisesRegex(ConfigError, "folders.conf line [12]: "):
                 self.put("folders.conf", text + "\n")
 

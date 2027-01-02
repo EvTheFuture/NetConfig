@@ -34,6 +34,7 @@ cd NetConfig
 | `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
 | `g` | the VLAN groups of a stack or device, marked in a list; a new one can be made there |
 | `o` | the [folder](#folders) of the device, the stack, the VLAN group or the marked devices; on a folder: move it into another one |
+| `O` | the [folders](#arranging-folders): make new ones, rename, move, merge and remove them |
 | `N` | [another name](#another-name) for the device, or on the row of a stack or a folder for that; kept here only |
 | Enter | the ports of a device or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device; on a folder: fold or open it |
 | `r`, `R` | ask the device how it is configured; every device. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
@@ -272,7 +273,8 @@ sw1          10.0.0.1           stack=st1/1 location="Attic, rack 2"
 Devices can be grouped in folders, and folders in folders, with as many levels
 as you like and any names: country, data center and type, or customer and
 building. `o` sets the folder of a device, a stack or all marked ones, a new one
-is made by typing it. In `switches.conf`:
+is made by typing it, or [before there is anything for it](#arranging-folders).
+In `switches.conf`:
 
 ```
 sw1          10.0.0.1           stack=st1/1 folder="Sweden/Stockholm/Switches"
@@ -287,7 +289,7 @@ fw1          10.0.0.6           type=linux folder="Sweden/Stockholm/Firewalls"
 - Enter folds a folder and opens it, Left folds the one that the row is in. What
   is folded stays so the next time.
 - `o` on a folder moves it into another one, `N` gives it another name. `a` adds
-  a device to it. An empty folder is gone.
+  a device to it. An empty folder stays until it is removed.
 - **VLAN groups** can be in folders too, `o` on the group sets it and `n` on a
   folder makes a new one there. In `vlans.conf` it is on the line of the group:
   `[home] folder="Sweden/Stockholm"`. Which devices get its VLANs is still only
@@ -297,6 +299,37 @@ fw1          10.0.0.6           type=linux folder="Sweden/Stockholm/Firewalls"
   has the same name, a `/` at the end is for the folder: `Sweden/`.
 - Folders only sort the overview. A device gets nothing from its folder but its
   place on the [map](#the-map), and nothing of it goes to a device.
+
+### Arranging folders
+
+`O` shows all folders with what is in them, to put them in order:
+
+| Key | |
+|---|---|
+| `n` | a new folder in the one of the row, or at the top on the first row; `A/B/C` makes three levels at once |
+| `N` | another name |
+| `o` | move the folder, the device or the VLAN group into another folder, or all that Space marked |
+| `m` | merge: all that is in it goes into another folder, and it is gone |
+| `D` | remove it. What is in it goes to the folder above, no device and no VLAN group is removed |
+| `+`, `-` | further down or up among those next to it. Without that they are sorted by name |
+| `z` | take the last change back |
+
+**When a folder was misspelled** and the right one is there too, give it the
+right name with `N`: netconfig asks whether to make one of the two. Folders in
+them with the same name become one as well.
+
+On the web page the name of a device, a stack, a VLAN group or a folder can be
+dragged onto a folder, with all devices that are picked. **New folder** is above
+the list, **More** on a folder has the rest, and the message after a change has
+Undo for some seconds, `z` does the same.
+
+Folders that are empty or have an order of their own are in `folders.conf`, where
+their [positions](#the-map) are too:
+
+```
+Sweden                  order=1
+Norway/Oslo
+```
 
 ## The way to a device
 

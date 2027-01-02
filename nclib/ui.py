@@ -14,13 +14,14 @@ import time
 from . import view
 from .backup_pages import BackupPages
 from .busy import BusyBox
-from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, clean_folder, group_name, number_list, parse_vid, state_dir, write_private, wrong_group_name
+from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, group_name, number_list, parse_vid, state_dir, write_private, wrong_group_name
 from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
+from .folder_page import FolderPage
 from .grid import first_untagged
 from .grid_page import GridPage
-from .known import ALONE, folder_entries, folder_names, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, position_entries, value_of
+from .known import ALONE, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, position_entries, value_of
 from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
 from .model import TAGGED, UNTAGGED, ConfigError, Stopped, SwitchError
 from .move import Move, place_now, read_target, stopped
@@ -42,10 +43,11 @@ Enter   a device or a stack: its ports; a group: its VLANs; an OpenWrt
 Space   mark a device, or all of a stack or a folder; the commands are for
         the marked ones, or for the row when none is marked
 o       the folder of the device, the stack, the VLAN group or the marked
-        devices, like A/B/C
-        with as many levels as you like. On a folder: move it into another
-        one, N gives it another name
-        Enter folds a folder and opens it, Left folds the one the row is in
+        devices, like A/B/C with as many levels as you like. On a folder: move
+        it into another one, N gives it another name. Enter folds a folder and
+        opens it, Left folds the one the row is in
+O       the folders: make new ones, rename, move, merge and remove them, and
+        put them in another order
 r  R    ask the device how it is configured; R every device. It goes on in
         the background, Esc stops it
 v       the tasks: what goes on in the background, how far it is, and how it
@@ -523,14 +525,15 @@ class Screen:
 
         ONLY is for when there are no others, EMPTY for when none is fine.
         OTHER and NONE are the texts of these two rows. NAMES is what to show
-        for the values, when that is not the values themselves.
+        for the values, when that is not the values themselves. With None as
+        the VALUE it begins at the row for none.
         """
         if not known:
-            return self.prompt(title, question, value)
+            return self.prompt(title, question, value or "")
 
         rows = in_columns(known, names) + ([] if only else [other]) + ([none] if empty else [])
         values = [value_of(entry) for entry in known]
-        now = values.index(value) if value in values else len(known) if value and not only else 0
+        now = len(rows) - 1 if value is None else values.index(value) if value in values else len(known) if value and not only else 0
         chosen = self.choose(question, rows, now, apart=len(known))
 
         if chosen is None:
@@ -543,7 +546,7 @@ class Screen:
             return ""
 
         # What is known already does not have to be typed
-        return self.prompt(title, question, "" if value in values else value)
+        return self.prompt(title, question, "" if value in values else value or "")
 
     def mark_many(self, title, known, marked, other=None, wrong=None):
         """Let some of the known values be marked; return them, None for Esc.
@@ -753,7 +756,7 @@ class Screen:
         self.note = "; ".join(self.work.config.told[told:]) or self.note
 
 
-class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
+class Overview(BackupPages, BusyBox, FolderPage, GridPage, RouterPages, TaskPages, Screen):
     """The first page and the pages behind it."""
 
     def __init__(self, window, desk):
@@ -954,62 +957,6 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         """Return what is wrong with names of groups, or an empty text."""
         good = all(NAME_RE.match(name) for name in text.split(","))
         return "" if good else "The name of a group has letters, digits and _ . - only"
-
-    def set_folder(self, names, row):
-        """Ask for the folder of switches or a VLAN group, or of a folder."""
-        config = self.work.config
-
-        # Of a folder itself, not of all in it: the folders below it stay
-        moved = row[1] if row and row[0] == "folder" and not self.marks else ""
-        group = row[1] if row and row[0] == "group" and not self.marks else ""
-        what = moved or group or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} devices")
-        now = {moved.rpartition("/")[0]} if moved else {config.group_folders.get(group, "")} if group else {config.folder_of(config.switches[name].stack) for name in names}
-        known = [entry for entry in folder_entries(config) if not moved or not f"{value_of(entry)}/".startswith(moved + "/")]
-        question = f"The folder that {what} goes into" if known or moved else "Its name. Levels have a / between them, like A/B/C"
-        folder = self.pick(f"Folder of {what}", question, known, now.pop() if len(now) == 1 else "", empty=True, other="A new folder, like A/B/C", none="(none, at the top)", names=folder_names(known))
-
-        if folder is None:
-            return
-
-        if moved:
-            self.move_folder(moved, f"{folder}/{moved.rpartition('/')[2]}")
-        else:
-            if group:
-                config.put_folders({}, {group: folder})
-            else:
-                config.put_folder(names, folder)
-
-            self.open_folder(clean_folder(folder))
-
-    def rename_folder(self, old):
-        """Ask for another name of a folder, until it is right."""
-        upper, _, name = old.rpartition("/")
-        wrong = ""
-
-        while True:
-            name = self.prompt(f"Rename the folder {old}", wrong or "Its new name, kept here only", name, wrong=bool(wrong))
-
-            if name is None:
-                return
-
-            new = f"{upper}/{name}"
-            wrong = "The name has no /, o moves the folder into another one" if "/" in name else self.work.config.wrong_folder(old, new) if name.strip() else "A folder needs a name"
-
-            if not wrong:
-                break
-
-        self.move_folder(old, new)
-
-    def move_folder(self, old, new):
-        """Give a folder another path, and keep it chosen and folded."""
-        new = clean_folder(new)
-        self.work.config.move_folder(old, new)
-        self.folded = {new + folder[len(old):] if f"{folder}/".startswith(old + "/") else folder for folder in self.folded}
-        self.open_folder(new.rpartition("/")[0])
-        self.seek = ("folder", new)
-
-        if new != old:
-            self.note = f"the folder {old} is {new} now"
 
     def open_folder(self, folder):
         """Open a folder and those it is in, so that what is in it is seen."""
@@ -1663,6 +1610,8 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.groups(stack)
         elif key == "o" and row:
             self.set_folder(names, row)
+        elif key == "O":
+            self.folders_page(row[:2] if row else None)
         elif key == "left" and row:
             self.fold(row)
         elif key == "N" and row and row[0] == "folder":
@@ -1726,7 +1675,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             if not rows and not self.note:
                 self.note = "no devices yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, O folders, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

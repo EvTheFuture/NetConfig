@@ -1214,13 +1214,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not isinstance(group, str) or group not in config.groups:
             raise Refused(404, "there is no such group any more")
 
-        config.put_folders({}, {group: text_of(body, "folder")})
+        config.arrange(groups={group: text_of(body, "folder")})
 
     def post_foldername(self, session, body):
         """Give a folder another path: another name, or a place elsewhere."""
         old, new = clean_folder(text_of(body, "folder")), clean_folder(text_of(body, "new"))
-        session.desk.work.config.move_folder(old, new)
-        self.audit(session, f"the folder {old} is {new} now")
+        config = session.desk.work.config
+        merged = new in config.folders() and new != old
+        config.move_folder(old, new, merge=body.get("merge") is True)
+        self.audit(session, f"the folder {old} is a part of {new} now" if merged else f"the folder {old} is {new} now")
+
+    def post_newfolder(self, session, body):
+        """Make a folder with nothing in it."""
+        folder = clean_folder(text_of(body, "folder"))
+        session.desk.work.config.add_folder(folder)
+        self.audit(session, f"made the folder {folder}")
+
+    def post_dropfolder(self, session, body):
+        """Remove a folder, what is in it goes to the one above."""
+        folder = clean_folder(text_of(body, "folder"))
+        session.desk.work.config.remove_folder(folder)
+        self.audit(session, f"removed the folder {folder}")
+
+    def post_shiftfolder(self, session, body):
+        """Put a folder further up or down among those next to it."""
+        by = body.get("by")
+
+        if by not in (-1, 1) or isinstance(by, bool):
+            raise Refused(400, "up is -1, down is 1")
+
+        session.desk.work.config.shift_folder(clean_folder(text_of(body, "folder")), by)
+
+    def post_undofolders(self, session, _):
+        """Take the last change of folders back."""
+        session.desk.work.config.undo_folders()
+        self.audit(session, "took the last change of the folders back")
 
     def post_ways(self, session, body):
         """Set the ways to a switch."""

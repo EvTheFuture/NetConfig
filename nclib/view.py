@@ -37,7 +37,7 @@ def cell(text, width):
 def inside_words(devices, groups):
     """Return how much is in a folder; there are devices, groups or both."""
     words = [f"{devices} device{'' if devices == 1 else 's'}"] if devices or not groups else []
-    return ", ".join(words + ([f"{groups} VLAN group{'' if groups == 1 else 's'}"] if groups else []))
+    return "empty" if not devices and not groups else ", ".join(words + ([f"{groups} VLAN group{'' if groups == 1 else 's'}"] if groups else []))
 
 
 def age(when):

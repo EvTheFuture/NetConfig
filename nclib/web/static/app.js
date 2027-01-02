@@ -48,6 +48,8 @@
         questionBox: null,
         // The jobs that were running, to tell how they end
         running: new Set(),
+        // What is dragged to a folder: {names}, {group} or {folder}
+        drag: null,
         // What the parts of the page were drawn from
         drawn: {},
     };
@@ -118,6 +120,9 @@
         ["In the overview", [
             [["a"], "add a device, on the row of a folder into that"],
             [["←", "→"], "fold the folder, open it"],
+            [["+", "-"], "put the folder further down, up"],
+            [["m"], "on the row of a folder: merge it into another one"],
+            [["z"], "take the last change of the folders back"],
             [["n"], "a new VLAN group, on the row of a folder in that"],
             [["/"], "find a device"],
         ]],
@@ -203,7 +208,7 @@
             $("toasts").append(node);
         }
 
-        setTimeout(() => node.remove(), bad ? 9000 : 5000);
+        setTimeout(() => node.remove(), bad || action ? 9000 : 5000);
         return node;
     }
 
@@ -1506,7 +1511,7 @@
     // How much is in a folder: devices, VLAN groups or both
     function insideWords(one) {
         const count = groupsIn(one.name).length;
-        return [one.members.length || !count ? plural(one.members.length, "device") : "", count ? plural(count, "VLAN group") : ""].filter(Boolean).join(", ");
+        return [one.members.length ? plural(one.members.length, "device") : "", count ? plural(count, "VLAN group") : ""].filter(Boolean).join(", ") || "empty";
     }
 
     const foldersKnown = () => state.data.tree.filter((one) => one.kind === "folder");
@@ -1552,22 +1557,299 @@
         input.input.focus();
     }
 
+    const above = (folder) => folder.split("/").slice(0, -1).join("/");
+    const hasFolder = (path) => foldersKnown().some((one) => one.name === path);
+
+    async function undoFolders() {
+        if (await send("/api/undofolders", {})) {
+            toast("The last change of the folders is taken back");
+        }
+    }
+
+    let undoable = null;
+
+    // After the box is closed, or the message would go with it. Only the last
+    // change can be taken back, so an older message goes
+    function toldFolders(text) {
+        setTimeout(() => {
+            if (undoable) {
+                undoable.remove();
+            }
+
+            undoable = toast(text, false, "Undo", undoFolders);
+        });
+    }
+
+    // Two folders become one only on a yes
+    function askMerge(old, now) {
+        return new Promise((done) => {
+            let yes = false;
+            box(`There is a folder ${now} already`, [el("p", "", `All that is in ${old} goes into it, and ${old} is gone. Folders in them with the same name become one too.`)], [
+                ["Make one of the two", "primary", () => {
+                    yes = true;
+                }],
+            ], { onClose: () => done(yes) });
+        });
+    }
+
     // Another path for a folder, here and in what is folded
-    async function sendFolder(old, text, wrong) {
+    async function sendFolder(old, text, wrong, merge) {
         const now = cleanFolder(text);
 
-        if (!await send("/api/foldername", { folder: old, new: now }, wrong)) {
+        if (now === old) {
+            return undefined;
+        }
+
+        const both = hasFolder(now);
+
+        if (both && !merge && !await askMerge(old, now)) {
             return false;
         }
+
+        if (!await send("/api/foldername", { folder: old, new: now, merge: both }, wrong)) {
+            return false;
+        }
+
+        toldFolders(both ? `${old} is a part of ${now} now` : `The folder ${old} is ${now} now`);
 
         for (const path of [...folded].filter((one) => isInside(one, old))) {
             folded.delete(path);
             folded.add(now + path.slice(old.length));
         }
 
-        openFolder(now.split("/").slice(0, -1).join("/"));
+        openFolder(above(now));
         render();
         return undefined;
+    }
+
+    function newFolder(folder) {
+        const name = textInput("");
+        const self = box(folder ? `New folder in ${folder}` : "New folder", [field("Its name", name, "Several levels at once have a / between them, like A/B/C")], [
+            ["Make it", "primary", async () => {
+                const path = cleanFolder(`${folder}/${name.value}`);
+
+                if (!cleanFolder(name.value)) {
+                    self.wrong("a folder needs a name");
+                    return false;
+                }
+
+                if (!await send("/api/newfolder", { folder: path }, self.wrong)) {
+                    return false;
+                }
+
+                toldFolders(`The folder ${path} is there now`);
+                openFolder(above(path));
+                render();
+                return undefined;
+            }],
+        ]);
+        name.focus();
+    }
+
+    function mergeFolder(old) {
+        const input = combo("Folder", "", folderChoice(foldersKnown().filter((one) => !isInside(one.name, old))));
+        const self = box(`Merge the folder ${old}`, [group("The folder it becomes a part of", input, `All that is in ${old} goes into that one, and ${old} is gone`)], [
+            ["Merge", "primary", () => {
+                const now = cleanFolder(input.value());
+
+                if (now === old || !hasFolder(now)) {
+                    self.wrong(now ? `there is no other folder ${now}` : "choose the other folder");
+                    return false;
+                }
+
+                return sendFolder(old, now, self.wrong, true);
+            }],
+        ]);
+        input.input.focus();
+    }
+
+    async function shiftFolder(folder, by) {
+        await send("/api/shiftfolder", { folder, by });
+    }
+
+    async function dropFolder(one) {
+        const inside = foldersKnown().filter((other) => above(other.name) === one.name);
+        const both = inside.map((other) => other.name.split("/").pop()).filter((name) => hasFolder(cleanFolder(`${above(one.name)}/${name}`)) && cleanFolder(`${above(one.name)}/${name}`) !== one.name);
+
+        const remove = async (wrong) => {
+            if (!await send("/api/dropfolder", { folder: one.name }, wrong)) {
+                return false;
+            }
+
+            toldFolders(`The folder ${one.name} is removed`);
+            return undefined;
+        };
+
+        // Nothing is lost with an empty one
+        if (!one.members.length && !groupsIn(one.name).length && !inside.length) {
+            await remove();
+            return;
+        }
+
+        const self = box(`Remove the folder ${one.name}?`, [
+            el("p", "", `What is in it goes to ${above(one.name) || "the top"}: ${[insideWords(one), inside.length ? plural(inside.length, "folder") : ""].filter((text) => text && text !== "empty").join(", ")}. No device and no VLAN group is removed.`),
+            ...both.map((name) => el("p", "", `The folder ${name} is there already, the two become one.`)),
+        ], [["Remove", "primary", () => remove(self.wrong)]]);
+    }
+
+    // All that can be done with a folder, also where nothing can be dragged
+    function folderMenu(one) {
+        const list = el("div", "menu");
+        const self = box(one.name, [list], []);
+
+        const entry = (text, hint, what, stays) => {
+            const node = el("button", "menu-entry");
+            node.type = "button";
+            add(node, el("b", "", text), el("span", "dim", hint));
+            node.addEventListener("click", () => {
+                if (!stays) {
+                    self.close();
+                }
+
+                what();
+            });
+            return node;
+        };
+
+        add(list,
+            entry("New folder", "in this one", () => newFolder(one.name)),
+            entry("Rename", "another name for it", () => renameFolder(one.name)),
+            entry("Move", "into another folder, or to the top", () => moveFolder(one.name)),
+            entry("Merge", "make one of it and another folder", () => mergeFolder(one.name)),
+            entry("Up", "before the folder above it", () => shiftFolder(one.name, -1), true),
+            entry("Down", "after the folder below it", () => shiftFolder(one.name, 1), true),
+            entry("Add a device", "in this folder", () => addSwitch(one.name)),
+            entry("New VLAN group", "in this folder", () => newGroup(one.name)),
+            one.members.length ? entry("Position", "where it is on the map, for all devices in it", () => editPosition({ folder: one.name })) : null,
+            entry("Remove", "what is in it goes to the folder above", () => dropFolder(one)));
+    }
+
+    // --- dragged into a folder ---
+
+    // The folder that a row is, or is in
+    function folderOfRow(node) {
+        const [kind, name] = node.dataset.key.split(/:(.*)/);
+
+        if (kind === "folder") {
+            return name;
+        }
+
+        if (kind === "group") {
+            return state.data.groups.find((one) => one.name === name).folder;
+        }
+
+        return find(kind === "stack" ? state.data.stacks.find((one) => one.name === name).members[0] : name).folder;
+    }
+
+    // What is dragged with a row: with a picked device all that are picked
+    function dragOf(node) {
+        const [kind, name] = node.dataset.key.split(/:(.*)/);
+
+        if (kind === "folder" || kind === "group") {
+            return { [kind]: name };
+        }
+
+        const names = kind === "stack" ? state.data.stacks.find((one) => one.name === name).members : [name];
+        return { names: names.some((one) => state.picked.has(one)) ? [...new Set([...state.picked, ...names])] : names };
+    }
+
+    // The folder under the pointer, null when it cannot go there
+    function dropPlace(event) {
+        const node = event.target.closest && event.target.closest(".row[data-key], #drop-top");
+
+        if (!state.drag || !node) {
+            return null;
+        }
+
+        const { names, group: vlans, folder } = state.drag;
+        const to = node.id === "drop-top" ? "" : folderOfRow(node);
+
+        if (folder) {
+            return isInside(to, folder) || to === above(folder) ? null : to;
+        }
+
+        const from = names ? names.map((name) => find(name).folder) : [state.data.groups.find((one) => one.name === vlans).folder];
+        return from.every((one) => one === to) ? null : to;
+    }
+
+    function showDrop(place) {
+        for (const node of document.querySelectorAll(".drop")) {
+            node.classList.remove("drop");
+        }
+
+        if (place !== null) {
+            const node = place ? [...$("fleet").querySelectorAll(".row.folder")].find((one) => one.dataset.key === `folder:${place}`) : $("drop-top");
+
+            if (node) {
+                node.classList.add("drop");
+            }
+        }
+    }
+
+    function endDrag() {
+        state.drag = null;
+        $("drop-top").hidden = true;
+        showDrop(null);
+        render();
+    }
+
+    async function dropInto(what, folder) {
+        if (what.folder) {
+            await sendFolder(what.folder, `${folder}/${what.folder.split("/").pop()}`);
+            return;
+        }
+
+        if (await send(what.names ? "/api/folder" : "/api/groupfolder", { ...what, folder })) {
+            const text = what.group || (what.names.length === 1 ? what.names[0] : plural(what.names.length, "device"));
+            toldFolders(folder ? `${text} ${what.names && what.names.length > 1 ? "are" : "is"} in ${folder} now` : `${text} ${what.names && what.names.length > 1 ? "are" : "is"} in no folder now`);
+        }
+    }
+
+    function listenDrag(area) {
+        area.addEventListener("dragstart", (event) => {
+            const node = event.target.closest && event.target.closest(".who[draggable]") && event.target.closest(".row[data-key]");
+
+            if (!node) {
+                return;
+            }
+
+            state.drag = dragOf(node);
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", node.dataset.key);
+            event.dataTransfer.setDragImage(node.querySelector(".name"), 0, 0);
+
+            // A browser can give up when the page changes right away
+            setTimeout(() => {
+                $("drop-top").hidden = !state.drag;
+            });
+        });
+        area.addEventListener("dragover", (event) => {
+            const place = dropPlace(event);
+            showDrop(place);
+
+            if (place !== null) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+            }
+        });
+        area.addEventListener("drop", (event) => {
+            const place = dropPlace(event);
+            const what = state.drag;
+
+            if (place !== null) {
+                event.preventDefault();
+                endDrag();
+                dropInto(what, place);
+            }
+        });
+        area.addEventListener("dragend", endDrag);
+    }
+
+    // Only the name can be dragged, so that other text can be marked
+    function makeDraggable(box) {
+        for (const node of box.querySelectorAll(".row[data-key] > .who")) {
+            node.draggable = true;
+        }
     }
 
     function renameFolder(old) {
@@ -1618,7 +1900,7 @@
         return add(node,
             !one.members.length ? el("div", "mark-cell") : pickBox(one.members.every((other) => state.picked.has(other)), `Pick all in ${one.name}`, (event) => setPicked(one.members, event.target.checked)),
             name,
-            add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o)"), one.members.length ? button("Position", () => editPosition({ folder: one.name }), "quiet", "Where it is on the map, for all devices in it") : null));
+            add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o), or drag it there"), button("More", () => folderMenu(one), "quiet", "New folder in it, merge, up and down, position, remove")));
     }
 
     // A VLAN group in a folder, between the switches
@@ -1673,6 +1955,12 @@
 
     function renderFleet() {
         const { data } = state;
+
+        // The row that is dragged has to stay until it is dropped
+        if (state.drag) {
+            return;
+        }
+
         const minutes = data.switches.map((one) => one.asked && age(one.asked));
         draw("chips", [state.filter, data.switches.map((one) => [one.severity, one.saved])], () => {
             $("chips").replaceChildren(...FILTERS.map(([key, label, fits, cls]) => {
@@ -1709,7 +1997,10 @@
                 if (one.kind === "folder") {
                     const inside = one.members.map(find);
 
-                    if (inside.some(shown) || groupsIn(one.name).some(fits)) {
+                    const named = state.filter === "all" && one.name.toLowerCase().includes(state.query.toLowerCase());
+
+                    // Without a search also the empty ones are shown
+                    if (inside.some(shown) || groupsIn(one.name).some(fits) || named) {
                         const open = searching || !folded.has(one.name);
                         hidden = open ? null : one.level;
                         rows.push(setLevel(folderRow(one, inside, open), one.level));
@@ -1752,6 +2043,7 @@
             }
 
             $("fleet").replaceChildren(...rows);
+            makeDraggable($("fleet"));
             $("fleet").hidden = rows.length === 1;
             $("empty").hidden = rows.length > 1;
             $("empty").textContent = data.switches.length ? "No device fits." : "No devices yet. Add a device starts with the first one.";
@@ -1765,6 +2057,7 @@
                 return add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "name", one.name)), cells);
             });
             $("groups").replaceChildren(...rows);
+            makeDraggable($("groups"));
             $("groups").hidden = !rows.length;
         });
     }
@@ -4493,6 +4786,12 @@
             renameFolder(folder);
         } else if (folder && !state.picked.size && key === "o") {
             moveFolder(folder);
+        } else if (folder && !state.picked.size && key === "m") {
+            mergeFolder(folder);
+        } else if (folder && (key === "+" || key === "-")) {
+            shiftFolder(folder, key === "+" ? 1 : -1);
+        } else if (fleet && key === "z") {
+            undoFolders();
         } else if (!state.picked.size && key === "o" && current && current.dataset.key.startsWith("group:")) {
             editGroupFolder(state.data.groups.find((one) => one.name === current.dataset.key.slice("group:".length)));
         } else if (key === "Enter" && current) {
@@ -4631,6 +4930,8 @@
     $("btn-jobs").addEventListener("click", () => openPanel({ type: "jobs" }));
     $("btn-keys").addEventListener("click", showKeys);
     $("btn-add").addEventListener("click", () => addSwitch(""));
+    $("btn-folder").addEventListener("click", () => newFolder(""));
+    listenDrag($("view-fleet"));
     $("btn-group").addEventListener("click", () => newGroup(""));
     $("place-back").addEventListener("click", () => go(""));
     $("panel-close").addEventListener("click", closePanel);

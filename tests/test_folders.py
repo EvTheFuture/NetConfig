@@ -315,8 +315,153 @@ class Folders(Case):
         # Another name, until it is right
         self.press("N", "Denmark/Oslo 2", "a/b", "", "Odense")
         self.assertEqual(self.config.folder_of("ap1"), "Denmark/Odense")
-        self.press("N", "Denmark", "Norway", None)
-        self.assertIn("already", self.screen.boxes[-1][1][0])
+        self.press("N", "Denmark", "Norway", "esc", None)
+        self.assertIn("already", self.screen.boxes[-2][0])
+        self.assertEqual(self.config.folder_of("ap1"), "Denmark/Odense")
+
+
+class Arrange(Case):
+    """New folders, merged, moved and removed ones, and their order."""
+
+    def names(self, kind="folder"):
+        """Return the paths of all folders, in their order."""
+        return [name for one, name, _, _ in Config().tree() if one == kind]
+
+    def file(self):
+        """Return the lines of folders.conf that are not comments."""
+        return [line for line in self.config.lines("folders.conf") if not line.startswith("#")]
+
+    def page(self, row, *keys):
+        """Open the page of the folders on a row, and press keys there."""
+        self.screen.keys = [*keys, "q"]
+        self.screen.list_page = lambda title, foot, head, rows, chosen, marks: self.pages.append((title, [line[2] for line in rows], chosen))
+        self.pages = []
+        self.screen.command("O", (*row, "", "", "") if row else None)
+        self.assertEqual(self.screen.keys, [])
+
+    def test_empty(self):
+        self.config.add_folder(" Sweden / Main  hall ")
+        self.assertEqual(self.file(), ['"Sweden/Main hall"'])
+        self.assertEqual(self.names()[-2:], ["Sweden", "Sweden/Main hall"])
+        self.assertIn(" empty", self.row("Sweden")[2])
+
+        for wrong, words in (("Sweden", "already"), ("/", "needs a name")):
+            with self.assertRaisesRegex(ConfigError, words):
+                self.config.add_folder(wrong)
+
+        # One stays when the last device goes, and when it is moved
+        self.config.put_folder(["gw"], "Sweden/Main hall")
+        self.assertIn("Denmark", self.names())
+        self.config.move_folder("Sweden/Main hall", "Attic")
+        self.assertEqual(self.names(), ["Attic", "Denmark", "Norway", "Norway/Oslo 2", "Norway/Oslo 2/Switches", "Norway/Oslo 10", "Norway/Oslo 10/Switches", "Sweden"])
+        self.assertEqual(self.config.folder_of("gw"), "Attic")
+
+    def test_merge(self):
+        self.config.add_folder("Noway/Oslo 2/Spare")
+        self.config.put_vlans("home", [], "Noway/Oslo 2")
+        self.config.put_folder(["gw"], "Noway")
+        self.config.put_folder_position("Noway", "1,2")
+        before = {name: self.config.lines(name) for name in ("switches.conf", "vlans.conf", "folders.conf")}
+
+        with self.assertRaisesRegex(ConfigError, "a folder Norway already"):
+            self.config.move_folder("Noway", "Norway")
+
+        self.config.move_folder("Noway", "Norway", merge=True)
+        self.assertNotIn("Noway", self.names())
+        self.assertIn("Norway/Oslo 2/Spare", self.names())
+        self.assertEqual(self.config.folder_of("gw"), "Norway")
+        self.assertEqual(self.config.group_folders, {"home": "Norway/Oslo 2"})
+
+        # The one that stays had no position
+        self.assertEqual(self.config.folder_positions, {"Norway": "1,2"})
+        self.config.undo_folders()
+        self.assertEqual({name: self.config.lines(name) for name in before}, before)
+        self.assertEqual(Config().folder_of("gw"), "Noway")
+
+        with self.assertRaisesRegex(ConfigError, "no change"):
+            self.config.undo_folders()
+
+        # It is not taken back over the change of somebody else
+        self.config.move_folder("Noway", "Norway", merge=True)
+        self.config.put_switch("later", "10.0.0.30", {})
+
+        with self.assertRaisesRegex(ConfigError, "something else"):
+            self.config.undo_folders()
+
+        self.assertIn("later", self.config.switches)
+
+    def test_remove(self):
+        self.config.add_folder("Switches/Old")
+        self.config.remove_folder("Norway/Oslo 2")
+        self.assertEqual(self.config.folder_of("ap1"), "Norway")
+        self.assertEqual(self.config.folder_of("st1"), "Norway/Switches")
+        self.config.remove_folder("Norway")
+
+        # The two with the same name became one
+        self.assertEqual(self.names(), ["Denmark", "Oslo 10", "Oslo 10/Switches", "Switches", "Switches/Old"])
+        self.assertEqual(self.config.folder_of("ap1"), "")
+        self.config.remove_folder("Switches/Old")
+        self.config.remove_folder("Switches")
+        self.assertEqual(self.names(), ["Denmark", "Oslo 10", "Oslo 10/Switches"])
+        self.assertEqual(self.file(), [])
+
+        # The folder above stays, although nothing is left in it
+        self.config.add_folder("A/B")
+        self.config.remove_folder("A/B")
+        self.assertIn("A", self.names())
+
+    def test_order(self):
+        self.config.add_folder("Attic")
+        self.config.shift_folder("Norway", -1)
+        self.assertEqual([name for name in self.names() if "/" not in name], ["Attic", "Norway", "Denmark"])
+        self.config.shift_folder("Norway", -5)
+        self.config.add_folder("Basement")
+        self.assertEqual([name for name in self.names() if "/" not in name], ["Norway", "Attic", "Denmark", "Basement"])
+
+        # A name keeps its place, and the order by name needs no numbers
+        self.config.move_folder("Norway", "Zoo")
+        self.assertEqual(self.names()[0], "Zoo")
+        self.config.shift_folder("Zoo", 9)
+        self.config.shift_folder("Basement", -1)
+        self.assertEqual(self.file(), ["Attic"] + ["Basement"])
+
+    def test_page(self):
+        self.page(None, "n", "Norwya/Oslo 3", "left", "n", "VLANs")
+        self.assertIn("Norwya/Oslo 3/VLANs", self.names())
+
+        # The misspelled one gets the name of the right one
+        self.page(("folder", "Norwya"), "N", "a/b", "Norway", "down", "enter", "Norway", "enter")
+        self.assertIn("already", self.screen.boxes[-1][0])
+        self.assertNotIn("Norwya", self.names())
+        self.assertIn("Norway/Oslo 3/VLANs", self.names())
+
+        # Back to two of them, and merged from the list. Undo is for the last
+        self.page(("folder", "Norway"), "z", "z", "enter")
+        self.assertIn("Norwya", self.names())
+        self.assertIn("no change", self.screen.boxes[-1][1][0])
+        self.page(("folder", "Norwya"), "m", "down", "enter")
+        self.assertNotIn("Norwya", self.names())
+
+    def test_marked(self):
+        self.config.put_vlans("home", [])
+        self.page(("stack", "loose"), " ", "end", " ", "home", "o", "home", "enter")
+        self.assertEqual((self.config.folder_of("loose"), self.config.group_folders["home"]), ("Denmark", "Denmark"))
+
+        # On the first row the marked ones go to the top
+        self.page(("stack", "loose"), " ", "home", "o", "enter")
+        self.assertEqual(self.config.folder_of("loose"), "")
+
+        # What is in a marked folder goes along, and is not moved on its own
+        self.page(("folder", "Norway/Oslo 2"), " ", " ", "home", "o", "home", "enter")
+        self.assertEqual((self.config.folder_of("ap1"), self.config.folder_of("st1")), ("Denmark/Oslo 2", "Denmark/Oslo 2/Switches"))
+
+        # Removed on a yes, an empty one at once
+        self.page(("folder", "Denmark/Oslo 2"), "D", "n")
+        self.page(("folder", "Denmark/Oslo 2"), "D", "y")
+        self.assertEqual(self.config.folder_of("ap1"), "Denmark")
+        self.config.add_folder("Empty")
+        self.page(("folder", "Empty"), "D")
+        self.assertNotIn("Empty", self.names())
 
 
 class Page(test_web.Web, unittest.TestCase):
@@ -339,6 +484,22 @@ class Page(test_web.Web, unittest.TestCase):
         self.assertEqual(Config().folder_of("loose"), "Norway/Oslo 2/Sweden/Hall 1")
         self.bad(409, "already", "/api/foldername", {"folder": "Norway", "new": "Denmark"})
         self.bad(409, "no folder", "/api/foldername", {"folder": "Sweden", "new": "x"})
+
+        # Empty ones, two that become one, their order, and all of it back
+        self.good("/api/newfolder", {"folder": "Denmrak / Spare"})
+        self.bad(409, "already", "/api/newfolder", {"folder": "Denmrak"})
+        self.good("/api/foldername", {"folder": "Denmrak", "new": "Denmark", "merge": True})
+        self.assertIn("Denmark/Spare", Config().folders())
+        self.assertNotIn("Denmrak", Config().folders())
+        self.good("/api/undofolders", {})
+        self.bad(409, "no change", "/api/undofolders", {})
+        self.assertIn("Denmrak", Config().folders())
+        self.good("/api/shiftfolder", {"folder": "Norway", "by": -1})
+        self.assertEqual([one["name"] for one in self.good("/api/state")["tree"] if one["kind"] == "folder" and not one["level"]], ["Denmark", "Norway", "Denmrak"])
+        self.bad(400, "up is", "/api/shiftfolder", {"folder": "Norway", "by": 3})
+        self.good("/api/dropfolder", {"folder": "Denmrak"})
+        self.assertIn("Spare", Config().folders())
+        self.assertNotIn("Denmrak", Config().folders())
         self.bad(400, "no device", "/api/folder", {"names": [], "folder": "x"})
         self.good("/api/add", {"name": "new", "address": "10.0.0.20", "kind": "linux", "folder": "Denmark/Hosts"})
         self.good("/api/group", {"group": "home", "folder": "Denmark"})
