@@ -27,7 +27,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | [add a device](#adding-a-device): name, address, its stack and number (`st1/1`), and its login. What kind it is netconfig finds out |
-| `i` | [about a device](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location |
+| `i` | [about a device](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location, `p` the position on the [map](#the-map) |
 | `w` | the [way to a device](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a device, and the master password |
 | `I` | take the VLANs and the ports of a device that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
@@ -290,8 +290,8 @@ fw1          10.0.0.6           type=linux folder="Sweden/Stockholm/Firewalls"
 - The members of a stack share a folder, one of them has to have it.
 - Without the full screen: `netconfig --plan Sweden/Stockholm`. When a device
   has the same name, a `/` at the end is for the folder: `Sweden/`.
-- Folders only sort the overview. A device gets nothing from its folder, and
-  nothing of it goes to a device.
+- Folders only sort the overview. A device gets nothing from its folder but its
+  place on the [map](#the-map), and nothing of it goes to a device.
 
 ## The way to a device
 
@@ -891,6 +891,43 @@ ssh -L 8481:127.0.0.1:8481 USER@COMPUTER
   widths back. The browser remembers them, for each table.
 - Who did what is in `~/.local/state/netconfig/web-audit.log`.
 
+### The map
+
+**Map**, or `M`, shows the devices on a map of the world, if you like: without a
+position nothing is different. The mouse wheel, two fingers or `+` and `-` zoom
+from the whole world down to a few metres.
+
+- **A position for a folder** is for all devices in it, and in the folders below:
+  Position on its row. A device, or a folder below, may have one of its own, and
+  that counts then. In the full screen it is `p` after `i`.
+- A position is the name of a city, chosen from a list, or latitude and
+  longitude. Or point at it on the map. Devices without one are in a list beside
+  the map.
+- **A country** lights up under the mouse. A press on it zooms to it, and so does
+  its name beside the map, where those with devices are. Any other one is
+  found by typing its name.
+- **A pin** has the number of devices there and the colour of the worst one.
+  Pins that are close to each other are one, a press on it zooms in to them. A
+  press on a single one lists its devices, to open, ask or deploy them.
+- **Nothing is loaded from elsewhere**, so nobody else learns where your devices
+  are. The map is a part of netconfig: coasts, borders, lakes and 7300 cities,
+  drawn from lines. It has no streets, and a coast can be some hundred metres
+  off.
+
+The positions are in the files, and go nowhere else:
+
+```
+# folders.conf
+Sweden/Stockholm        position=59.33,18.07
+
+# switches.conf
+ap1          10.0.0.5           type=openwrt folder="Sweden/Stockholm" position=59.35,18.1
+```
+
+The map is made from [Natural Earth](https://www.naturalearthdata.com/), which is
+in the public domain, and shows borders as that does. `tools/make_map.py` makes
+it again from newer data.
+
 ### A stronger login
 
 Account (`A`) on the page sets up what your own login needs. Everything there
@@ -1087,7 +1124,8 @@ device is asked. The address, QoS and the other settings are not.
 
 ## Not yet
 
-- The web page and its service have not been used with real devices.
+- The web page and its service have not been used with real devices. The map was
+  tried in Chromium only, with its size for a phone, but not on a real one.
 - LAGs: ports in one are left alone.
 - Firewall: taking over rules that others made with nftables itself, and routes
   that use the marks.
@@ -1152,6 +1190,7 @@ python3 tests/test_iptables.py
 python3 tests/test_netgear.py
 python3 tests/test_openwrt.py
 python3 tests/test_lists.py
+python3 tests/test_map.py
 python3 tests/test_move.py
 python3 tests/test_policy.py
 python3 tests/test_routes.py

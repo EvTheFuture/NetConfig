@@ -13,6 +13,7 @@ import re
 
 from .lines import FILES, FIREWALL, KINDS, NAMES, OWN_INTRO, ROUTERS, Line, check_line, head_of, heading, key_of, owner_of, place_of, quote, read_line, split_list
 from .model import ConfigError, port_key
+from .places import read_position
 from .routes import ROUTES, WORDS, read_routes, split_address
 from .split import added, has_devices, split_lines
 from .times import WEEK, week_of
@@ -35,6 +36,8 @@ SWITCHES_HEAD = """\
 #                        certificate goes
 #          bridge=NAME   openwrt: the bridge with the VLANs (br-lan)
 #          location="TEXT"   where it is, kept here only
+#          position=LAT,LON  where that is on the map, in degrees, kept here
+#                        only. Without it that of its folder, in folders.conf
 #          folder="A/B/C"    the folder it is shown in, with as many levels as
 #                        you like. The members of a stack share it
 #
@@ -58,6 +61,15 @@ VLANS_HEAD = """\
 # VID   NAME        DESCRIPTION
 """
 
+FOLDERS_HEAD = """\
+# Where folders are on the map. All devices in the folder, and in those below,
+# are there, unless the device or a folder below has a position of its own.
+# LAT,LON is in degrees, south and west with a - in front.
+#
+# FOLDER        position=LAT,LON
+# "A/B with spaces"   position=LAT,LON
+"""
+
 PORTS_HEAD = """\
 # The ports. A port without a line here is never changed.
 #
@@ -77,7 +89,10 @@ PORTS_HEAD = """\
 """
 
 # What a line of switches.conf can have
-OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location", "folder") + WORDS
+OPTIONS = ("groups", "fw", "stack", "user", "type", "https", "insecure", "bridge", "location", "position", "folder") + WORDS
+
+# A line of folders.conf: the path, in quotes when it has spaces
+FOLDER_RE = re.compile(r'("(?:[^"\\]|\\.)*"|[^\s"]+)\s+position=(\S+)')
 
 # The words of a line. A value in quotes may have spaces in it
 WORDS_RE = re.compile(r'[a-z]+="(?:[^"\\]|\\.)*"(?=\s|$)|\S+')
@@ -126,6 +141,11 @@ class Switch:
     def location(self):
         """Where it is, in words of the user."""
         return " ".join(self.options.get("location", "").split())
+
+    @property
+    def position(self):
+        """Where that is on the map, as LATITUDE,LONGITUDE."""
+        return read_position(self.options.get("position", ""))
 
     @property
     def folder(self):
@@ -375,7 +395,7 @@ def parse_use(text, where, description=""):
 
 
 # All the files, for noticing that another one changed them
-ALL_FILES = ("switches.conf", "vlans.conf", "ports.conf") + FILES
+ALL_FILES = ("switches.conf", "folders.conf", "vlans.conf", "ports.conf") + FILES
 
 
 class Config:
@@ -397,6 +417,9 @@ class Config:
         # The folders of the VLAN groups that are in one
         self.group_folders = {}
 
+        # Where folders are on the map, those that have a position
+        self.folder_positions = {}
+
         # The groups of firewall rules, also those without a rule
         self.fw_groups = []
         self.stamps = None
@@ -413,7 +436,7 @@ class Config:
             if strict:
                 raise
 
-            self.switches, self.groups, self.ports, self.group_folders = {}, {}, {}, {}
+            self.switches, self.groups, self.ports, self.group_folders, self.folder_positions = {}, {}, {}, {}, {}
             self.lines_of = {file: {} for file in FILES}
             self.fw_groups = []
             self.broken = str(error)
@@ -443,7 +466,7 @@ class Config:
 
     def heads(self):
         """Return all files there can be, with what a new one starts with."""
-        found = {"switches.conf": SWITCHES_HEAD, "vlans.conf": VLANS_HEAD, "ports.conf": PORTS_HEAD}
+        found = {"switches.conf": SWITCHES_HEAD, "folders.conf": FOLDERS_HEAD, "vlans.conf": VLANS_HEAD, "ports.conf": PORTS_HEAD}
 
         for file in FILES:
             # All interfaces are those of one host
@@ -465,12 +488,12 @@ class Config:
         if self.stamps_now() == self.stamps:
             return False
 
-        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders
+        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions
 
         try:
             self.load()
         except ConfigError as error:
-            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders = old
+            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders, self.folder_positions = old
             self.broken = str(error)
 
         return True
@@ -560,8 +583,10 @@ class Config:
         self.switches = {}
         self.groups = {}
         self.group_folders = {}
+        self.folder_positions = {}
         self.ports = {}
         self.fw_groups = []
+        self.load_folders()
         self.load_vlans()
         self.load_switches()
         self.load_ports()
@@ -740,6 +765,25 @@ class Config:
 
         return own
 
+    def load_folders(self):
+        """Read folders.conf."""
+        for number, line in enumerate(self.lines("folders.conf"), 1):
+            where = f"folders.conf line {number}"
+
+            if not line.strip() or line.strip().startswith("#"):
+                continue
+
+            found = FOLDER_RE.fullmatch(line.strip())
+            folder = clean_folder(unquote(found[1])) if found else ""
+
+            if not folder:
+                raise ConfigError(f"{where}: expected FOLDER position=LATITUDE,LONGITUDE, a FOLDER with spaces in quotes")
+
+            if folder in self.folder_positions:
+                raise ConfigError(f"{where}: {folder} is there twice")
+
+            self.folder_positions[folder] = read_position(unquote(found[2]), where)
+
     def load_switches(self):
         """Read switches.conf."""
         for number, line in enumerate(self.lines("switches.conf"), 1):
@@ -761,7 +805,7 @@ class Config:
                 key, equals, value = word.partition("=")
 
                 if not equals or key not in OPTIONS:
-                    spaced = next((name for name in reversed(options) if name in ("location", "folder")), "")
+                    spaced = next((name for name in reversed(options) if name in ("location", "position", "folder")), "")
                     raise ConfigError(f"{where}: unknown option {word!r}" + (f" (a {spaced} with spaces needs quotes: {spaced}=\"...\")" if spaced else ""))
 
                 value = unquote(value)
@@ -771,6 +815,7 @@ class Config:
                 else:
                     options[key] = value
 
+            read_position(options.get("position", ""), where)
             read_routes(words[1], [word for word in words[2:] if word.partition("=")[0] in WORDS], where)
 
             if "stack" in options and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[1-9]", options["stack"]):
@@ -867,6 +912,17 @@ class Config:
     def folder_of(self, stack):
         """Return the folder of a stack: one of its members has it at least."""
         return next((switch.folder for switch in self.stacks()[stack] if switch.folder), "")
+
+    def placed_folder(self, folder):
+        """Return the nearest folder with a position, from this one upwards."""
+        while folder and not self.folder_positions.get(folder):
+            folder = folder.rpartition("/")[0]
+
+        return folder
+
+    def position_of(self, switch):
+        """Return where a switch is on the map: its own, or that of a folder."""
+        return switch.position or self.folder_positions.get(self.placed_folder(self.folder_of(switch.stack)), "")
 
     def tree(self):
         """Return the folders, stacks and VLAN groups in the order of a tree.
@@ -1304,6 +1360,50 @@ class Config:
         switch = self.switches[name]
         self.put_switch(name, switch.address, dict(switch.options, location=" ".join(location.split())))
 
+    def put_position(self, names, position):
+        """Set where switches are on the map, all at once.
+
+        With an empty one they are where their folder is.
+        """
+        position = read_position(position)
+        switches = [self.switches[name] for name in names]
+        self.put_lines("switches.conf", SWITCHES_HEAD, {switch.name: self.switch_line(switch.name, switch.address, dict(switch.options, position=position)) for switch in switches})
+
+    def put_folder_position(self, folder, position):
+        """Set where a folder is on the map, an empty one takes it off."""
+        folder = clean_folder(folder)
+
+        if folder not in self.folders():
+            raise ConfigError(f"there is no folder {folder} any more")
+
+        self.store("folders.conf", self.folder_lines({folder: (folder, read_position(position))}))
+
+    def folder_lines(self, changes):
+        """Return folders.conf with other lines for some folders.
+
+        CHANGES has for a folder its new path and its position.
+        """
+        left = dict(changes)
+        new = {path for path, _ in changes.values()}
+        lines = []
+
+        for line in self.lines("folders.conf") or FOLDERS_HEAD.splitlines():
+            found = FOLDER_RE.fullmatch(line.strip())
+            folder = clean_folder(unquote(found[1])) if found and not line.strip().startswith("#") else ""
+
+            if folder in left:
+                lines += self.folder_line(*left.pop(folder))
+            elif folder not in new:
+                # One that is left of a folder that is gone gives way
+                lines.append(line)
+
+        return lines + [line for change in left.values() for line in self.folder_line(*change)]
+
+    @staticmethod
+    def folder_line(folder, position):
+        """Return the line of a folder, none without a position."""
+        return [f"{quote(folder):<24} position={position}"] if position else []
+
     def put_folder(self, names, folder):
         """Put switches into a folder, a stack as a whole. Empty for none."""
         self.put_folders({self.switches[name].stack: folder for name in names})
@@ -1312,10 +1412,11 @@ class Config:
         """Return the VLAN groups in a folder and in those below."""
         return [group for group, path in self.group_folders.items() if f"{path}/".startswith(folder + "/")]
 
-    def put_folders(self, folders, groups=None):
+    def put_folders(self, folders, groups=None, moved=None):
         """Do that with stacks, each with its folder, all at once.
 
-        GROUPS is the same for VLAN groups.
+        GROUPS is the same for VLAN groups, MOVED are the other lines of
+        folders.conf for folder_lines().
         """
         lines = {}
 
@@ -1328,6 +1429,9 @@ class Config:
 
         if groups:
             files["vlans.conf"] = [group_line(name, groups[name]) if name in groups else line for line, name in self.group_names()]
+
+        if moved:
+            files["folders.conf"] = self.folder_lines(moved)
 
         self.store_all(files)
 
@@ -1365,7 +1469,8 @@ class Config:
 
         if new != old:
             stacks = split_unique(self.switches[name].stack for name in self.in_folder(old))
-            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks}, {group: new + self.group_folders[group][len(old):] for group in self.groups_in(old)})
+            moved = {folder: (new + folder[len(old):], position) for folder, position in self.folder_positions.items() if f"{folder}/".startswith(old + "/")}
+            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks}, {group: new + self.group_folders[group][len(old):] for group in self.groups_in(old)}, moved)
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""

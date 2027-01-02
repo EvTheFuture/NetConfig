@@ -5,6 +5,7 @@ import curses
 import ipaddress
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -19,11 +20,12 @@ from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
 from .grid import first_untagged
 from .grid_page import GridPage
-from .known import ALONE, folder_entries, folder_names, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, value_of
+from .known import ALONE, folder_entries, folder_names, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, position_entries, value_of
 from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
 from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
 from .move import Move, place_now, read_target, stopped
 from .pages import RouterPages
+from .places import find_cities
 from .plan import port_after
 from .routes import Route, write_routes
 from .task_pages import IDLE_MS, TICK_MS, TaskPages
@@ -72,7 +74,8 @@ C       copy: give this switch the VLANs and the ports of another one, in the
 a       add a device, by its name and address. netconfig finds out what kind
         it is, and asks only when that is not clear
 i       about the device: where it is, its model, firmware, addresses and
-        more, as it said the last time. l there sets the location
+        more, as it said the last time. l there sets the location, p
+        the position on the map of the web page, on a folder that of the folder
 m       move an Omada switch: another address and another management VLAN in
         one go
 w       the way to the device: through jump hosts, and other addresses that
@@ -1103,14 +1106,23 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
 
         return found.kind, found.options
 
-    def about(self, names):
-        """Show what is known of switches, and set where they are."""
+    def about(self, names, folder=""):
+        """Show what is known of switches, and set where they are.
+
+        On the row of a FOLDER the position on the map is that of the folder.
+        """
         while True:
             lines = [line for name in names for line in view.info_lines(self.work, name) + [("", view.PLAIN)]][:-1]
             what = names[0] if len(names) == 1 else f"{len(names)} devices"
 
-            if not self.show(f"About {what}", lines, answers="l location" + (" of all of them" if len(names) > 1 else ""), leave="back"):
+            key = self.show(f"About {what}", lines, answers="l location" + (" of all of them" if len(names) > 1 else "") + ", p position on the map" + (" of the folder" if folder else ""), leave="back")
+
+            if not key:
                 return
+
+            if key == "p":
+                self.set_position(names, folder or what, folder)
+                continue
 
             config = self.work.config
             now = {config.switches[name].location for name in names}
@@ -1119,6 +1131,40 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             if location is not None:
                 for name in names:
                     config.put_location(name, location)
+
+    def set_position(self, names, what, folder=""):
+        """Ask where switches or a folder are, until it is a position."""
+        config = self.work.config
+        now = {config.folder_positions.get(folder, "")} if folder else {config.switches[name].position for name in names}
+        none = "(not on the map)" if folder else "(none of its own: that of its folder)"
+        title, value, wrong = f"Position of {what} on the map", now.pop() if len(now) == 1 else "", ""
+
+        while True:
+            question = wrong or "A city, or LATITUDE,LONGITUDE in degrees. Kept here only"
+            value = self.prompt(title, question, value) if wrong else self.pick(title, question, position_entries(config), value, empty=True, other="A city, or LATITUDE,LONGITUDE", none=none)
+
+            if value is None:
+                return
+
+            found = [] if re.match(r"[-0-9]|$", value.strip()) else find_cities(value)
+
+            if found:
+                chosen = self.choose(f"Which {value.strip()}?", in_columns([f"{position}  {text}" for position, text in found], [text for _, text in found]))
+
+                if chosen is None:
+                    continue
+
+                value = found[chosen][0]
+
+            try:
+                if folder:
+                    config.put_folder_position(folder, value)
+                else:
+                    config.put_position(names, value)
+
+                return
+            except ConfigError as error:
+                wrong = f"{error}" if re.match(r"[-0-9]", value.strip()) else f"No city begins with {value.strip()!r}. One near it will do, or LATITUDE,LONGITUDE"
 
     def ways(self, name):
         """The ways to a switch: change them, add one, remove one."""
@@ -1564,7 +1610,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "a":
             self.add_switch(row[1] if row and row[0] == "folder" else "")
         elif key == "i" and names:
-            self.about(names)
+            self.about(names, row[1] if row and row[0] == "folder" and not self.marks else "")
         elif key == "m" and row and row[0] == "switch":
             self.move_switch(row[1])
         elif key == "w" and row and row[0] == "switch":

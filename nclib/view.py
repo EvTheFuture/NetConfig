@@ -195,6 +195,7 @@ def info_facts(work, name):
     way = work.other_way(name)
     about = {
         "Location": switch.location or "not set (l sets it)",
+        "Position": work.config.position_of(switch) + ("" if switch.position or not work.config.position_of(switch) else ", of its folder"),
         "Folder": work.config.folder_of(switch.stack),
         "Kind": switch.kind,
         "Stack": f"{switch.stack}, number {switch.member}" if switch.options.get("stack") else "",

@@ -49,6 +49,7 @@
         </div>
         <div class="bar-tools">
             <button id="btn-refresh-all" class="btn quiet" type="button" title="Ask every device (R)">Ask all</button>
+            <button id="btn-map" class="btn quiet" type="button" title="The map with the devices (M)">Map</button>
             <button id="btn-backups" class="btn quiet" type="button" title="The backups of the devices (b)">Backups</button>
             <button id="btn-files" class="btn quiet" type="button" title="The files as text (e)">Files</button>
             <button id="btn-logins" class="btn quiet" type="button" title="The saved logins and the master password (l)">Logins</button>
@@ -86,6 +87,35 @@
         </section>
         <div id="tabs" class="tabs"></div>
         <div id="device"></div>
+    </div>
+
+    <div id="view-map" class="map-view" hidden>
+        <section class="place">
+            <button id="map-back" class="btn quiet" type="button" title="Back to the overview (Esc)">All devices</button>
+            <h2>Map</h2>
+            <span id="map-sub" class="place-sub"></span>
+        </section>
+        <div class="map-box">
+            <div class="map-frame">
+                <div id="map" class="map"></div>
+                <p id="map-country" class="map-country" hidden></p>
+                <div class="map-tools">
+                    <button id="map-in" class="btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+                    <button id="map-out" class="btn" type="button" title="Zoom out (-)" aria-label="Zoom out">-</button>
+                    <button id="map-all" class="btn" type="button" title="Show all devices (0)">All</button>
+                </div>
+                <div id="map-hint" class="map-hint" role="status" hidden>
+                    <span id="map-hint-text"></span>
+                    <button id="map-stop" class="btn" type="button">Cancel</button>
+                </div>
+            </div>
+            <div class="map-side">
+                <input id="map-search" class="search" type="search" placeholder="Find a place, device or country"
+                    aria-label="Find a place, device or country" autocomplete="off" spellcheck="false">
+                <div id="map-countries"></div>
+                <div id="map-list" class="map-list"></div>
+            </div>
+        </div>
     </div>
 
     <div id="tray" class="tray" hidden>

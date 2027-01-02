@@ -302,7 +302,7 @@ class Page(test_web.Web, unittest.TestCase):
     def test_folders(self):
         self.page.login()
         tree = self.good("/api/state")["tree"]
-        self.assertEqual(tree[3], {"kind": "folder", "name": "Norway", "level": 0, "members": ["ap1", "sw1", "sw2", "sw10"]})
+        self.assertEqual(tree[3], {"kind": "folder", "name": "Norway", "level": 0, "members": ["ap1", "sw1", "sw2", "sw10"], "position": ""})
         self.good("/api/folder", {"names": ["sw1", "loose"], "folder": "Sweden / Hall  1\n"})
         config = Config()
         self.assertEqual([config.folder_of(name) for name in ("st1", "loose")], ["Sweden/Hall 1"] * 2)

@@ -26,8 +26,18 @@
         // What is marked in the grid and not set yet: by stack, then by port
         // {base, marks, moved}
         drafts: new Map(),
-        // {type: "fleet"}, {type: "device", stack, tab} or {type: "backups", name}
+        // {type: "fleet"}, {type: "device", stack, tab}, {type: "backups", name}
+        // or {type: "map", name}
         view: { type: "fleet" },
+        // The position that is open on the map, and what was typed there
+        spot: "",
+        mapQuery: "",
+        // The country under the pointer
+        country: "",
+        // What the next press on the map is for, {names} or {folder}, and the
+        // device that was just put somewhere
+        pointing: null,
+        placed: null,
         // What was asked for the tab that is open
         device: null,
         // {type: "about", name}, {type: "group", name} or {type: "jobs"}
@@ -61,6 +71,7 @@
             [["v"], "what was done since you logged in"],
             [["l"], "the saved logins and the master password"],
             [["A"], "your own login here: codes, passkeys, remembered browsers"],
+            [["M"], "the map with the devices"],
             [["e"], "the files as text"],
             [["?"], "these keys"],
         ]],
@@ -79,6 +90,12 @@
             [["w"], "the way to it"],
             [["t"], "the grid: which port is in which VLAN, and change it"],
             [["b"], "its backups: make, compare, restore, download"],
+        ]],
+        ["On the map", [
+            [["←", "↑", "→", "↓"], "move it"],
+            [["+", "-"], "zoom in, out"],
+            [["0"], "show all devices"],
+            [["/"], "find a place, a device or a country"],
         ]],
         ["In the grid", [
             [["←", "↑", "→", "↓"], "another cell"],
@@ -1151,10 +1168,13 @@
         $("notice").hidden = !data.broken;
         $("notice").textContent = data.broken ? `A mistake in the files: ${data.broken}. What was read before is shown; Files has the text.` : "";
         $("view-fleet").hidden = state.view.type !== "fleet";
-        $("view-device").hidden = state.view.type === "fleet";
+        $("view-device").hidden = state.view.type === "fleet" || state.view.type === "map";
+        $("view-map").hidden = state.view.type !== "map";
 
         if (state.view.type === "fleet") {
             renderFleet();
+        } else if (state.view.type === "map") {
+            renderMap();
         } else if (state.view.type === "backups") {
             renderBackupPlace();
         } else {
@@ -1598,7 +1618,7 @@
         return add(node,
             !one.members.length ? el("div", "mark-cell") : pickBox(one.members.every((other) => state.picked.has(other)), `Pick all in ${one.name}`, (event) => setPicked(one.members, event.target.checked)),
             name,
-            add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o)")));
+            add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o)"), one.members.length ? button("Position", () => editPosition({ folder: one.name }), "quiet", "Where it is on the map, for all devices in it") : null));
     }
 
     // A VLAN group in a folder, between the switches
@@ -1769,7 +1789,8 @@
                     button("Save", () => act("S", names), "", "S"),
                     button("Back up", () => start("/api/backup", { names }), "", "Make a backup now"),
                     button("Folder", () => editFolder(names), "", "The folder they are shown in (o)"),
-                    button("Location", () => editLocation(names)));
+                    button("Location", () => editLocation(names)),
+                    button("Position", () => editPosition({ names }), "", "Where they are on the map"));
             } else {
                 $("tray-count").textContent = plural(count, "port");
                 $("tray-actions").replaceChildren(button("Choose VLANs", () => editPorts(ports), "primary"));
@@ -1797,6 +1818,10 @@
             return { type: "device", stack: decodeURIComponent(parts[2]), tab: parts[3] };
         }
 
+        if (parts[1] === "map") {
+            return { type: "map", name: decodeURIComponent(parts[2] || "") };
+        }
+
         return parts[1] === "backups" ? { type: "backups", name: decodeURIComponent(parts[2] || "") } : { type: "fleet" };
     }
 
@@ -1811,6 +1836,15 @@
             state.drawn = {};
             $("device").replaceChildren();
             window.scrollTo(0, 0);
+
+            // A press on the map is not for what was left
+            if (state.view.type !== "map" && state.pointing) {
+                stopPointing();
+            }
+        }
+
+        if (state.view.type === "map") {
+            openMap();
         }
 
         render();
@@ -1876,6 +1910,353 @@
                 return chip;
             }));
         });
+    }
+
+    // --- the map ----------------------------------------------------------------------
+
+    // The map itself, loaded when it is opened for the first time
+    let world = null;
+    let worldLoading = null;
+
+    function loadMap() {
+        worldLoading = worldLoading || new Promise((resolve, reject) => {
+            const script = el("script");
+            script.src = "/map.js";
+            script.addEventListener("load", resolve);
+            script.addEventListener("error", () => {
+                // So that it can be tried again
+                worldLoading = null;
+                script.remove();
+                reject(new Error("the map did not load"));
+            });
+            document.head.append(script);
+        });
+        return worldLoading;
+    }
+
+    function goMap(name) {
+        location.hash = "#/map" + (name ? "/" + encodeURIComponent(name) : "");
+    }
+
+    const placeAt = (position) => state.data.positions.find((one) => one.position === position);
+    const worst = (names) => Math.max(0, ...names.map((name) => find(name).severity));
+    const lastLevel = (name) => name.split("/").pop();
+
+    // What is drawn on the map, and what it was told the last time
+    function mapPins() {
+        return state.data.positions.map((one) => ({ key: one.position, position: one.position, name: lastLevel(one.name), count: one.members.length, severity: worst(one.members) }));
+    }
+
+    // Show the place of a device or a position, with what is there
+    function openSpot(position) {
+        state.spot = position;
+        render();
+
+        if (world && position) {
+            world.show([position]);
+        }
+    }
+
+    // The page has the name of a device in its address, when it is for one
+    function spotOfView() {
+        const one = state.view.name ? find(state.view.name) : null;
+
+        if (one && one.position) {
+            openSpot(one.position);
+        }
+    }
+
+    async function openMap() {
+        if (world) {
+            spotOfView();
+            return;
+        }
+
+        try {
+            await loadMap();
+        } catch (error) {
+            toast(error.message, true);
+            return;
+        }
+
+        // It was opened twice, or left again meanwhile
+        if (world || state.view.type !== "map") {
+            return;
+        }
+
+        world = window.netconfigMap.create($("map"), {
+            onPick: openSpot,
+            onCountry: (name) => {
+                state.country = name;
+                render();
+            },
+            onLoad: () => render(),
+            onError: (text) => toast(text, true, "Try again", () => world.retry()),
+        });
+        world.setPins(mapPins());
+        spotOfView();
+        pointOnMap();
+    }
+
+    // The next press on the map is where these devices are
+    function pointOnMap() {
+        if (!world) {
+            return;
+        }
+
+        const what = state.pointing;
+        world.point(!what ? null : async (latitude, longitude) => {
+            const position = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+            stopPointing();
+
+            if (await send("/api/position", { ...what, position })) {
+                toast(`${spotWords(what)}: on the map now`, false, "Change", () => editPosition(what));
+                showPlaced(what);
+            }
+        });
+    }
+
+    function startPointing(what) {
+        state.pointing = what;
+
+        if (state.view.type !== "map") {
+            goMap("");
+        }
+
+        render();
+        pointOnMap();
+    }
+
+    function stopPointing() {
+        state.pointing = null;
+        pointOnMap();
+        render();
+    }
+
+    // A position is that of {names}, devices, or of a {folder}
+    const spotWords = (what) => what.folder ? `the folder ${what.folder}` : what.names.length === 1 ? what.names[0] : plural(what.names.length, "device");
+
+    // Open the place where something was just put, once the page knows of it.
+    // In a folder that is a device without a position of its own
+    function showPlaced(what) {
+        const names = what.names || foldersKnown().find((one) => one.name === what.folder).members.filter((name) => !find(name).placed);
+        state.placed = names[0] || null;
+        render();
+    }
+
+    function editPosition(what) {
+        const now = new Set(what.folder ? [foldersKnown().find((one) => one.name === what.folder).position] : what.names.map((name) => find(name).placed ? find(name).position : ""));
+        const input = textInput(now.size === 1 ? [...now][0] : "");
+        const list = el("div", "combo-list");
+        let offered = [];
+        list.hidden = true;
+
+        const offer = async () => {
+            const text = input.value.trim();
+            const newest = latest("cities");
+            const used = state.data.positions.filter((one) => `${one.name} ${one.members.join(" ")}`.toLowerCase().includes(text.toLowerCase())).map((one) => ({ value: one.position, name: one.name, text: `in use, ${plural(one.members.length, "device")}` }));
+            const isNumber = /^[-0-9]/.test(text);
+            const answer = text && !isNumber ? await api("/api/cities" + query({ text })) : null;
+
+            if (!newest()) {
+                return;
+            }
+
+            const cities = answer && answer.ok ? answer.data.cities.map((one) => ({ value: one.position, name: one.name, text: one.position })) : [];
+            offered = isNumber ? [] : [...used, ...cities];
+            list.hidden = !offered.length;
+            list.replaceChildren(...offered.map((one) => {
+                const press = el("button", "", one.name);
+                press.type = "button";
+                press.append(el("span", "dim", one.text));
+                press.addEventListener("click", () => {
+                    input.value = one.value;
+                    list.hidden = true;
+                });
+                return press;
+            }));
+        };
+
+        let waiting = null;
+        input.addEventListener("input", () => {
+            clearTimeout(waiting);
+            waiting = setTimeout(offer, 150);
+        });
+        const self = box(`Position of ${spotWords(what)} on the map`, [
+            field("A city, or latitude and longitude", input, "Like 12.34,56.78, south and west with a - in front. " + (what.folder ? "For all devices in it without a position of their own. Empty: that of the folder around it, if it has one" : "Empty: that of its folder") + ". Kept here only"),
+            list,
+        ], [
+            ["Set", "primary", async () => {
+                const position = input.value.trim();
+
+                if (position && !/^[-0-9]/.test(position)) {
+                    clearTimeout(waiting);
+                    await offer();
+                    self.wrong(offered.length ? "Choose one from the list" : "No city begins like that. One near it will do, or point at it on the map");
+                    return false;
+                }
+
+                if (!await send("/api/position", { ...what, position }, self.wrong)) {
+                    return false;
+                }
+
+                if (position) {
+                    showPlaced(what);
+                }
+
+                return undefined;
+            }],
+            ["Point at it on the map", "", () => startPointing(what)],
+        ]);
+        input.focus();
+
+        // What is in use is offered before anything is typed
+        if (!input.value) {
+            offer();
+        }
+    }
+
+    // A device in the list beside the map
+    function spotDevice(one) {
+        const node = el("button", `spot-device sev-${one.severity}`);
+        node.type = "button";
+        node.title = `Open ${one.name}`;
+        add(node, el("span", "node"), el("span", "name", one.name), el("span", "dim", [one.location, one.note === "ok" ? "" : one.note].filter(Boolean).join(" · ")));
+        node.addEventListener("click", () => go(one.stack));
+        return node;
+    }
+
+    function spotHead(name, names, onClick, open) {
+        const node = el("button", `spot sev-${worst(names)}`);
+        const cut = name.lastIndexOf("/") + 1;
+        node.type = "button";
+        add(node, el("span", "node"), add(el("span", "name"), cut ? el("span", "dim", name.slice(0, cut)) : null, name.slice(cut)), el("b", "", String(names.length)));
+        node.setAttribute("aria-expanded", String(open));
+        node.addEventListener("click", onClick);
+        return node;
+    }
+
+    // What has the position of a place: a folder, when all there is in it and
+    // has none of its own, else the devices
+    function whatIsAt(one) {
+        const folder = foldersKnown().find((other) => other.name === one.name && other.position === one.position);
+        return folder && one.members.every((name) => !find(name).placed) ? { folder: folder.name } : { names: one.members };
+    }
+
+    // The countries with devices, and those that fit what was typed
+    function countryList() {
+        const counts = new Map();
+
+        for (const one of world ? state.data.positions : []) {
+            const name = world.countryOf(one.position);
+
+            if (name) {
+                counts.set(name, (counts.get(name) || 0) + one.members.length);
+            }
+        }
+
+        const found = state.mapQuery && world ? world.findCountries(state.mapQuery).slice(0, 8) : [...counts.keys()].sort().map((name) => ({ name, long: name }));
+
+        if (!found.length) {
+            return [];
+        }
+
+        return [add(el("div", "chips"), ...found.map(({ name, long }) => {
+            const chip = el("button", "chip", name);
+            chip.type = "button";
+            chip.title = `Zoom to ${long}`;
+
+            if (counts.has(name)) {
+                chip.append(el("b", "", String(counts.get(name))));
+            }
+
+            chip.addEventListener("click", () => world && world.showCountry(name));
+            return chip;
+        }))];
+    }
+
+    function mapList() {
+        const { data } = state;
+        const words = state.mapQuery.toLowerCase();
+        const fits = (name, members) => [name, ...members.flatMap((one) => [find(one).location, one, find(one).address, find(one).folder])].join(" ").toLowerCase().includes(words);
+        const places = data.positions.filter((one) => fits(one.name, one.members)).sort((one, other) => one.name.localeCompare(other.name, undefined, { numeric: true }));
+        const nodes = places.map((one) => {
+            const open = state.spot === one.position;
+            const node = add(el("div", "spot-box" + (open ? " open" : "")), spotHead(one.name, one.members, () => openSpot(open ? "" : one.position), open));
+
+            if (open) {
+                add(node, ...one.members.map((name) => spotDevice(find(name))), add(el("div", "spot-actions"),
+                    button("Ask", () => act("r", one.members), "", "Ask how they are configured"),
+                    button("Changes and deploy", () => act("p", one.members), "", "What would change, and deploy it on a yes"),
+                    button("Another position", () => editPosition(whatIsAt(one)), "", `For ${spotWords(whatIsAt(one))}`)));
+            }
+
+            return node;
+        });
+
+        // Those without a position, with the folders they are in: one for a
+        // folder is for all in it
+        const missing = new Set(data.switches.filter((one) => !one.position).map((one) => one.name));
+        const left = data.tree.map((one) => ({ ...one, members: one.members.filter((name) => missing.has(name)) })).filter((one) => one.members.length && (one.kind === "folder" || !one.level) && fits(one.name, one.members));
+
+        if (left.length) {
+            nodes.push(el("h3", "", "Not on the map"));
+            nodes.push(...left.map((one) => {
+                const isFolder = one.kind === "folder";
+                const node = el("div", "spot-missing");
+                const title = el("span", "name", lastLevel(one.name));
+                title.title = isFolder ? one.name : one.members.join(", ");
+                node.style.setProperty("--d", String(one.level));
+                return add(node, title, isFolder || one.members.length > 1 ? el("span", "dim", plural(one.members.length, "device")) : null, button("Set position", () => editPosition(isFolder ? { folder: one.name } : { names: one.members })));
+            }));
+        }
+
+        if (!nodes.length) {
+            nodes.push(el("p", "empty", data.switches.length ? "No device fits." : "No devices yet."));
+        }
+
+        return nodes;
+    }
+
+    function renderMap() {
+        const { data } = state;
+        const placed = data.switches.filter((one) => one.position).length;
+
+        if (state.placed && find(state.placed) && find(state.placed).position) {
+            const { position } = find(state.placed);
+            state.placed = null;
+            state.spot = position;
+
+            if (world) {
+                world.setPins(mapPins());
+                world.show([position]);
+            }
+        }
+
+        // The place can be gone, or has other devices now
+        if (state.spot && !placeAt(state.spot)) {
+            state.spot = "";
+        }
+
+        draw("map", [data.positions, data.switches.map((one) => one.severity), state.spot], () => {
+            if (world) {
+                world.setPins(mapPins());
+                world.select(state.spot);
+            }
+        });
+        draw("map-sub", [placed, data.positions.length], () => {
+            $("map-sub").textContent = placed ? `${plural(placed, "device")} at ${plural(data.positions.length, "place")}` : "No device has a position yet: set one in the list";
+        });
+        draw("map-hint", state.pointing, () => {
+            $("map-hint").hidden = !state.pointing;
+            $("map-hint-text").textContent = state.pointing ? `Press the map where to put ${spotWords(state.pointing)}. Zoom in first to be exact.` : "";
+        });
+        draw("map-country", state.country, () => {
+            $("map-country").textContent = state.country;
+            $("map-country").hidden = !state.country;
+        });
+        draw("map-countries", [data.positions, state.mapQuery, Boolean(world), world && world.loads()], () => $("map-countries").replaceChildren(...countryList()));
+        draw("map-list", [data.positions, data.switches, data.tree, state.spot, state.mapQuery], () => $("map-list").replaceChildren(...mapList()));
     }
 
     // --- backups -------------------------------------------------------------------------
@@ -2935,6 +3316,8 @@
         add(actions,
             button("Ask", () => act("r", [one.name])),
             button("Location", () => editLocation([one.name])),
+            button("Position", () => editPosition({ names: [one.name] }), "", "Where it is on the map"),
+            ...(one.position ? [button("Show on the map", () => goMap(one.name))] : []),
             button("Rename", () => renameSwitch(one.name), "", "Another name for this device"),
             button("The way to it", () => editWays(one.name)),
             ...(one.moves ? [button("Move", () => moveSwitch(one.name), "", "Another address and another management VLAN, in one go (m)")] : []),
@@ -4039,6 +4422,10 @@
             return members().map((one) => one.name);
         }
 
+        if (state.view.type === "map") {
+            return [];
+        }
+
         if (state.view.type === "backups") {
             return state.view.name ? [state.view.name] : [];
         }
@@ -4120,6 +4507,8 @@
         } else if (key === "Escape") {
             if (state.panel) {
                 closePanel();
+            } else if (state.pointing) {
+                stopPointing();
             } else if (!fleet) {
                 go("");
             }
@@ -4135,6 +4524,8 @@
             openLogins();
         } else if (key === "A") {
             openAccount();
+        } else if (key === "M") {
+            goMap("");
         } else if (key === "e") {
             editFile();
         } else if (key === "?") {
@@ -4143,8 +4534,8 @@
             addSwitch(folder);
         } else if (fleet && key === "n") {
             newGroup(folder);
-        } else if (fleet && key === "/") {
-            $("search").focus();
+        } else if ((fleet || state.view.type === "map") && key === "/") {
+            $(fleet ? "search" : "map-search").focus();
         } else if ("rpfusSgoNiICwtb".includes(key)) {
             const names = targets(current);
 
@@ -4223,6 +4614,16 @@
         go("");
     });
 
+    $("btn-map").addEventListener("click", () => goMap(""));
+    $("map-back").addEventListener("click", () => go(""));
+    $("map-in").addEventListener("click", () => world && world.zoom(2));
+    $("map-out").addEventListener("click", () => world && world.zoom(0.5));
+    $("map-all").addEventListener("click", () => world && world.show());
+    $("map-stop").addEventListener("click", stopPointing);
+    $("map-search").addEventListener("input", () => {
+        state.mapQuery = $("map-search").value.trim();
+        render();
+    });
     $("btn-backups").addEventListener("click", () => goBackups(""));
     $("btn-files").addEventListener("click", () => editFile());
     $("btn-logins").addEventListener("click", openLogins);

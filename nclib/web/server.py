@@ -6,7 +6,9 @@ HTTPS and may listen on the network.
 
 import argparse
 import base64
+import functools
 import getpass
+import gzip
 import hashlib
 import hmac
 import http.cookies
@@ -25,7 +27,7 @@ import urllib.parse
 from collections import Counter
 
 from .. import policy, qr, view
-from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, locked, move_old_files, number_list, parse_vid, state_dir
+from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, locked, move_old_files, number_list, parse_vid, stamp_of, state_dir
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
 from ..grid import Grid
@@ -33,6 +35,7 @@ from ..lines import FIREWALL, KINDS, NAMES, ORDERED, ROUTERS, WORD_RE, Line, che
 from ..model import TAGGED, UNTAGGED, ConfigError, SwitchError, port_key
 from ..move import read_target
 from ..pages import check_password, front_of, password_there
+from ..places import find_cities
 from ..routes import WAIT_S, Route, write_routes
 from . import data, strong, tls
 from .accounts import STEP_UP_S, USER_RE, Limiter, Session, Sessions, Users, net_of
@@ -65,6 +68,10 @@ FILES = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/map.js": ("map.js", "text/javascript; charset=utf-8"),
+    "/map/detail.json": ("map/detail.json", "application/json"),
+    "/map/names.json": ("map/names.json", "application/json"),
+    "/map/world.json": ("map/world.json", "application/json"),
 }
 
 HEADERS = {
@@ -76,6 +83,18 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
+
+
+@functools.lru_cache(maxsize=8)
+def packed(name, _):
+    """Return a file of the page with gzip, and a mark of what it has.
+
+    The second argument is the stamp of the file, so that a newer one is read.
+    """
+    with open(os.path.join(STATIC, name), "rb") as handle:
+        content = handle.read()
+
+    return gzip.compress(content, mtime=0), f'"{hashlib.sha256(content).hexdigest()[:32]}"'
 
 
 class Refused(Exception):
@@ -251,7 +270,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Send a whole answer."""
         self.send_response(code)
 
-        for name, value in [*HEADERS.items(), ("Content-Type", kind), ("Content-Length", str(len(body))), *more]:
+        own = {name for name, _ in more}
+
+        for name, value in [*((name, value) for name, value in HEADERS.items() if name not in own), ("Content-Type", kind), *([] if code == 304 else [("Content-Length", str(len(body)))]), *more]:
             self.send_header(name, value)
 
         self.end_headers()
@@ -480,8 +501,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def page(self, name, kind):
         """Send a file of the page."""
-        with open(os.path.join(STATIC, name), "rb") as handle:
-            self.reply(200, handle.read(), kind)
+        if not name.startswith("map/"):
+            with open(os.path.join(STATIC, name), "rb") as handle:
+                self.reply(200, handle.read(), kind)
+
+            return
+
+        # The map is large and has no secret: a browser may keep it, and asks
+        # only whether it is still the same
+        content, mark = packed(name, stamp_of(os.path.join(STATIC, name)))
+        more = [("Cache-Control", "no-cache"), ("ETag", mark)]
+
+        if self.headers.get("If-None-Match") == mark:
+            self.reply(304, b"", kind, more)
+        else:
+            self.reply(200, content, kind, [*more, ("Content-Encoding", "gzip")])
 
     def events(self, session):
         """Send the overview anew whenever something changed."""
@@ -555,6 +589,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def get_info(self, session, words):
         """About a switch."""
         return {"facts": data.info(session.desk.work, self.switch(session, words.get("name")))}
+
+    def get_cities(self, _, words):
+        """The cities with a name that begins like a text."""
+        return {"cities": [{"position": position, "name": name} for position, name in find_cities(words.get("text", "")[:100])]}
 
     def get_ports(self, session, words):
         """The ports of a stack."""
@@ -1154,6 +1192,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         for name in self.names(session, body):
             session.desk.work.config.put_location(name, location)
+
+    def post_position(self, session, body):
+        """Set where switches or a folder are on the map, an empty one is none."""
+        config = session.desk.work.config
+
+        if "folder" in body:
+            config.put_folder_position(text_of(body, "folder"), text_of(body, "position"))
+        else:
+            config.put_position(self.names(session, body), text_of(body, "position"))
 
     def post_folder(self, session, body):
         """Put switches into a folder, an empty one takes them out."""

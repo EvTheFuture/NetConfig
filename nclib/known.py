@@ -10,6 +10,7 @@ from .drivers import user_of
 from .lines import ANY, FIREWALL, ROUTER, ROUTERS, is_ip
 from .move import ports_text
 from .net_linux import is_other
+from .places import positions
 from .router import radio_band
 from .routes import split_address
 from .view import cell, inside_words, text_width
@@ -132,6 +133,11 @@ def group_entries(config):
 def location_entries(config):
     """Return the places where the switches are, each one once."""
     return sorted({switch.location for switch in config.switches.values()} - {""})
+
+
+def position_entries(config):
+    """Return the positions on the map in use, each with its name."""
+    return [f"{position}  {name}" for position, name, _ in positions(config)]
 
 
 def folder_entries(config):
