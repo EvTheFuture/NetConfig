@@ -88,6 +88,7 @@
             [["N"], "another name for it. For a stack or a folder: on its row, or a stack picked as a whole"],
             [["I"], "take its VLANs and ports into the files"],
             [["C"], "copy the VLANs and ports of another switch to it, in the files"],
+            [["D"], "a new device that is a copy of it, with another name and address"],
             [["m"], "move an Omada switch: another address and management VLAN"],
             [["w"], "the way to it"],
             [["t"], "the grid: which port is in which VLAN, and change it"],
@@ -2173,7 +2174,7 @@
                 button("Rename", () => act("N", names), "", isStack(all[0].stack) ? "Another name for the stack (N). That of a device: under its name below" : "Another name for it (N)"),
                 button("Folder", () => act("o", names), "", "The folder it is shown in (o)"),
                 button("Backups", () => act("b", names), "", "Its backups (b)"),
-                ...(all.length === 1 ? [button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
+                ...(all.length === 1 ? [button("Copy", () => act("D", names), "", "A new device that is a copy of it, with another name and address (D)"), button("Import", () => act("I", names), "", "Take what it has into the files (I)"), ...(router ? [] : [button("Copy from", () => act("C", names), "", "Give it the VLANs and ports of another switch, in the files (C)")]), button("About", () => act("i", names), "", "Its place, model, addresses, login and the way to it (i)")] : []));
         });
         renderTabs(router);
     }
@@ -3612,6 +3613,7 @@
             button("Position", () => editPosition({ names: [one.name] }), "", "Where it is on the map"),
             ...(one.position ? [button("Show on the map", () => goMap(one.name))] : []),
             button("Rename", () => renameSwitch(one.name), "", "Another name for this device"),
+            button("Copy", () => cloneDevice(one), "", "A new device that is a copy of it, with another name and address (D)"),
             button("The way to it", () => editWays(one.name)),
             ...(one.moves ? [button("Move", () => moveSwitch(one.name), "", "Another address and another management VLAN, in one go (m)")] : []),
             button("Backups", () => goBackups(one.name)),
@@ -3698,6 +3700,8 @@
             importOne(one.name);
         } else if (key === "C") {
             copyFrom(one.name);
+        } else if (key === "D") {
+            cloneDevice(one);
         } else if (key === "m") {
             moveSwitch(one.name);
         } else if (key === "w") {
@@ -3857,6 +3861,46 @@
             ["Rename", "primary", async () => {
                 const now = name.value.trim();
                 return now === old || await start("/api/name", { name: old, new: now }, false, self.wrong) ? undefined : false;
+            }],
+        ]);
+        name.select();
+    }
+
+    // A new device that is a copy of one. What would be written is shown first
+    function cloneDevice(one) {
+        const name = textInput(one.name);
+        const address = textInput(one.address);
+        const user = textInput(one.user);
+        const self = box(`Copy ${one.name} to a new device`, [
+            add(el("div", "pair"), field("Its name", name), field("Its address", address)),
+            field("User", user, "To log in as. Its password is asked for when the device is"),
+        ], [
+            ["Show", "primary", async () => {
+                const body = { name: one.name, new: name.value.trim(), address: address.value.trim(), user: user.value.trim() };
+                const plan = await api("/api/clone" + query(body));
+
+                if (!plan.ok) {
+                    self.wrong(plan.data.error || "that did not work");
+                    return false;
+                }
+
+                const list = el("pre", "log");
+
+                for (const line of plan.data.notes) {
+                    list.append(el("span", line.warn ? "warn" : "", line.text + "\n"));
+                }
+
+                const sure = box(`Copy ${one.name} to ${body.new}?`, [list, el("p", "dim", "This goes into the files only. Change there what has to be different, then deploy it.")], [
+                    ["Copy", "primary", async () => {
+                        if (!await send("/api/clone", body, sure.wrong)) {
+                            return false;
+                        }
+
+                        toast(`${body.new} is a copy of ${one.name} in the files`);
+                        return undefined;
+                    }],
+                ], { wide: true });
+                return undefined;
             }],
         ]);
         name.select();
@@ -4835,7 +4879,7 @@
             newGroup(folder);
         } else if ((fleet || state.view.type === "map") && key === "/") {
             $(fleet ? "search" : "map-search").focus();
-        } else if ("rpfusSgoNiICwtb".includes(key)) {
+        } else if ("rpfusSgoNiICDwtb".includes(key)) {
             const names = targets(current);
 
             if (names.length) {

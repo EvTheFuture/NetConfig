@@ -27,6 +27,7 @@ cd NetConfig
 | Key | |
 |---|---|
 | `a` | [add a device](#adding-a-device): name, address, its stack and number (`st1/1`), and its login. What kind it is netconfig finds out |
+| `D` | [copy a device](#a-copy-of-a-device) to a new one, with another name and address, in the files |
 | `i` | [about a device](#about-a-device): where it is, its model, firmware and addresses; `l` there sets the location, `p` the position on the [map](#the-map) |
 | `w` | the [way to a device](#the-way-to-a-device): through jump hosts, and other addresses for when the usual one does not answer |
 | `l` | logins: change or clear the password of a device, and the master password |
@@ -252,6 +253,28 @@ itself*.
 - A device that is only reached by HTTPS gets `https=yes`. When its certificate
   is from nobody this computer trusts, you are asked before it is taken
   (`insecure=yes`).
+
+### A copy of a device
+
+`D` on a device (on the page: **Copy**) makes a new one that is a copy of it.
+Its name, address and user are filled in, ready to be changed. Then it shows
+what would be written, and a yes writes it. That is in the files only: no device
+is asked or changed until `r` or `u`.
+
+- **Copied**: the VLAN groups, folder, location and the way through jump hosts,
+  the ports, networks, radios, interfaces and its own firewall. It is added to
+  the WiFi networks of the other one.
+- **Its own address** becomes the new one everywhere in these lines, and `@NAME`
+  of itself the new name. A gateway that does not fit the new address is left
+  out.
+- **Named, to be looked at**: other addresses that both have now, and the rules
+  and names that have the other device as `@NAME`.
+- **Not copied**: saved logins and backups, other addresses (`alt=`), the place
+  in a stack, and tunnels of WireGuard, where each member needs an address of
+  its own.
+
+To copy only the VLANs and ports to a switch that is there already, see
+[from one switch to another](#from-one-switch-to-another).
 
 ## About a device
 
@@ -1219,6 +1242,7 @@ has to have is in `nclib/drivers/__init__.py`.
 python3 tests/test_all.py
 python3 tests/test_backups.py
 python3 tests/test_busy.py
+python3 tests/test_clone.py
 python3 tests/test_files.py
 python3 tests/test_firewall.py
 python3 tests/test_grid.py

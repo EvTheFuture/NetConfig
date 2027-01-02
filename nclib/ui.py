@@ -14,6 +14,7 @@ import time
 from . import view
 from .backup_pages import BackupPages
 from .busy import BusyBox
+from .clone import clone, clone_plan, wrong_address, wrong_name
 from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, group_name, number_list, parse_vid, state_dir, write_private, wrong_group_name
 from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
@@ -75,6 +76,8 @@ C       copy: give this switch the VLANs and the ports of another one, in the
         files. Change there what has to be different, u deploys it
 a       add a device, by its name and address. netconfig finds out what kind
         it is, and asks only when that is not clear
+D       add a device as a copy of the one of the row, in the files: its name,
+        address and user are there to change, all else is the same
 i       about the device: where it is, its model, firmware, addresses and
         more, as it said the last time. l there sets the location, p
         the position on the map of the web page, on a folder that of the folder
@@ -793,7 +796,7 @@ class Overview(BackupPages, BusyBox, FolderPage, GridPage, RouterPages, TaskPage
         members = self.members_of(row)
 
         if len(members) != 1:
-            raise ConfigError("a shell is for one device, choose its row first")
+            raise ConfigError("this is for one device, choose its row first")
 
         return members[0]
 
@@ -1036,6 +1039,49 @@ class Overview(BackupPages, BusyBox, FolderPage, GridPage, RouterPages, TaskPage
         self.desk.renamed(old)
         self.marks = {name if one == old else one for one in self.marks}
         self.note = ". ".join(said)
+
+    def clone_device(self, source):
+        """Make a new device that is a copy of one, on a yes."""
+        config = self.work.config
+        switch = config.switches[source]
+        title = f"Copy {source} to a new device"
+        name = self.ask_right(title, "The name of the new one", source, lambda text: wrong_name(config, source, text))
+
+        if name is None:
+            return
+
+        address = self.ask_right(title, f"The address of {name}", switch.address, lambda text: wrong_address(config, source, text))
+
+        if address is None:
+            return
+
+        user = self.ask_right(title, f"The user to log in to {name} as", user_of(switch), lambda text: "" if len(text.split()) == 1 else "It needs a user, without spaces")
+
+        if user is None:
+            return
+
+        lines = [(text, view.note_colour(text)) for text in clone_plan(config, source, name, address, user)[1]]
+
+        if self.show(f"Copy {source} to {name}, in the files only?", lines, confirm=True):
+            clone(config, source, name, address, user)
+            self.seek = ("switch", name)
+            self.note = f"{name} is a copy of {source} in the files: change there what has to be different, r asks it, u deploys"
+
+    def ask_right(self, title, question, value, check):
+        """Ask for a text until CHECK finds nothing wrong; None is for Esc."""
+        wrong = ""
+
+        while True:
+            value = self.prompt(title, wrong or question, value, wrong=bool(wrong))
+
+            if value is None:
+                return None
+
+            value = value.strip()
+            wrong = check(value)
+
+            if not wrong:
+                return value
 
     def ask_stack(self, name):
         """Ask for the stack of a new switch, like st1/2; None for Esc."""
@@ -1626,6 +1672,8 @@ class Overview(BackupPages, BusyBox, FolderPage, GridPage, RouterPages, TaskPage
             self.import_one(row[1])
         elif key == "C" and row and row[0] == "switch":
             self.copy_from(row[1])
+        elif key == "D" and row and row[0] in ("switch", "stack"):
+            self.clone_device(self.one_of(row))
         elif key == "a":
             self.add_switch(row[1] if row and row[0] == "folder" else "")
         elif key == "i" and names:
@@ -1675,7 +1723,7 @@ class Overview(BackupPages, BusyBox, FolderPage, GridPage, RouterPages, TaskPage
             if not rows and not self.note:
                 self.note = "no devices yet: a adds one, ? shows the keys"
 
-            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, O folders, i info, I import, a add, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
+            self.list_page(title, "Enter open, r ask, p changes, f files, u deploy, S save, s shell, b backups, t grid, g groups, o folder, O folders, i info, I import, a add, D copy, l logins, e edit, ? help, q quit", head, rows, self.chosen, self.marks)
             self.note = ""
             key = self.page_key()
             place = self.move(key, self.chosen, len(rows)) if rows else None

@@ -27,6 +27,7 @@ import urllib.parse
 from collections import Counter
 
 from .. import policy, qr, view
+from ..clone import clone, clone_plan
 from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, group_name, locked, move_old_files, number_list, parse_vid, stamp_of, state_dir, wrong_group_name
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
@@ -624,6 +625,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "several": [f"port {port}: untagged in VLAN {number_list({line.vid, *line.also})}, its PVID is {line.vid}" for port, line in work.copy_several(source, name).items()],
             "notes": [{"text": text, "warn": text.startswith("[warn]")} for text in work.copy_plan(source, name, words.get("several") == "yes")[2]],
         }
+
+    def get_clone(self, session, words):
+        """What a copy of a device to a new one would write."""
+        name = self.switch(session, words.get("name"))
+        notes = clone_plan(session.desk.work.config, name, word_of(words, "new"), word_of(words, "address"), word_of(words, "user", False))[1]
+        return {"notes": [{"text": text, "warn": text.startswith("[warn]")} for text in notes]}
 
     def get_ways(self, session, words):
         """The ways to a switch, or the jump hosts for a new one."""
@@ -1298,6 +1305,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         source, name = self.switch(session, body.get("source")), self.switch(session, body.get("name"))
         session.desk.work.copy_ports(source, name, body.get("several") is True)
         self.audit(session, f"copied the ports of {source} to {name}")
+
+    def post_clone(self, session, body):
+        """Make a new device that is a copy of one, in the files."""
+        source, name, address = self.switch(session, body.get("name")), word_of(body, "new"), word_of(body, "address")
+        clone(session.desk.work.config, source, name, address, word_of(body, "user", False))
+        self.audit(session, f"copied {source} to the new device {name} {address}")
 
     def post_stackname(self, session, body):
         """Give a stack another name."""
