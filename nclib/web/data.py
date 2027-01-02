@@ -120,7 +120,7 @@ def state(desk):
         "broken": config.broken,
         "switches": switches,
         "stacks": [{"name": stack, "members": [switch.name for switch in members], "alone": len(members) == 1 and members[0].name == stack} for stack, members in config.stacks().items()],
-        "groups": [{"name": group, "vlans": [{"vid": vid, "name": vlan.name, "text": vlan.description} for vid, vlan in sorted(vlans.items())], "users": [name for name, switch in config.switches.items() if group in config.groups_of(switch)]} for group, vlans in config.groups.items()],
+        "groups": [{"name": group, "folder": config.group_folders.get(group, ""), "vlans": [{"vid": vid, "name": vlan.name, "text": vlan.description} for vid, vlan in sorted(vlans.items())], "users": [name for name, switch in config.switches.items() if group in config.groups_of(switch)]} for group, vlans in config.groups.items()],
         "locations": location_entries(config),
         "tree": [{"kind": kind, "name": name, "level": level, "members": [switch.name for switch in members]} for kind, name, level, members in config.tree()],
         "jobs": [job_summary(job) for job in desk.jobs],

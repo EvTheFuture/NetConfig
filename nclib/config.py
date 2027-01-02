@@ -52,8 +52,9 @@ SWITCHES_HEAD = """\
 VLANS_HEAD = """\
 # The VLAN groups. Every switch of a group gets all VLANs of the group.
 # NAME is what the switch shows (- for none), DESCRIPTION is kept here only.
+# The folder that a group is shown in is optional, like that of a switch.
 #
-# [GROUP]
+# [GROUP] folder="A/B/C"
 # VID   NAME        DESCRIPTION
 """
 
@@ -292,6 +293,28 @@ def clean_folder(text):
     return "/".join(level for level in (" ".join(part.split()) for part in text.split("/")) if level)
 
 
+def read_group(text, where=""):
+    """Return the name of a line like [GROUP] folder="A/B", and its folder."""
+    name, _, rest = text.strip()[1:].partition("]")
+    words = WORDS_RE.findall(rest)
+
+    if "]" not in text or not NAME_RE.match(name) or len(words) > 1 or not all(word.startswith("folder=") for word in words):
+        raise ConfigError(f"{where}: expected [GROUP], or [GROUP] folder=\"A/B\"")
+
+    return name, clean_folder(unquote(words[0].removeprefix("folder="))) if words else ""
+
+
+def group_line(name, folder):
+    """Return the line that begins a VLAN group."""
+    folder = clean_folder(folder)
+    return f"[{name}]" + (f" folder={quote(folder)}" if folder else "")
+
+
+def unquote(value):
+    """Return a value as it was before quote()."""
+    return re.sub(r"\\(.)", r"\1", value[1:-1]) if len(value) > 1 and value[0] == value[-1] == '"' else value
+
+
 def split_unique(values):
     """Return values without those that come again, in their order."""
     return list(dict.fromkeys(values))
@@ -371,6 +394,9 @@ class Config:
         self.ports = {}
         self.lines_of = {}
 
+        # The folders of the VLAN groups that are in one
+        self.group_folders = {}
+
         # The groups of firewall rules, also those without a rule
         self.fw_groups = []
         self.stamps = None
@@ -387,7 +413,7 @@ class Config:
             if strict:
                 raise
 
-            self.switches, self.groups, self.ports = {}, {}, {}
+            self.switches, self.groups, self.ports, self.group_folders = {}, {}, {}, {}
             self.lines_of = {file: {} for file in FILES}
             self.fw_groups = []
             self.broken = str(error)
@@ -439,12 +465,12 @@ class Config:
         if self.stamps_now() == self.stamps:
             return False
 
-        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups
+        old = self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders
 
         try:
             self.load()
         except ConfigError as error:
-            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups = old
+            self.switches, self.groups, self.ports, self.lines_of, self.fw_groups, self.group_folders = old
             self.broken = str(error)
 
         return True
@@ -533,6 +559,7 @@ class Config:
         self.broken = ""
         self.switches = {}
         self.groups = {}
+        self.group_folders = {}
         self.ports = {}
         self.fw_groups = []
         self.load_vlans()
@@ -737,8 +764,7 @@ class Config:
                     spaced = next((name for name in reversed(options) if name in ("location", "folder")), "")
                     raise ConfigError(f"{where}: unknown option {word!r}" + (f" (a {spaced} with spaces needs quotes: {spaced}=\"...\")" if spaced else ""))
 
-                if len(value) > 1 and value[0] == value[-1] == '"':
-                    value = re.sub(r"\\(.)", r"\1", value[1:-1])
+                value = unquote(value)
 
                 if key.startswith("alt"):
                     options[ROUTES] = f"{options.get(ROUTES, '')} {word}".strip()
@@ -781,15 +807,16 @@ class Config:
                 continue
 
             if text.startswith("["):
-                name = text[1:-1]
-
-                if not text.endswith("]") or not NAME_RE.match(name):
-                    raise ConfigError(f"{where}: expected [GROUP]")
+                name, folder = read_group(text, where)
 
                 if name in self.groups:
                     raise ConfigError(f"{where}: the group {name} is there twice")
 
                 group = self.groups[name] = {}
+
+                if folder:
+                    self.group_folders[name] = folder
+
                 continue
 
             if group is None:
@@ -842,26 +869,31 @@ class Config:
         return next((switch.folder for switch in self.stacks()[stack] if switch.folder), "")
 
     def tree(self):
-        """Return the folders and stacks as they are shown, from the top.
+        """Return the folders, stacks and VLAN groups in the order of a tree.
 
-        Each is ("folder", its path, level, the switches in it) or ("stack",
-        its name, level, its members). What is in a folder itself comes before
-        the folders in it, so that it cannot be taken for a part of those.
+        Each is ("folder", its path, level, the switches in it), ("stack", its
+        name, level, its members) or ("group", its name, level, nothing). What
+        is in a folder itself comes before the folders in it, so that it
+        cannot be taken for a part of those. The groups in no folder are last.
         """
         inside = {}
         below = {"": set()}
 
         for stack, members in self.stacks().items():
             folder = next((switch.folder for switch in members if switch.folder), "")
-            inside.setdefault(folder, []).append((stack, members))
+            inside.setdefault(folder, []).append(("stack", stack, members))
 
+        for group, folder in self.group_folders.items():
+            inside.setdefault(folder, []).append(("group", group, []))
+
+        for folder in list(inside):
             while folder:
                 upper = folder.rpartition("/")[0]
                 below.setdefault(upper, set()).add(folder)
                 folder = upper
 
         def walk(folder, level):
-            rows = [("stack", stack, level, members) for stack, members in inside.get(folder, [])]
+            rows = [(kind, name, level, members) for kind, name, members in inside.get(folder, [])]
 
             for path in sorted(below.get(folder, ()), key=lambda path: (natural(path.casefold()), path)):
                 found = walk(path, level + 1)
@@ -870,7 +902,7 @@ class Config:
 
             return rows
 
-        return walk("", 0)
+        return walk("", 0) + [("group", group, 0, []) for group in self.groups if group not in self.group_folders]
 
     def folders(self):
         """Return the paths of all folders, also of those with folders only."""
@@ -954,6 +986,10 @@ class Config:
 
     def put_lines(self, name, head, texts):
         """Do that with several lines at once, by their KEY."""
+        self.store(name, self.with_lines(name, head, texts))
+
+    def with_lines(self, name, head, texts):
+        """Return the lines of a file with several others, by their KEY."""
         lines = self.lines(name) or head.splitlines()
         left = dict(texts)
 
@@ -963,7 +999,7 @@ class Config:
             if key in left:
                 lines[index] = left.pop(key)
 
-        self.store(name, lines + list(left.values()))
+        return lines + list(left.values())
 
     @staticmethod
     def keys(place, lines):
@@ -1272,8 +1308,15 @@ class Config:
         """Put switches into a folder, a stack as a whole. Empty for none."""
         self.put_folders({self.switches[name].stack: folder for name in names})
 
-    def put_folders(self, folders):
-        """Do that with stacks, each with its folder, all at once."""
+    def groups_in(self, folder):
+        """Return the VLAN groups in a folder and in those below."""
+        return [group for group, path in self.group_folders.items() if f"{path}/".startswith(folder + "/")]
+
+    def put_folders(self, folders, groups=None):
+        """Do that with stacks, each with its folder, all at once.
+
+        GROUPS is the same for VLAN groups.
+        """
         lines = {}
 
         for stack, folder in folders.items():
@@ -1281,7 +1324,16 @@ class Config:
             for switch in self.stacks()[stack]:
                 lines[switch.name] = self.switch_line(switch.name, switch.address, dict(switch.options, folder=clean_folder(folder)))
 
-        self.put_lines("switches.conf", SWITCHES_HEAD, lines)
+        files = {"switches.conf": self.with_lines("switches.conf", SWITCHES_HEAD, lines)} if lines else {}
+
+        if groups:
+            files["vlans.conf"] = [group_line(name, groups[name]) if name in groups else line for line, name in self.group_names()]
+
+        self.store_all(files)
+
+    def group_names(self):
+        """Return the lines of vlans.conf, each with the group it begins."""
+        return [(line, read_group(line)[0] if line.strip().startswith("[") else "") for line in self.lines("vlans.conf")]
 
     def wrong_folder(self, old, new):
         """Return why a folder cannot become another one, or an empty text."""
@@ -1313,7 +1365,7 @@ class Config:
 
         if new != old:
             stacks = split_unique(self.switches[name].stack for name in self.in_folder(old))
-            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks})
+            self.put_folders({stack: new + self.folder_of(stack)[len(old):] for stack in stacks}, {group: new + self.group_folders[group][len(old):] for group in self.groups_in(old)})
 
     def put_port(self, name, port, use, description):
         """Add a port, or change its line."""
@@ -1342,17 +1394,20 @@ class Config:
 
             number += 1
 
-    def put_vlans(self, group, vlans):
-        """Add VLANs to a group or change them; the group is made if needed."""
+    def put_vlans(self, group, vlans, folder=""):
+        """Add VLANs to a group or change them; the group is made if needed.
+
+        FOLDER is the one that a new group is shown in.
+        """
         lines = self.lines("vlans.conf") or VLANS_HEAD.splitlines()
 
         if not NAME_RE.match(group):
             raise ConfigError(f"{group!r} is no name for a group")
 
         if group not in self.groups:
-            lines += ["", f"[{group}]"]
+            lines += ["", group_line(group, folder)]
 
-        start = next(index for index, line in enumerate(lines) if line.strip() == f"[{group}]") + 1
+        start = next(index for index, line in enumerate(lines) if line.strip().startswith(f"[{group}]")) + 1
         end = next((index for index in range(start, len(lines)) if lines[index].strip().startswith("[")), len(lines))
 
         # New VLANs go after the last line of the group, not after the blank

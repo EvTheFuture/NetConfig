@@ -101,7 +101,7 @@
         ["In the overview", [
             [["a"], "add a switch, on the row of a folder into that"],
             [["←", "→"], "fold the folder, open it"],
-            [["n"], "a new VLAN group"],
+            [["n"], "a new VLAN group, on the row of a folder in that"],
             [["/"], "find a switch"],
         ]],
     ];
@@ -1481,8 +1481,16 @@
         keepFolded();
     }
 
+    const groupsIn = (folder) => state.data.groups.filter((one) => one.folder && isInside(one.folder, folder));
+
+    // How much is in a folder: devices, VLAN groups or both
+    function insideWords(one) {
+        const count = groupsIn(one.name).length;
+        return [one.members.length || !count ? plural(one.members.length, "device") : "", count ? plural(count, "VLAN group") : ""].filter(Boolean).join(", ");
+    }
+
     const foldersKnown = () => state.data.tree.filter((one) => one.kind === "folder");
-    const folderChoice = (known) => known.map((one) => ({ value: one.name, name: one.name.split("/").pop(), level: one.level, text: plural(one.members.length, "device") }));
+    const folderChoice = (known) => known.map((one) => ({ value: one.name, name: one.name.split("/").pop(), level: one.level, text: insideWords(one) }));
 
     // The same as the server does with it
     const cleanFolder = (text) => text.split("/").map((one) => one.split(/\s+/).filter(Boolean).join(" ")).filter(Boolean).join("/");
@@ -1495,6 +1503,24 @@
                 const folder = cleanFolder(input.value());
 
                 if (!await send("/api/folder", { names, folder }, self.wrong)) {
+                    return false;
+                }
+
+                openFolder(folder);
+                render();
+                return undefined;
+            }],
+        ]);
+        input.input.focus();
+    }
+
+    function editGroupFolder(one) {
+        const input = combo("Folder", one.folder, folderChoice(foldersKnown()));
+        const self = box(`Folder of the VLAN group ${one.name}`, [group("The folder it is shown in", input, "With as many levels as you like, like A/B/C. Empty: in the list below the switches. Which switches get its VLANs stays as it is")], [
+            ["Set", "primary", async () => {
+                const folder = cleanFolder(input.value());
+
+                if (!await send("/api/groupfolder", { group: one.name, folder }, self.wrong)) {
                     return false;
                 }
 
@@ -1564,15 +1590,22 @@
 
     function folderRow(one, members, open) {
         const count = (severity) => members.filter((other) => other.severity === severity).length;
-        const words = [plural(members.length, "device"), count(2) ? `${count(2)} with a problem` : "", count(1) ? `${count(1)} to look at` : ""].filter(Boolean);
-        const node = row("folder:" + one.name, `group folder sev-${Math.max(...members.map((other) => other.severity))}`, () => fold(one.name, !folded.has(one.name)));
+        const words = [insideWords(one), count(2) ? `${count(2)} with a problem` : "", count(1) ? `${count(1)} to look at` : ""].filter(Boolean);
+        const node = row("folder:" + one.name, `group folder sev-${Math.max(0, ...members.map((other) => other.severity))}`, () => fold(one.name, !folded.has(one.name)));
         const name = add(el("div", "who"), el("span", "fold", open ? "▾" : "▸"), el("span", "name", one.name.split("/").pop()));
         name.title = one.name;
         node.setAttribute("aria-expanded", String(open));
         return add(node,
-            pickBox(one.members.every((other) => state.picked.has(other)), `Pick all in ${one.name}`, (event) => setPicked(one.members, event.target.checked)),
+            !one.members.length ? el("div", "mark-cell") : pickBox(one.members.every((other) => state.picked.has(other)), `Pick all in ${one.name}`, (event) => setPicked(one.members, event.target.checked)),
             name,
             add(el("div", "inside"), el("span", "", words.join(", ")), button("Rename", () => renameFolder(one.name), "quiet", "Another name for the folder (N)"), button("Move", () => moveFolder(one.name), "quiet", "Put it into another folder (o)")));
+    }
+
+    // A VLAN group in a folder, between the switches
+    function groupRow(one) {
+        const node = row("group:" + one.name, "group", () => openPanel({ type: "group", name: one.name }));
+        return add(node, el("div", "mark-cell"), add(el("div", "who"), el("span", "name", `[${one.name}]`)),
+            add(el("div", "inside"), el("span", "", `${plural(one.vlans.length, "VLAN")} for ${one.users.join(", ") || "no switch"}`)));
     }
 
     function who(name, cls) {
@@ -1636,12 +1669,13 @@
             }));
         });
 
-        draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked], data.tree, [...folded]], () => {
+        draw("fleet", [data.switches, minutes, state.filter, state.query, [...state.picked], data.tree, data.groups, [...folded]], () => {
             const rows = [sizedHead($("fleet"), "fleet", [[""], ["Switch"], ["Address"], ["Model"], ["Firmware"], ["Groups"], ["VLANs", "num"], ["Asked", "num"], ["Saved"], ["Location"], ["Notes"]])];
 
             const byName = new Map(data.stacks.map((one) => [one.name, one]));
             // All that is found is shown, also in a folder that is folded
             const searching = state.filter !== "all" || Boolean(state.query);
+            const fits = (one) => state.filter === "all" && [one.name, one.folder, ...one.users].join(" ").toLowerCase().includes(state.query.toLowerCase());
             let hidden = null;
 
             for (const one of data.tree) {
@@ -1655,10 +1689,21 @@
                 if (one.kind === "folder") {
                     const inside = one.members.map(find);
 
-                    if (inside.some(shown)) {
+                    if (inside.some(shown) || groupsIn(one.name).some(fits)) {
                         const open = searching || !folded.has(one.name);
                         hidden = open ? null : one.level;
                         rows.push(setLevel(folderRow(one, inside, open), one.level));
+                    }
+
+                    continue;
+                }
+
+                if (one.kind === "group") {
+                    const entry = data.groups.find((other) => other.name === one.name);
+
+                    // Those in no folder have a list of their own
+                    if (entry.folder && fits(entry)) {
+                        rows.push(setLevel(groupRow(entry), one.level));
                     }
 
                     continue;
@@ -1693,7 +1738,7 @@
         });
 
         draw("groups", data.groups, () => {
-            const rows = data.groups.map((one) => {
+            const rows = data.groups.filter((one) => !one.folder).map((one) => {
                 const node = row("group:" + one.name, "host", () => openPanel({ type: "group", name: one.name }));
                 const cells = el("div", "cells");
                 add(cells, cell("", plural(one.vlans.length, "VLAN")), cell("for", one.users.join(", ") || "no switch"));
@@ -2918,7 +2963,7 @@
         return [
             el("p", "dim", `Every switch of the group gets these VLANs: ${one.users.join(", ") || "none yet"}.`),
             one.vlans.length ? list : el("p", "dim", "No VLANs yet."),
-            add(el("div", "panel-actions"), button("Add a VLAN", () => editVlan(one.name, null), "primary"), button("Remove one: in the file", () => editFile("vlans.conf"), "quiet")),
+            add(el("div", "panel-actions"), button("Add a VLAN", () => editVlan(one.name, null), "primary"), button("Folder", () => editGroupFolder(one), "", "The folder it is shown in (o)"), button("Remove one: in the file", () => editFile("vlans.conf"), "quiet")),
         ];
     }
 
@@ -3334,11 +3379,12 @@
         list.classList.add("panel-body");
     }
 
-    function newGroup() {
+    function newGroup(folder) {
         const name = textInput();
-        const self = box("New VLAN group", [field("Its name", name)], [
+        const shelf = combo("Folder", folder || "", folderChoice(foldersKnown()));
+        const self = box("New VLAN group", [field("Its name", name), group("Folder", shelf, "Where it is shown, like A/B/C. Empty: in the list below the switches")], [
             ["Make it", "primary", async () => {
-                if (!await send("/api/group", { group: name.value.trim() }, self.wrong)) {
+                if (!await send("/api/group", { group: name.value.trim(), folder: shelf.value() }, self.wrong)) {
                     return false;
                 }
 
@@ -4060,6 +4106,8 @@
             renameFolder(folder);
         } else if (folder && !state.picked.size && key === "o") {
             moveFolder(folder);
+        } else if (!state.picked.size && key === "o" && current && current.dataset.key.startsWith("group:")) {
+            editGroupFolder(state.data.groups.find((one) => one.name === current.dataset.key.slice("group:".length)));
         } else if (key === "Enter" && current) {
             current.open();
         } else if (key === " " && current) {
@@ -4094,7 +4142,7 @@
         } else if (fleet && key === "a") {
             addSwitch(folder);
         } else if (fleet && key === "n") {
-            newGroup();
+            newGroup(folder);
         } else if (fleet && key === "/") {
             $("search").focus();
         } else if ("rpfusSgoNiICwtb".includes(key)) {
@@ -4182,7 +4230,7 @@
     $("btn-jobs").addEventListener("click", () => openPanel({ type: "jobs" }));
     $("btn-keys").addEventListener("click", showKeys);
     $("btn-add").addEventListener("click", () => addSwitch(""));
-    $("btn-group").addEventListener("click", newGroup);
+    $("btn-group").addEventListener("click", () => newGroup(""));
     $("place-back").addEventListener("click", () => go(""));
     $("panel-close").addEventListener("click", closePanel);
     $("tray-clear").addEventListener("click", clearPicks);

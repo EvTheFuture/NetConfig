@@ -34,6 +34,12 @@ def cell(text, width):
     return text + " " * (width - text_width(text))
 
 
+def inside_words(devices, groups):
+    """Return how much is in a folder; there are devices, groups or both."""
+    words = [f"{devices} device{'' if devices == 1 else 's'}"] if devices or not groups else []
+    return ", ".join(words + ([f"{groups} VLAN group{'' if groups == 1 else 's'}"] if groups else []))
+
+
 def age(when):
     """Return how long ago a time was, short."""
     seconds = max(0, int(time.time() - when))
@@ -93,6 +99,7 @@ def overview(work):
 
     # If the setup uses folders, we need to have room for how deep a name is
     wide = max([16, *(2 * level + 2 + text_width(name.rpartition("/")[2]) for kind, name, level, _ in tree if kind == "folder"),
+                *(2 * level + 2 + len(name) for kind, name, level, _ in tree if kind == "group" and level),
                 *(2 * level + (4 if len(members) > 1 or switch.name != name else 0) + len(switch.name) for kind, name, level, members in tree if kind == "stack" and level for switch in members)])
     head = f"{cell('SWITCH', wide)} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
     rows = []
@@ -108,9 +115,15 @@ def overview(work):
         if kind == "folder":
             colours = [statuses[switch.name][0] for switch in members]
             failed, waiting = colours.count(BAD), colours.count(WARN)
-            words = [f"{len(members)} device{'' if len(members) == 1 else 's'}"] + [f"{count} {what}" for count, what in ((failed, "with a problem"), (waiting, "to look at")) if count]
+            words = [inside_words(len(members), len(config.groups_in(stack)))] + [f"{count} {what}" for count, what in ((failed, "with a problem"), (waiting, "to look at")) if count]
             text = f"{cell(f'{indent}{OPEN} ' + stack.rpartition('/')[2], wide)} {', '.join(words)}"
-            rows.append(("folder", stack, text, BAD if failed else WARN if waiting else GOOD, f"{stack}: the commands on this row are for all in it, Enter folds it"))
+            rows.append(("folder", stack, text, BAD if failed else WARN if waiting else GOOD if members else PLAIN, f"{stack}: the commands on this row are for all in it, Enter folds it"))
+            continue
+
+        if kind == "group":
+            users = [name for name, switch in config.switches.items() if stack in config.groups_of(switch)]
+            text = f"{cell(f'{indent}[{stack}]', max(wide, len(indent) + len(stack) + 2))} {len(config.groups[stack])} VLANs for {', '.join(users) or 'no switch'}"
+            rows.append(("group", stack, text, PLAIN, "a VLAN group: Enter shows its VLANs, o puts it into a folder"))
             continue
 
         alone = members[0].name == stack and len(members) == 1
@@ -147,11 +160,6 @@ def overview(work):
 
             rows.append(("switch", switch.name, text, colour, why))
 
-    for group, vlans in work.config.groups.items():
-        users = [name for name, switch in work.config.switches.items() if group in work.config.groups_of(switch)]
-        text = f"[{group}]".ljust(16) + f" {len(vlans)} VLANs for {', '.join(users) or 'no switch'}"
-        rows.append(("group", group, text, PLAIN, "a VLAN group: Enter shows its VLANs"))
-
     return head, rows
 
 
@@ -164,9 +172,9 @@ def without_folded(rows, folded):
         kind, key, text, colour, why = row
         depth = len(text) - len(text.lstrip(" "))
 
-        # What is in a folder is further to the right, up to the next one
-        # that is not. The VLAN groups come after all of them
-        if level is not None and kind != "group" and depth > level:
+        # What is in a folder is further to the right, up to the next row
+        # that is not
+        if level is not None and depth > level:
             continue
 
         level = None

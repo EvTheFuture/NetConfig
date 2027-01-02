@@ -1159,6 +1159,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Put switches into a folder, an empty one takes them out."""
         session.desk.work.config.put_folder(self.names(session, body), text_of(body, "folder"))
 
+    def post_groupfolder(self, session, body):
+        """Put a VLAN group into a folder, an empty one takes it out."""
+        config = session.desk.work.config
+        group = body.get("group")
+
+        if not isinstance(group, str) or group not in config.groups:
+            raise Refused(404, "there is no such group any more")
+
+        config.put_folders({}, {group: text_of(body, "folder")})
+
     def post_foldername(self, session, body):
         """Give a folder another path: another name, or a place elsewhere."""
         old, new = clean_folder(text_of(body, "folder")), clean_folder(text_of(body, "new"))
@@ -1240,7 +1250,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if group in config.groups:
             raise Refused(409, f"{group} is there already")
 
-        config.put_vlans(group, [])
+        config.put_vlans(group, [], text_of(body, "folder"))
 
     def post_vlan(self, session, body):
         """Add a VLAN to a group, or change it."""

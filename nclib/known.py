@@ -12,7 +12,7 @@ from .move import ports_text
 from .net_linux import is_other
 from .router import radio_band
 from .routes import split_address
-from .view import cell, text_width
+from .view import cell, inside_words, text_width
 
 # The same on every device, by the key of the field
 COMMON = {
@@ -135,8 +135,8 @@ def location_entries(config):
 
 
 def folder_entries(config):
-    """Return the folders, each with how many devices are in it."""
-    return [f"{folder}  {len(members)} device{'' if len(members) == 1 else 's'}" for kind, folder, _, members in config.tree() if kind == "folder"]
+    """Return the folders, each with how much is in it."""
+    return [f"{folder}  {inside_words(len(members), len(config.groups_in(folder)))}" for kind, folder, _, members in config.tree() if kind == "folder"]
 
 
 def folder_names(entries):

@@ -842,7 +842,8 @@ a {
     --d: 1;
 }
 
-.row.folder {
+.row.folder,
+.row.group[data-key^="group:"] {
     cursor: pointer;
 }
 

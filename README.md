@@ -33,7 +33,7 @@ cd NetConfig
 | `I` | take the VLANs and the ports of a switch that is set up already into the files, its VLANs into a group; of an OpenWrt device all the rest too. Only reads it |
 | `C` | [copy](#from-one-switch-to-another): give the switch the VLANs and ports of another one, in the files |
 | `g` | the VLAN groups of a stack or switch, marked in a list; a new one can be made there |
-| `o` | the [folder](#folders) of the switch, the stack or the marked ones; on a folder: move it into another one |
+| `o` | the [folder](#folders) of the switch, the stack, the VLAN group or the marked switches; on a folder: move it into another one |
 | `N` | [another name](#another-name) for the switch, or on the row of a stack or a folder for that; kept here only |
 | Enter | the ports of a switch or stack (Enter there chooses its VLANs, Space marks several), the VLANs of a group, or the pages of an OpenWrt device; on a folder: fold or open it |
 | `r`, `R` | ask the switch how it is configured; every switch. It goes on [in the background](#tasks-in-the-background), the line at the bottom shows what it is asked for and for how long, `Esc` stops it. |
@@ -282,12 +282,16 @@ fw1          10.0.0.6           type=linux folder="Sweden/Stockholm/Firewalls"
 - Enter folds a folder and opens it, Left folds the one that the row is in. What
   is folded stays so the next time.
 - `o` on a folder moves it into another one, `N` gives it another name. `a` adds
-  a device to it. A folder without devices is gone.
+  a device to it. An empty folder is gone.
+- **VLAN groups** can be in folders too, `o` on the group sets it and `n` on a
+  folder makes a new one there. In `vlans.conf` it is on the line of the group:
+  `[home] folder="Sweden/Stockholm"`. Which devices get its VLANs is still only
+  what `g` says. Groups in no folder are at the end.
 - The members of a stack share a folder, one of them has to have it.
 - Without the full screen: `netconfig --plan Sweden/Stockholm`. When a device
   has the same name, a `/` at the end is for the folder: `Sweden/`.
-- Folders only sort the overview. They have nothing to do with VLAN groups or
-  with the location, and nothing goes to a device.
+- Folders only sort the overview. A device gets nothing from its folder, and
+  nothing of it goes to a device.
 
 ## The way to a device
 

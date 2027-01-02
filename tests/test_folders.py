@@ -16,7 +16,7 @@ import test_web  # noqa: E402
 
 from nclib import ui, view  # noqa: E402
 from nclib.cli import names_of  # noqa: E402
-from nclib.config import Config  # noqa: E402
+from nclib.config import Config, GroupVlan  # noqa: E402
 from nclib.model import ConfigError  # noqa: E402
 from nclib.work import Work  # noqa: E402
 
@@ -128,6 +128,67 @@ class Folders(Case):
 
         with self.assertRaisesRegex(ConfigError, "no folder"):
             self.config.move_folder("Norway/Oslo 2", "x")
+
+    def vlans(self, text):
+        """Write vlans.conf and read it."""
+        with open(self.config.path("vlans.conf"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+        self.config.sync()
+        self.assertEqual(self.config.broken, "")
+
+    def test_vlan_groups(self):
+        self.vlans('# Mine\n[far]  folder="Norway/Oslo 2"\n20 lan\n\n[home]\n30 guests\n')
+        self.config.put_switch("loose", "10.0.0.9", {"groups": "home"})
+
+        # In a folder it comes after the devices and before the next folder
+        names = [row[1] for row in self.rows()]
+        self.assertEqual(names[names.index("ap1"):][:3], ["ap1", "far", "Norway/Oslo 2/Switches"])
+        self.assertEqual(names[-1], "home")
+        self.assertIn("4 devices, 1 VLAN group", self.row("Norway")[2])
+
+        # The lines of VLANs, comments and the others stay when it is moved
+        self.press("o", "far", "end", "enter")
+        self.assertEqual(self.config.lines("vlans.conf"), ["# Mine", "[far]", "20 lan", "", "[home]", "30 guests"])
+        self.press("o", "home", "end", "up", "enter", "VLANs / Main hall")
+        self.assertEqual(self.config.lines("vlans.conf")[4:], ['[home] folder="VLANs/Main hall"', "30 guests"])
+        self.assertEqual(self.config.groups_of(self.config.switches["loose"]), ["home"])
+        self.config.put_vlans("home", [GroupVlan(40, "iot", "")])
+        self.assertEqual(sorted(self.config.groups["home"]), [30, 40])
+        self.assertEqual(Config().group_folders, {"home": "VLANs/Main hall"})
+
+        # A folder with groups only: no devices for a command, and no mark
+        row = self.row("VLANs")
+        self.assertIn(" 1 VLAN group", row[2])
+        self.assertNotIn("device", row[2])
+        self.assertEqual(self.screen.targets(row), [])
+        self.screen.inside = {"VLANs": []}
+        self.assertFalse(self.screen.is_marked("folder", "VLANs", set()))
+
+        # It is renamed and moved as others, also together with devices
+        self.press("N", "VLANs", "Nets")
+        self.assertEqual(self.config.group_folders["home"], "Nets/Main hall")
+        self.press("n", "Norway", "new")
+        self.config.move_folder("Norway", "NO")
+        self.assertEqual(Config().group_folders, {"home": "Nets/Main hall", "new": "NO"})
+        self.assertEqual(Config().folder_of("ap1"), "NO/Oslo 2")
+
+        # Folded with the rest, and Left goes to its folder
+        self.press("left", "new")
+        self.assertEqual(self.screen.seek, ("folder", "NO"))
+        self.press("left", "NO")
+        self.assertNotIn("new", [row[1] for row in self.rows()])
+        self.assertIn("far", [row[1] for row in self.rows()])
+
+    def test_wrong_group_line(self):
+        for line in ("[home", "[home] x", "[home] folder=A B", "[ho me]", "[home] folder=A folder=B"):
+            self.write("")
+
+            with open(self.config.path("vlans.conf"), "w", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+
+            with self.assertRaisesRegex(ConfigError, "vlans.conf line 1: expected"):
+                Config()
 
     def test_overview(self):
         head, rows = view.overview(self.work)
@@ -251,6 +312,11 @@ class Page(test_web.Web, unittest.TestCase):
         self.bad(409, "no folder", "/api/foldername", {"folder": "Sweden", "new": "x"})
         self.bad(400, "no switch", "/api/folder", {"names": [], "folder": "x"})
         self.good("/api/add", {"name": "new", "address": "10.0.0.20", "kind": "linux", "folder": "Denmark/Hosts"})
+        self.good("/api/group", {"group": "home", "folder": "Denmark"})
+        self.assertEqual(self.good("/api/state")["groups"][0]["folder"], "Denmark")
+        self.good("/api/groupfolder", {"group": "home", "folder": "Denmark/VLANs"})
+        self.assertEqual(Config().group_folders, {"home": "Denmark/VLANs"})
+        self.bad(404, "no such group", "/api/groupfolder", {"group": "x", "folder": "A"})
         row = next(one for one in self.good("/api/state")["switches"] if one["name"] == "new")
         self.assertEqual(row["folder"], "Denmark/Hosts")
 

@@ -39,7 +39,8 @@ Enter   a switch or a stack: its ports; a group: its VLANs; an OpenWrt
         host: its interfaces, bridges and firewall
 Space   mark a switch, or all of a stack or a folder; the commands are for
         the marked ones, or for the row when none is marked
-o       the folder of the switch, the stack or the marked ones, like A/B/C
+o       the folder of the switch, the stack, the VLAN group or the marked
+        switches, like A/B/C
         with as many levels as you like. On a folder: move it into another
         one, N gives it another name
         Enter folds a folder and opens it, Left folds the one the row is in
@@ -63,7 +64,7 @@ t       the grid: which port of the stack is in which VLAN, and change it
 g       the VLAN groups of the switch or the stack
 N       another name for the switch, or on the row of a stack for the stack.
         It is kept here only, all that is known of the switch goes along
-n       a new VLAN group
+n       a new VLAN group, on a folder in that
 I       take the VLANs and the ports of the switch into the files, of an
         OpenWrt device all the rest too. Only reads it
 C       copy: give this switch the VLANs and the ports of another one, in the
@@ -275,7 +276,8 @@ class Screen:
             return all(switch.name in marks for switch in self.work.config.stacks()[key])
 
         if kind == "folder":
-            return all(name in marks for name in self.inside.get(key, ()))
+            # There may be VLAN groups only in it, which have no mark
+            return bool(self.inside.get(key)) and all(name in marks for name in self.inside[key])
 
         return key in marks
 
@@ -879,13 +881,14 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         return "" if good else "The name of a group has letters, digits and _ . - only"
 
     def set_folder(self, names, row):
-        """Ask for the folder of switches, or where a folder goes."""
+        """Ask for the folder of switches or a VLAN group, or of a folder."""
         config = self.work.config
 
         # Of a folder itself, not of all in it: the folders below it stay
         moved = row[1] if row and row[0] == "folder" and not self.marks else ""
-        what = moved or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} switches")
-        now = {moved.rpartition("/")[0]} if moved else {config.folder_of(config.switches[name].stack) for name in names}
+        group = row[1] if row and row[0] == "group" and not self.marks else ""
+        what = moved or group or (self.stack_of(row) if not self.marks else names[0] if len(names) == 1 else f"{len(names)} switches")
+        now = {moved.rpartition("/")[0]} if moved else {config.group_folders.get(group, "")} if group else {config.folder_of(config.switches[name].stack) for name in names}
         known = [entry for entry in folder_entries(config) if not moved or not f"{value_of(entry)}/".startswith(moved + "/")]
         question = f"The folder that {what} goes into" if known or moved else "Its name. Levels have a / between them, like A/B/C"
         folder = self.pick(f"Folder of {what}", question, known, now.pop() if len(now) == 1 else "", empty=True, other="A new folder, like A/B/C", none="(none, at the top)", names=folder_names(known))
@@ -896,7 +899,11 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         if moved:
             self.move_folder(moved, f"{folder}/{moved.rpartition('/')[2]}")
         else:
-            config.put_folder(names, folder)
+            if group:
+                config.put_folders({}, {group: folder})
+            else:
+                config.put_folder(names, folder)
+
             self.open_folder(clean_folder(folder))
 
     def rename_folder(self, old):
@@ -947,7 +954,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.keep_folded(self.folded | {row[1]})
             return
 
-        folder = row[1].rpartition("/")[0] if row[0] == "folder" else self.work.config.folder_of(self.stack_of(row))
+        folder = row[1].rpartition("/")[0] if row[0] == "folder" else self.work.config.group_folders.get(row[1]) if row[0] == "group" else self.work.config.folder_of(self.stack_of(row))
 
         if folder:
             self.seek = ("folder", folder)
@@ -1533,9 +1540,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             self.grid(stack)
         elif key == "g" and stack:
             self.groups(stack)
-        elif key == "o" and names:
+        elif key == "o" and row:
             self.set_folder(names, row)
-        elif key == "left" and row and row[0] != "group":
+        elif key == "left" and row:
             self.fold(row)
         elif key == "N" and row and row[0] == "folder":
             self.rename_folder(row[1])
@@ -1547,7 +1554,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             name = self.prompt("New VLAN group", "Its name")
 
             if name:
-                self.work.config.put_vlans(name, [])
+                self.work.config.put_vlans(name, [], row[1] if row and row[0] == "folder" else "")
         elif key == "I" and row and row[0] == "switch":
             self.import_one(row[1])
         elif key == "C" and row and row[0] == "switch":
