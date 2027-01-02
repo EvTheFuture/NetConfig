@@ -669,7 +669,7 @@ iface dum0 inet static
         screen.changes(["vm"], True)
         self.assertEqual(screen.keys, [])
         marks = [lines for title, lines in screen.boxes if title.startswith("What netconfig ignores")][-1]
-        self.assertTrue(all(line.startswith(f"[x] {name} ") for name, line in zip(("eth0", "eth0.30"), marks)), marks)
+        self.assertTrue(all(line.startswith(f" [x] {name} ") for name, line in zip(("eth0", "eth0.30"), marks[1:])), marks)
         self.assertIn("  [ ok ] nothing to change", screen.boxes[-1][1])
         self.assertEqual({line.name for line in self.config.of_kind("interface", "vm") if line.ignored}, {"eth0", "eth0.30"})
 

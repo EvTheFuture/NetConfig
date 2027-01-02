@@ -137,7 +137,7 @@ class Folders(Case):
             text = next(row[2] for row in rows if row[:2] == ("switch", name))
             self.assertEqual(text.index(switch.address), place, text)
 
-        self.assertIn("4 switches, 4 to look at", self.row("Norway")[2])
+        self.assertIn("4 devices, 4 to look at", self.row("Norway")[2])
         self.work.failed["sw1"] = "no answer"
         self.assertEqual(self.row("Norway")[3], view.BAD)
         self.assertEqual(self.row("Norway/Oslo 10")[3], view.WARN)
@@ -205,8 +205,19 @@ class Folders(Case):
         self.screen.folded = {"Norway/Oslo 2/Switches"}
         self.press("o", "Norway/Oslo 2", "home", "enter")
 
-        # It was not offered to go into itself
-        self.assertFalse([line for line in self.screen.boxes[-1][1] if line.startswith("Norway/Oslo 2")])
+        # It was not offered to go into itself. The levels are moved in, the
+        # numbers are below each other, and the other choices stand apart
+        self.assertEqual(self.screen.boxes[-1][1], [
+            "",
+            " Denmark            1 device",
+            " Norway             4 devices",
+            "     Oslo 10        1 device",
+            "         Switches   1 device",
+            "",
+            " A new folder, like A/B/C",
+            " (none, at the top)",
+            "",
+        ])
         self.assertEqual(self.config.folder_of("st1"), "Denmark/Oslo 2/Switches")
         self.assertEqual(self.screen.folded, {"Denmark/Oslo 2/Switches"})
         self.assertEqual(self.screen.seek, ("folder", "Denmark/Oslo 2"))

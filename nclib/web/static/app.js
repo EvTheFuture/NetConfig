@@ -527,10 +527,17 @@
             list.replaceChildren();
 
             for (const one of known) {
-                const press = el("button", "", one.value || one.text);
+                const press = el("button", "", one.name || one.value || one.text);
                 const on = how.many ? values().includes(one.value) : input.value.trim() === one.value;
                 press.type = "button";
                 press.setAttribute("aria-pressed", String(on));
+
+                // As a tree: the last level of a path, moved in
+                if (one.name) {
+                    press.classList.add("leaf");
+                    press.title = one.value;
+                    press.style.setProperty("--d", String(one.level));
+                }
 
                 if (one.value && one.text) {
                     press.append(el("span", "dim", one.text));
@@ -1475,7 +1482,7 @@
     }
 
     const foldersKnown = () => state.data.tree.filter((one) => one.kind === "folder");
-    const folderChoice = (known) => known.map((one) => ({ value: one.name, text: plural(one.members.length, "switch", "switches") }));
+    const folderChoice = (known) => known.map((one) => ({ value: one.name, name: one.name.split("/").pop(), level: one.level, text: plural(one.members.length, "device") }));
 
     // The same as the server does with it
     const cleanFolder = (text) => text.split("/").map((one) => one.split(/\s+/).filter(Boolean).join(" ")).filter(Boolean).join("/");
@@ -1557,7 +1564,7 @@
 
     function folderRow(one, members, open) {
         const count = (severity) => members.filter((other) => other.severity === severity).length;
-        const words = [plural(members.length, "switch", "switches"), count(2) ? `${count(2)} with a problem` : "", count(1) ? `${count(1)} to look at` : ""].filter(Boolean);
+        const words = [plural(members.length, "device"), count(2) ? `${count(2)} with a problem` : "", count(1) ? `${count(1)} to look at` : ""].filter(Boolean);
         const node = row("folder:" + one.name, `group folder sev-${Math.max(...members.map((other) => other.severity))}`, () => fold(one.name, !folded.has(one.name)));
         const name = add(el("div", "who"), el("span", "fold", open ? "▾" : "▸"), el("span", "name", one.name.split("/").pop()));
         name.title = one.name;

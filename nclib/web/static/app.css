@@ -1341,6 +1341,14 @@ a {
     cursor: pointer;
 }
 
+.combo-list .leaf {
+    padding-left: calc(0.55rem + var(--d, 0) * 1.3rem);
+}
+
+.combo-list .leaf .dim {
+    margin-left: auto;
+}
+
 .combo-list button:hover,
 .choice:hover {
     background: var(--deck);

@@ -108,7 +108,7 @@ def overview(work):
         if kind == "folder":
             colours = [statuses[switch.name][0] for switch in members]
             failed, waiting = colours.count(BAD), colours.count(WARN)
-            words = [f"{len(members)} switch{'' if len(members) == 1 else 'es'}"] + [f"{count} {what}" for count, what in ((failed, "with a problem"), (waiting, "to look at")) if count]
+            words = [f"{len(members)} device{'' if len(members) == 1 else 's'}"] + [f"{count} {what}" for count, what in ((failed, "with a problem"), (waiting, "to look at")) if count]
             text = f"{cell(f'{indent}{OPEN} ' + stack.rpartition('/')[2], wide)} {', '.join(words)}"
             rows.append(("folder", stack, text, BAD if failed else WARN if waiting else GOOD, f"{stack}: the commands on this row are for all in it, Enter folds it"))
             continue

@@ -12,6 +12,7 @@ from .move import ports_text
 from .net_linux import is_other
 from .router import radio_band
 from .routes import split_address
+from .view import cell, text_width
 
 # The same on every device, by the key of the field
 COMMON = {
@@ -74,6 +75,20 @@ def value_of(entry):
     return entry.split("  ")[0]
 
 
+def in_columns(entries, names=None):
+    """Return entries with their texts below each other, after the values.
+
+    NAMES is what to show for the values, else it is the values.
+    """
+    values = [value_of(entry) for entry in entries]
+    texts = [entry[len(value):].strip() for entry, value in zip(entries, values)]
+    names = names or values
+
+    # A very long value does not push the texts of all others away
+    width = max([text_width(name) for name, text in zip(names, texts) if text and text_width(name) <= 40], default=0)
+    return [f"{cell(name, max(width, text_width(name)))}   {text}" if text else name for name, text in zip(names, texts)]
+
+
 def once(entries):
     """Return the entries without those whose value came before."""
     found = {}
@@ -120,8 +135,14 @@ def location_entries(config):
 
 
 def folder_entries(config):
-    """Return the folders, each with how many switches are in it."""
-    return [f"{folder}  {len(members)} switch{'' if len(members) == 1 else 'es'}" for kind, folder, _, members in config.tree() if kind == "folder"]
+    """Return the folders, each with how many devices are in it."""
+    return [f"{folder}  {len(members)} device{'' if len(members) == 1 else 's'}" for kind, folder, _, members in config.tree() if kind == "folder"]
+
+
+def folder_names(entries):
+    """Return the names of folders as a tree: the last level, moved in."""
+    paths = [value_of(entry).split("/") for entry in entries]
+    return ["    " * (len(path) - 1) + path[-1] for path in paths]
 
 
 def jump_entries(config, name):

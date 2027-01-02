@@ -264,6 +264,7 @@ class Screen(Case):
         self.add("sw1", address, "enter", "esc")
         self.assertEqual(self.config.switches, {})
         title, lines = self.screen.boxes[-1]
+        lines = [line.strip() for line in lines if line]
         self.assertEqual((title, lines[:4]), ("What is sw1?", list(labels().values())))
         self.assertIn("nothing answers", lines[-1])
 

@@ -3,7 +3,7 @@
 
 from . import qr, view
 from .imports import kinds_text
-from .known import closed, free_cards, radios, suggest, takes_many
+from .known import closed, free_cards, in_columns, radios, suggest, takes_many
 from .lines import FIREWALL, IGNORED, KINDS, NAMES, YES, Line, check_line
 from .model import ConfigError
 from .policy import TABLES
@@ -171,7 +171,7 @@ class RouterPages(PolicyPage):
         if not groups:
             return ""
 
-        chosen = self.choose(f"Who gets the new {KINDS[kind].one}?", [f"Only {name}"] + [f"All of the group {entry}" for entry in fw_entries(self.work.config) if entry.split("  ")[0] in groups])
+        chosen = self.choose(f"Who gets the new {KINDS[kind].one}?", [f"Only {name}"] + in_columns([f"All of the group {entry}" for entry in fw_entries(self.work.config) if entry.split("  ")[0] in groups]), apart=1)
 
         return None if chosen is None else "" if chosen == 0 else [group for group in self.work.config.fw_groups if group in groups][chosen - 1]
 

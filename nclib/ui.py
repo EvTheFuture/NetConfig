@@ -19,7 +19,7 @@ from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
 from .grid import first_untagged
 from .grid_page import GridPage
-from .known import ALONE, folder_entries, gateway_entries, group_entries, jump_entries, location_entries, management_entries, value_of
+from .known import ALONE, folder_entries, folder_names, gateway_entries, group_entries, in_columns, jump_entries, location_entries, management_entries, value_of
 from .lines import OWN_INTRO, ROUTERS, head_of, owner_of, place_of
 from .model import TAGGED, UNTAGGED, ConfigError, SwitchError
 from .move import Move, place_now, read_target, stopped
@@ -27,7 +27,7 @@ from .pages import RouterPages
 from .plan import port_after
 from .routes import Route, write_routes
 from .task_pages import IDLE_MS, TICK_MS, TaskPages
-from .view import text_width
+from .view import cell, text_width
 
 # So many seconds the switches have to end their sessions, when it quits
 GOODBYE_S = 5
@@ -380,7 +380,7 @@ class Screen:
         """Draw a box in the middle; return its place and its inner height."""
         self.redraw()
         rows, columns = self.window.getmaxyx()
-        width = min(columns - 4, max([24, len(title) + 6, len(foot) + 4] + [len(text) + 4 for text, _ in lines]))
+        width = min(columns - 4, max([24, len(title) + 6, len(foot) + 4] + [text_width(text) + 4 for text, _ in lines]))
         height = min(rows - 2, len(lines) + 4)
         inner = max(1, height - 4)
         first, left = (rows - height) // 2, (columns - width) // 2
@@ -432,20 +432,37 @@ class Screen:
             elif key in ("n", "N", "q", "esc", "left") or (key == "enter" and not confirm and not keys):
                 return False
 
-    def choose(self, title, options, chosen=0, keys="", notes=()):
+    def list_box(self, title, foot, options, chosen, apart=None, notes=()):
+        """Draw a box with lines to choose from, with room around them.
+
+        The options from the number APART on are of another sort: an empty
+        line is before them. NOTES are lines under all of them.
+        """
+        width = max(text_width(option) for option in options)
+        lines = [(f" {cell(option, width)} ", view.PLAIN) for option in options]
+        lines += [(f" {note}" if note else "", view.PLAIN) for note in ("", *notes)] if notes else []
+
+        if apart and apart < len(options):
+            lines.insert(apart, ("", view.PLAIN))
+            chosen += chosen >= apart
+
+        room = max(1, self.window.getmaxyx()[0] - 6)
+
+        # In a low window the lines themselves need it
+        if len(lines) + 2 <= room:
+            lines = [("", view.PLAIN), *lines, ("", view.PLAIN)]
+            chosen += 1
+
+        self.box(title, foot, lines, max(0, min(chosen - room // 2, len(lines) - room)), chosen)
+
+    def choose(self, title, options, chosen=0, keys="", notes=(), apart=None):
         """Let one of some lines be chosen; return its number or None.
 
-        KEYS has a letter for each line that chooses it at once, NOTES are
-        lines under them.
+        KEYS has a letter for each line that chooses it at once. For NOTES and
+        APART see list_box.
         """
-        width = max(len(option) for option in options)
-        lines = [(option.ljust(width), view.PLAIN) for option in options]
-        lines += [(note, view.PLAIN) for note in ("", *notes)] if notes else []
-
         while True:
-            room = max(1, self.window.getmaxyx()[0] - 6)
-            top = max(0, min(chosen - room // 2, len(lines) - room))
-            self.box(title, "Up Down move, Enter choose, Esc cancel", lines, top, chosen)
+            self.list_box(title, "Up Down move, Enter choose, Esc cancel", options, chosen, apart, notes)
             key = self.key()
             place = self.move(key, chosen, len(options))
 
@@ -458,19 +475,20 @@ class Screen:
             elif key in ("esc", "left", "q"):
                 return None
 
-    def pick(self, title, question, known, value="", only=False, empty=False, other="Type another", none="(empty)"):
+    def pick(self, title, question, known, value="", only=False, empty=False, other="Type another", none="(empty)", names=None):
         """Let one of the known values be chosen, or type another one.
 
         ONLY is for when there are no others, EMPTY for when none is fine.
-        OTHER and NONE are the texts of these two rows.
+        OTHER and NONE are the texts of these two rows. NAMES is what to show
+        for the values, when that is not the values themselves.
         """
         if not known:
             return self.prompt(title, question, value)
 
-        rows = list(known) + ([] if only else [other]) + ([none] if empty else [])
+        rows = in_columns(known, names) + ([] if only else [other]) + ([none] if empty else [])
         values = [value_of(entry) for entry in known]
         now = values.index(value) if value in values else len(known) if value and not only else 0
-        chosen = self.choose(question, rows, now)
+        chosen = self.choose(question, rows, now, apart=len(known))
 
         if chosen is None:
             return None
@@ -490,7 +508,7 @@ class Screen:
         OTHER is the text of the row to type more, WRONG tells what is wrong
         with what was typed.
         """
-        rows = {value_of(entry): entry for entry in known}
+        rows = dict(zip(map(value_of, known), in_columns(known)))
         rows.update({value: value for value in marked if value not in rows})
         marked = list(marked)
         touched = bool(marked)
@@ -499,11 +517,8 @@ class Screen:
         while True:
             values = list(rows)
             lines = [f"[{'x' if value in marked else ' '}] {rows[value]}" for value in values] + ([f"    {other}..."] if other else [])
-            width = max(len(line) for line in lines)
-            room = max(1, self.window.getmaxyx()[0] - 6)
-            top = max(0, min(chosen - room // 2, len(lines) - room))
             foot = "Space mark, Enter done, Esc cancel" if touched else "Enter choose, Space mark more than one, Esc cancel"
-            self.box(title, foot, [(line.ljust(width), view.PLAIN) for line in lines], top, chosen)
+            self.list_box(title, foot, lines, chosen, len(values))
             key = self.key()
             place = self.move(key, chosen, len(lines))
 
@@ -873,7 +888,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         now = {moved.rpartition("/")[0]} if moved else {config.folder_of(config.switches[name].stack) for name in names}
         known = [entry for entry in folder_entries(config) if not moved or not f"{value_of(entry)}/".startswith(moved + "/")]
         question = f"The folder that {what} goes into" if known or moved else "Its name. Levels have a / between them, like A/B/C"
-        folder = self.pick(f"Folder of {what}", question, known, now.pop() if len(now) == 1 else "", empty=True, other="A new folder, like A/B/C", none="(none, at the top)")
+        folder = self.pick(f"Folder of {what}", question, known, now.pop() if len(now) == 1 else "", empty=True, other="A new folder, like A/B/C", none="(none, at the top)", names=folder_names(known))
 
         if folder is None:
             return
@@ -1004,7 +1019,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
                 free += [(stack, number) for number in range(1, 10) if number not in numbers][:1]
 
         rows = ["On its own"] + [f"In the stack {stack}, as number {number}" for stack, number in free] + ["In a new stack, or with another number"]
-        chosen = self.choose(f"Where is {name}?", rows)
+        chosen = self.choose(f"Where is {name}?", rows, apart=len(rows) - 1)
 
         if chosen is None:
             return None
@@ -1104,7 +1119,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
             switch = self.work.config.switches[name]
             routes = switch.routes
             lines = [f"{'Another way' if number else 'The usual way':<14} {route.text}, waits {route.wait} s" for number, route in enumerate(routes)]
-            chosen = self.choose(f"The way to {name}", lines + ["Add another way, tried when these do not answer"], chosen)
+            chosen = self.choose(f"The way to {name}", lines + ["Add another way, tried when these do not answer"], chosen, apart=len(lines))
 
             if chosen is None:
                 return
@@ -1124,7 +1139,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         """Change one way to a switch; return all of them, None for Esc."""
         route = routes[number]
         options = [f"Address      {route.address}", f"Jump host    {route.via or 'none, it is reached directly'}", f"Wait         {route.wait} seconds to connect, then the next way is tried"]
-        kind = self.choose(f"The way to {name}: {route.text}", options + (["Remove this way"] if number else []))
+        kind = self.choose(f"The way to {name}: {route.text}", options + (["Remove this way"] if number else []), apart=len(options))
 
         if kind == 0:
             address = self.prompt(f"The way to {name}", "The address", route.address)
@@ -1161,7 +1176,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         """Let the jump hosts be chosen; return them, None for Esc."""
         found = jump_entries(self.work.config, name)
         values = list(found)
-        place = self.choose(f"Reach {name} through", list(found.values()) + ["Another one, or several: type it"], values.index(now) if now in values else 0)
+        place = self.choose(f"Reach {name} through", list(found.values()) + ["Another one, or several: type it"], values.index(now) if now in values else 0, apart=len(found))
 
         if place is None or place < len(values):
             return None if place is None else values[place]

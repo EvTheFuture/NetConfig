@@ -113,7 +113,7 @@ class ListsTest(unittest.TestCase):
         # With one group Enter is enough, and Space and Enter does the same
         self.run_keys(choose, "ap1", keys=["enter"])
         self.assertEqual(self.groups(), ["home"])
-        self.assertEqual(self.screen.boxes[-1], ("Groups of ap1", ["[ ] home  1 VLAN", "    A new group..."]))
+        self.assertEqual(self.screen.boxes[-1], ("Groups of ap1", ["", " [ ] home   1 VLAN", "", "     A new group...", ""]))
         self.run_keys(choose, "ap2", keys=[" ", "enter"])
         self.assertEqual(self.groups("ap2"), ["home"])
 
@@ -139,7 +139,7 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(self.config.switches["vm1"].fw, ["servers"])
         self.run_keys(self.screen.fw_groups, "ap1", keys=["enter"])
         self.assertEqual(self.config.switches["ap1"].fw, ["servers"])
-        self.assertIn("[ ] servers  0 lines, for vm1", self.screen.boxes[-1][1])
+        self.assertIn(" [ ] servers   0 lines, for vm1", self.screen.boxes[-1][1])
         self.assertEqual([self.run_keys(self.screen.which_group, "vm1", "rule", keys=keys) for keys in (["enter"], ["down", "enter"], ["esc"])], ["", "servers", None])
         self.assertEqual(self.run_keys(self.screen.which_group, "ap2", "rule", keys=[]), "")
 
