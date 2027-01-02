@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -180,6 +181,34 @@ class Folders(Case):
         self.assertNotIn("new", [row[1] for row in self.rows()])
         self.assertIn("far", [row[1] for row in self.rows()])
 
+    def test_names_of_vlan_groups(self):
+        # The wrong name can be changed in the box, with the reason over it
+        self.press("n", "Denmark", "My group", "SE/Älvängen")
+        self.assertEqual(self.screen.boxes[-1][1][1], "My group")
+        self.assertIn("letters, digits", self.screen.boxes[-1][1][0])
+        self.assertEqual(self.config.group_folders, {"SE/Älvängen": "Denmark"})
+        self.press("n", "loose", "SE/Älvängen", "บ้าน/ชั้น-2")
+        self.assertIn("already", self.screen.boxes[-1][1][0])
+
+        # It is the same with the ring and the dots as signs of their own
+        self.press("g", "ap1", "home", " ", "enter")
+        self.config.put_vlans(unicodedata.normalize("NFD", "SE/Älvängen"), [GroupVlan(20, "lan", "")])
+        self.assertEqual(list(self.config.groups), ["SE/Älvängen", "บ้าน/ชั้น-2"])
+        again = Config()
+        self.assertEqual(list(again.vlans_of(again.switches["ap1"])), [20])
+        self.assertEqual(again.lines("vlans.conf")[-4:], ["[SE/Älvängen] folder=Denmark", "20      lan", "", "[บ้าน/ชั้น-2]"])
+
+        # The columns stay below each other
+        head, rows = view.overview(self.work)
+
+        for row in rows:
+            if row[0] == "group":
+                self.assertEqual(view.text_width(row[2][:row[2].index(" VLANs for") - 1]), head.index("ADDRESS"))
+
+        for wrong in ("", "/", "/a", "a/", "a//b", "a b", "a,b", "a]", "-a", "a/-b", 'a"', "a#"):
+            with self.assertRaisesRegex(ConfigError, "does not fit"):
+                self.config.put_vlans(wrong, [])
+
     def test_wrong_group_line(self):
         for line in ("[home", "[home] x", "[home] folder=A B", "[ho me]", "[home] folder=A folder=B"):
             self.write("")
@@ -316,6 +345,10 @@ class Page(test_web.Web, unittest.TestCase):
         self.assertEqual(self.good("/api/state")["groups"][0]["folder"], "Denmark")
         self.good("/api/groupfolder", {"group": "home", "folder": "Denmark/VLANs"})
         self.assertEqual(Config().group_folders, {"home": "Denmark/VLANs"})
+        self.good("/api/group", {"group": "SE/Älvängen"})
+        self.good("/api/groups", {"stack": "loose", "groups": ["SE/Älvängen"]})
+        self.assertEqual(Config().switches["loose"].groups, ["SE/Älvängen"])
+        self.bad(400, "does not fit", "/api/groups", {"stack": "loose", "groups": ["a//b"]})
         self.bad(404, "no such group", "/api/groupfolder", {"group": "x", "folder": "A"})
         row = next(one for one in self.good("/api/state")["switches"] if one["name"] == "new")
         self.assertEqual(row["folder"], "Denmark/Hosts")

@@ -14,7 +14,7 @@ import time
 from . import view
 from .backup_pages import BackupPages
 from .busy import BusyBox
-from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, clean_folder, number_list, parse_vid, state_dir, write_private
+from .config import NAME_RE, PORTS_HEAD, SWITCHES_HEAD, VLANS_HEAD, GroupVlan, Port, clean_folder, group_name, number_list, parse_vid, state_dir, write_private, wrong_group_name
 from .desk import LOOKING, Desk
 from .detect import ODD_CERTIFICATE, detect
 from .drivers import driver_of, labels, user_of
@@ -861,9 +861,9 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         title = f"Groups of {stack}"
 
         if known:
-            value = self.mark_many(title, known, config.groups_of(members[0]), "A new group", self.wrong_groups)
+            value = self.mark_many(title, known, config.groups_of(members[0]), "A new group", self.wrong_vlan_groups)
         else:
-            value = self.type_more(title, "The name of a new group, there is none yet", self.wrong_groups) or None
+            value = self.type_more(title, "The name of a new group, there is none yet", self.wrong_vlan_groups) or None
 
         if value is None:
             return
@@ -878,6 +878,31 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         # stack, so all of them get the same line
         for switch in members:
             self.work.config.put_switch(switch.name, switch.address, dict(switch.options, groups=value))
+
+    @staticmethod
+    def wrong_vlan_groups(text):
+        """Return what is wrong with names of VLAN groups, or an empty text."""
+        return next(filter(None, map(wrong_group_name, text.split(","))), "")
+
+    def new_group(self, folder):
+        """Ask for the name of a new VLAN group, until it is right."""
+        name = ""
+        wrong = ""
+
+        while True:
+            name = self.prompt("New VLAN group" + (f" in {folder}" if folder else ""), wrong or "Its name", name)
+
+            if not name or not name.strip():
+                return
+
+            wrong = wrong_group_name(name) or (f"There is a VLAN group {name.strip()} already" if group_name(name) in self.work.config.groups else "")
+
+            if not wrong:
+                break
+
+        self.work.config.put_vlans(name, [], folder)
+        self.open_folder(folder)
+        self.seek = ("group", group_name(name))
 
     @staticmethod
     def wrong_groups(text):
@@ -1599,10 +1624,7 @@ class Overview(BackupPages, BusyBox, GridPage, RouterPages, TaskPages, Screen):
         elif key == "N" and stack:
             self.rename_stack(stack)
         elif key == "n":
-            name = self.prompt("New VLAN group", "Its name")
-
-            if name:
-                self.work.config.put_vlans(name, [], row[1] if row and row[0] == "folder" else "")
+            self.new_group(row[1] if row and row[0] == "folder" else "")
         elif key == "I" and row and row[0] == "switch":
             self.import_one(row[1])
         elif key == "C" and row and row[0] == "switch":

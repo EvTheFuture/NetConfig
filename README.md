@@ -164,7 +164,8 @@ sw1/9         tagged       Cable to sw2
 sw1/1         access=30    Desk
 ```
 
-The members of a stack share their groups.
+The members of a stack share their groups. The name of a VLAN group can have
+letters of any language and a `/`, like `SE/Älvängen`, but no spaces.
 
 The firewall and the interfaces are in a file for each device:
 

@@ -11,7 +11,7 @@ import time
 
 from . import uci
 from .backups import KEEP, Backups, Locked, compare, file_name
-from .config import GroupVlan, Port, locked, number_list, parse_use, split_unique, stamp_of, state_dir, write_private
+from .config import GroupVlan, Port, group_name, locked, number_list, parse_use, split_unique, stamp_of, state_dir, write_private
 from .drivers import driver_of, label_of, port_of, user_of
 from .imports import Import, new_client
 from .lines import KINDS, NAMES, ORDERED, ROUTERS, Line, can_ignore
@@ -1536,6 +1536,7 @@ class Work:
     def import_vlans(self, name, group, state):
         """The VLANs and the ports."""
         switch = self.config.switches[name]
+        group = group_name(group)
         known = self.config.groups.get(group, {})
         vlans = []
 

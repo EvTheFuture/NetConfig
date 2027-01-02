@@ -27,7 +27,7 @@ import urllib.parse
 from collections import Counter
 
 from .. import policy, qr, view
-from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, locked, move_old_files, number_list, parse_vid, stamp_of, state_dir
+from ..config import NAME_RE, GroupVlan, Port, clean_folder, config_dir, group_name, locked, move_old_files, number_list, parse_vid, stamp_of, state_dir, wrong_group_name
 from ..desk import Desk, add_client, change_master, clear_master, encrypt, export, forget, look_at, open_logins, rename_secret, rename_switch, show_client, take, wifi_password
 from ..drivers import labels
 from ..grid import Grid
@@ -1033,8 +1033,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = self.switch(session, body.get("name"))
         group = word_of(body, "group", needed=session.desk.work.config.switches[name].kind not in ROUTERS)
 
-        if group and not NAME_RE.match(group):
-            raise Refused(400, "the name of a group has letters, digits and _ . - only")
+        if group and wrong_group_name(group):
+            raise Refused(400, wrong_group_name(group))
 
         return self.started(session.desk.import_one(name, group))
 
@@ -1250,10 +1250,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Set the groups of a stack, new ones are made."""
         config = session.desk.work.config
         stack = self.stack(session, body.get("stack"))
-        groups = [word_of({"group": group}, "group") for group in list_of(body, "groups")]
+        groups = [group_name(word_of({"group": group}, "group")) for group in list_of(body, "groups")]
 
-        if not all(NAME_RE.match(group) for group in groups):
-            raise Refused(400, "the name of a group has letters, digits and _ . - only")
+        for wrong in filter(None, map(wrong_group_name, groups)):
+            raise Refused(400, wrong)
 
         for group in groups:
             if group not in config.groups:
@@ -1292,7 +1292,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def post_group(self, session, body):
         """Make a VLAN group."""
         config = session.desk.work.config
-        group = word_of(body, "group")
+        group = group_name(word_of(body, "group"))
 
         if group in config.groups:
             raise Refused(409, f"{group} is there already")

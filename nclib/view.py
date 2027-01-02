@@ -99,7 +99,7 @@ def overview(work):
 
     # If the setup uses folders, we need to have room for how deep a name is
     wide = max([16, *(2 * level + 2 + text_width(name.rpartition("/")[2]) for kind, name, level, _ in tree if kind == "folder"),
-                *(2 * level + 2 + len(name) for kind, name, level, _ in tree if kind == "group" and level),
+                *(2 * level + 2 + text_width(name) for kind, name, level, _ in tree if kind == "group" and level),
                 *(2 * level + (4 if len(members) > 1 or switch.name != name else 0) + len(switch.name) for kind, name, level, members in tree if kind == "stack" and level for switch in members)])
     head = f"{cell('DEVICE', wide)} {'ADDRESS':<21} {'MODEL':<14} {'FIRMWARE':<8} {'GROUPS':<14} {'VLANS':>5} {'ASKED':>5} {'SAVED':<5}  "
     rows = []
@@ -122,7 +122,7 @@ def overview(work):
 
         if kind == "group":
             users = [name for name, switch in config.switches.items() if stack in config.groups_of(switch)]
-            text = f"{cell(f'{indent}[{stack}]', max(wide, len(indent) + len(stack) + 2))} {len(config.groups[stack])} VLANs for {', '.join(users) or 'no device'}"
+            text = f"{cell(f'{indent}[{stack}]', max(wide, len(indent) + text_width(stack) + 2))} {len(config.groups[stack])} VLANs for {', '.join(users) or 'no device'}"
             rows.append(("group", stack, text, PLAIN, "a VLAN group: Enter shows its VLANs, o puts it into a folder"))
             continue
 
@@ -138,12 +138,13 @@ def overview(work):
             state = work.states.get(switch.name)
             colour, why = statuses[switch.name]
             label = indent + (switch.name if alone else f"  {switch.member} {switch.name}")
+            groups = ",".join(switch.fw if switch.kind == "linux" else config.groups_of(switch)) or "-"
             cells = [
                 f"{label:<{wide}}",
                 f"{switch.address:<21}",
                 f"{(state.model if state else '-'):<14.14}",
                 f"{(state.firmware.split(' ')[0] if state else '') or '-':<8.8}",
-                f"{(','.join(switch.fw if switch.kind == 'linux' else work.config.groups_of(switch)) or '-'):<14}",
+                cell(groups, max(14, text_width(groups))),
                 f"{(len(state.vlans) if state else '-'):>5}",
                 f"{(age(work.asked[switch.name]) if state else '-'):>5}",
                 f"{(SAVED[work.saved(switch.name)[0]] if state else '-'):<5}",

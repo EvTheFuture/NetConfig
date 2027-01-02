@@ -10,6 +10,7 @@ import fcntl
 import ipaddress
 import os
 import re
+import unicodedata
 
 from .lines import FILES, FIREWALL, KINDS, NAMES, OWN_INTRO, ROUTERS, Line, check_line, head_of, heading, key_of, owner_of, place_of, quote, read_line, split_list
 from .model import ConfigError, port_key
@@ -120,7 +121,7 @@ class Switch:
     @property
     def groups(self):
         """The names of the VLAN groups of the switch."""
-        return [group for group in self.options.get("groups", "").split(",") if group]
+        return [group_name(group) for group in self.options.get("groups", "").split(",") if group]
 
     @property
     def fw(self):
@@ -313,15 +314,36 @@ def clean_folder(text):
     return "/".join(level for level in (" ".join(part.split()) for part in text.split("/")) if level)
 
 
+def group_name(text):
+    """Return the name of a VLAN group, written the one way it is compared.
+
+    A letter like Å can be one sign, or an A and a ring, and looks the same.
+    """
+    return unicodedata.normalize("NFC", text.strip())
+
+
+def wrong_group_name(text):
+    """Return why a VLAN group cannot have a name, or an empty text.
+
+    It never gets to a device, so letters of all languages are fine. Some of
+    them have signs over or under them that are no letters themselves.
+    """
+    for level in group_name(text).split("/"):
+        if not level[:1].isalnum() or not all(char.isalnum() or char in "_.-" or unicodedata.category(char)[0] == "M" for char in level):
+            return f"{text!r} does not fit: letters, digits and _ . - / only, a letter or digit first"
+
+    return ""
+
+
 def read_group(text, where=""):
     """Return the name of a line like [GROUP] folder="A/B", and its folder."""
     name, _, rest = text.strip()[1:].partition("]")
     words = WORDS_RE.findall(rest)
 
-    if "]" not in text or not NAME_RE.match(name) or len(words) > 1 or not all(word.startswith("folder=") for word in words):
+    if "]" not in text or wrong_group_name(name) or len(words) > 1 or not all(word.startswith("folder=") for word in words):
         raise ConfigError(f"{where}: expected [GROUP], or [GROUP] folder=\"A/B\"")
 
-    return name, clean_folder(unquote(words[0].removeprefix("folder="))) if words else ""
+    return group_name(name), clean_folder(unquote(words[0].removeprefix("folder="))) if words else ""
 
 
 def group_line(name, folder):
@@ -1505,14 +1527,16 @@ class Config:
         FOLDER is the one that a new group is shown in.
         """
         lines = self.lines("vlans.conf") or VLANS_HEAD.splitlines()
+        group = group_name(group)
+        wrong = wrong_group_name(group)
 
-        if not NAME_RE.match(group):
-            raise ConfigError(f"{group!r} is no name for a group")
+        if wrong:
+            raise ConfigError(wrong)
 
         if group not in self.groups:
             lines += ["", group_line(group, folder)]
 
-        start = next(index for index, line in enumerate(lines) if line.strip().startswith(f"[{group}]")) + 1
+        start = next(index for index, line in enumerate(lines) if group_name(line).startswith(f"[{group}]")) + 1
         end = next((index for index in range(start, len(lines)) if lines[index].strip().startswith("[")), len(lines))
 
         # New VLANs go after the last line of the group, not after the blank
