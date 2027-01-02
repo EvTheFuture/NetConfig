@@ -96,7 +96,7 @@ class TaskPages:
         return words + (f", and {len(over) - 1} more over" if len(over) > 1 else ""), colour_of(job)
 
     def draw_status(self):
-        """Draw that line, where no box is over it."""
+        """Draw that line above the keys, where no box is over it."""
         rows, columns = self.window.getmaxyx()
         row = rows - 3
 
@@ -108,10 +108,11 @@ class TaskPages:
         hint = "" if self.listed else ", v shows it"
 
         try:
-            self.window.hline(row, 1, curses.ACS_HLINE, columns - 2)
+            # What was there before can be longer
+            self.window.hline(row, 1, " ", columns - 2)
 
             if text:
-                self.put(row, 2, f" {text[:max(0, columns - 8 - len(hint))]}{hint} ", self.colours[colour])
+                self.put(row, 2, f"{text[:max(0, columns - 4 - len(hint))]}{hint}", self.colours[colour])
 
             # The cursor of a text that is typed stays where it was
             self.window.move(*place)

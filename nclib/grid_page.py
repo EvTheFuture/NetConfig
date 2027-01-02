@@ -120,7 +120,7 @@ class GridPage:
         wide = max([4] + [len(one.label) + 1 for one in grid.columns])
         fit = max(1, (width - 4 - SIDE) // wide)
         left = max(0, min(column - fit // 2, len(grid.columns) - fit))
-        room = max(1, height - 7)
+        room = max(1, height - 8)
         top = max(0, min(row - room // 2, len(grid.vids) - room))
         self.put(1, 2, "PORT", curses.A_BOLD)
         self.put(2, 2, "PVID now")
@@ -141,7 +141,7 @@ class GridPage:
                 self.put(3 + line, 2 + SIDE + index * wide, text.rjust(wide), self.colours[colour] | (curses.A_REVERSE if chosen else 0))
 
         words, colour = cell_words(grid, grid.columns[column], grid.vids[row])
-        self.put(height - 4, 2, (self.note or words)[:width - 4], 0 if self.note else self.colours[colour])
+        self.put(height - 5, 2, (self.note or words)[:width - 4], 0 if self.note else self.colours[colour])
 
 
 def cell_look(column, vid):

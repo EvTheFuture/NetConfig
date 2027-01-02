@@ -366,7 +366,7 @@ class PolicyPage:
         self.frame(title + (", NOT SAVED: S saves" if self.work.saved(name)[0] is False else ""), FOOT)
         height, width = self.window.getmaxyx()
         widths = widths_of(columns, rows)
-        room = max(1, height - 6)
+        room = max(1, height - 7)
 
         # The number and the name stay in sight, the others move
         fixed_room = NUMBER + widths["name"] + 2
@@ -410,7 +410,7 @@ class PolicyPage:
             self.draw_line(2 + spot, rows[index], part, spots, widths, columns[column].key if index == place else "")
 
         words = self.note or (cell_words(rows[place], columns[column]) if rows and rows[place].sort != "head" else "")
-        self.put(height - 4, 2, words[:width - 4], 0 if self.note or not rows else self.colours[rows[place].colour])
+        self.put(height - 5, 2, words[:width - 4], 0 if self.note or not rows else self.colours[rows[place].colour])
 
     def draw_line(self, spot, row, part, spots, widths, chosen):
         """Draw one line of a row; CHOSEN is its column with the cursor."""

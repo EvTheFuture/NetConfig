@@ -237,9 +237,11 @@ class Screen:
 
         try:
             self.window.border()
-            self.window.hline(rows - 3, 1, curses.ACS_HLINE, columns - 2)
-            self.window.addch(rows - 3, 0, curses.ACS_LTEE)
-            self.window.insch(rows - 3, columns - 1, curses.ACS_RTEE)
+
+            # Under this line are the status of the tasks and the keys
+            self.window.hline(rows - 4, 1, curses.ACS_HLINE, columns - 2)
+            self.window.addch(rows - 4, 0, curses.ACS_LTEE)
+            self.window.insch(rows - 4, columns - 1, curses.ACS_RTEE)
         except curses.error:
             return
 
@@ -252,7 +254,7 @@ class Screen:
         self.backdrop = lambda: self.list_page(title, foot, head, rows, chosen, marks)
         self.frame(title, foot)
         height, columns = self.window.getmaxyx()
-        room = max(1, height - 6)
+        room = max(1, height - 7)
         width = columns - 4
         indent = "    " if marks is not None else ""
         self.put(1, 2, (indent + head)[:width], curses.A_BOLD)
@@ -268,7 +270,7 @@ class Screen:
             self.put(2 + line, 2, (box + text)[:width].ljust(width), style)
 
         words = self.note or (rows[chosen][4] if rows else "")
-        self.put(height - 4, 2, words[:width], self.colours[rows[chosen][3]] if rows and not self.note else 0)
+        self.put(height - 5, 2, words[:width], self.colours[rows[chosen][3]] if rows and not self.note else 0)
 
     def is_marked(self, kind, key, marks):
         """Tell whether a row, or all of a stack or a folder, is marked."""
@@ -355,7 +357,7 @@ class Screen:
 
     def move(self, key, chosen, count):
         """Return the row after a key that moves, None for another key."""
-        page = max(1, self.window.getmaxyx()[0] - 7)
+        page = max(1, self.window.getmaxyx()[0] - 8)
         steps = {"up": -1, "down": 1, "pgup": -page, "pgdn": page, "home": -count, "end": count}
 
         if key not in steps:

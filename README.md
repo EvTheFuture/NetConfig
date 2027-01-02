@@ -61,7 +61,7 @@ each for the switches, stacks or [folders](#folders) named, or for all. For one 
 
 What takes its time at a switch is a task: asking it, a deploy, a save, a move,
 a backup, a restore, an import. A box shows how far it is. `b` leaves it alone:
-it goes on in the background, and the line at the bottom of every page has its
+it goes on in the background, and the line above the keys on every page has its
 progress and its time. `r` and `R` go there at once.
 
 - `v` on any page lists the tasks since the start, also those that are over.
